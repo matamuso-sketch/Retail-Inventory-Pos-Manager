@@ -1,0 +1,7 @@
+{
+  "name": "Credence Lending & Cashflow Capital",
+  "description": "Complete lending management suite for loan applications, due interest calculations, collateral valuation and LTV tracking, real-time cashflow management, and net profit analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
