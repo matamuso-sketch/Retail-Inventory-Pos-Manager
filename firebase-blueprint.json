@@ -1,0 +1,133 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Store retail product item with SKU, barcodes, pricing, stock levels and categories",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 200 },
+        "sku": { "type": "string", "maxLength": 100 },
+        "barcode": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 100 },
+        "costPrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "stock": { "type": "number" },
+        "minThreshold": { "type": "number" },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 150 },
+        "unit": { "type": "string", "maxLength": 50 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "name", "sku", "costPrice", "sellingPrice", "stock"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Product vendor or wholesaler",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 150 },
+        "contactPerson": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "address": { "type": "string", "maxLength": 300 },
+        "paymentTerms": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "name"]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Stock purchase order issued to a supplier",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "poNumber": { "type": "string", "maxLength": 50 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 150 },
+        "totalAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["DRAFT", "ISSUED", "FULFILLED", "CANCELLED"] },
+        "orderDate": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["id", "poNumber", "supplierId", "supplierName", "totalAmount", "status"]
+    },
+    "GoodsReceivedNote": {
+      "title": "GoodsReceivedNote",
+      "description": "Goods Received Voucher / Note (GRV) verifying delivered stock and cash disbursements",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "grnNumber": { "type": "string", "maxLength": 50 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 150 },
+        "supplierInvoiceNumber": { "type": "string", "maxLength": 100 },
+        "totalAcceptedValue": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING_INSPECTION", "APPROVED", "REJECTED"] },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "BANK_TRANSFER", "CARD", "CREDIT_TERMS"] },
+        "paymentStatus": { "type": "string", "enum": ["PAID", "UNPAID", "PARTIALLY_PAID"] },
+        "affectCashFlow": { "type": "boolean" },
+        "cashDisbursed": { "type": "number" },
+        "cashExpenseId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "grnNumber", "supplierId", "supplierName", "totalAcceptedValue", "status"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Completed point of sale sale receipt",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "receiptNumber": { "type": "string", "maxLength": 50 },
+        "timestamp": { "type": "string", "maxLength": 50 },
+        "subtotal": { "type": "number" },
+        "tax": { "type": "number" },
+        "discount": { "type": "number" },
+        "total": { "type": "number" },
+        "paymentMethod": { "type": "string", "maxLength": 50 },
+        "cashierName": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "receiptNumber", "timestamp", "total", "paymentMethod"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Store operational expense or supplier cash disbursement affecting cashflow",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "expenseNumber": { "type": "string", "maxLength": 50 },
+        "title": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 100 },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 50 },
+        "paymentMethod": { "type": "string", "maxLength": 50 },
+        "paidTo": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["id", "expenseNumber", "title", "amount", "date", "paymentMethod"]
+    },
+    "ConnectedDevice": {
+      "title": "ConnectedDevice",
+      "description": "Internet connected point of sale terminal or scanner tablet",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "deviceType": { "type": "string", "maxLength": 50 },
+        "cashierName": { "type": "string", "maxLength": 100 },
+        "userEmail": { "type": "string", "maxLength": 100 },
+        "lastSeen": { "type": "string", "maxLength": 50 },
+        "isOnline": { "type": "boolean" }
+      },
+      "required": ["id", "name", "deviceType", "lastSeen"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": { "entity": "Product" },
+    "/suppliers/{supplierId}": { "entity": "Supplier" },
+    "/purchaseOrders/{poId}": { "entity": "PurchaseOrder" },
+    "/grns/{grnId}": { "entity": "GoodsReceivedNote" },
+    "/transactions/{transactionId}": { "entity": "Transaction" },
+    "/expenses/{expenseId}": { "entity": "Expense" },
+    "/devices/{deviceId}": { "entity": "ConnectedDevice" }
+  }
+}
