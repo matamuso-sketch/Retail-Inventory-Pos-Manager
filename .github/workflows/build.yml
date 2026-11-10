@@ -15,8 +15,8 @@ jobs:
           java-version: 17
       - name: Install and Build
         run: |
-          npm install
-          npm install @capacitor/core @capacitor/cli
+          npm install --legacy-peer-deps
+          npm install @capacitor/core @capacitor/cli --legacy-peer-deps
           if [ ! -f capacitor.config.ts ]; then npx cap init "Retail POS" com.matamuso.retailpos --web-dir=dist; fi
           npm run build
           if [ ! -d android ]; then npx cap add android; fi
