@@ -17,9 +17,11 @@ jobs:
         run: |
           npm install --legacy-peer-deps
           npm install @capacitor/core @capacitor/cli --legacy-peer-deps
-          if [ ! -f capacitor.config.ts ]; then npx cap init "Retail POS" com.matamuso.retailpos --web-dir=dist; fi
+          rm -f capacitor.config.ts capacitor.config.js capacitor.config.json
+          npx cap init "Retail POS" com.matamuso.retailpos --web-dir=dist
           npm run build
-          if [ ! -d android ]; then npx cap add android; fi
+          rm -rf android
+          npx cap add android
           npx cap sync android
       - name: Build APK
         run: |
