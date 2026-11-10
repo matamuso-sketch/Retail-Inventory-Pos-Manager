@@ -18,15 +18,14 @@ jobs:
           npm install --legacy-peer-deps
           npm install @capacitor/core @capacitor/cli --legacy-peer-deps
           npm run build
-          rm -f capacitor.config.ts capacitor.config.js capacitor.config.json
+          rm -f capacitor.config.ts capacitor.config.js capacitor.config.mjs capacitor.config.cjs capacitor.config.json
           rm -rf android
-          cat > capacitor.config.js <<'EOF'
-          const config = {
-            appId: 'com.matamuso.retailpos',
-            appName: 'Retail POS',
-            webDir: 'dist'
-          };
-          module.exports = config;
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.matamuso.retailpos",
+            "appName": "Retail POS",
+            "webDir": "dist"
+          }
           EOF
           npx cap add android
           npx cap sync android
