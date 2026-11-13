@@ -129,21 +129,24 @@ export const GrnManager: React.FC<GrnManagerProps> = ({
     const totalAcceptedValue = +items.reduce((sum, it) => sum + it.totalCost, 0).toFixed(2);
     const disbursed = affectCashFlow ? (parseFloat(cashDisbursed) || totalAcceptedValue) : 0;
 
+    const trimmedRef = paymentReference.trim();
+    const matchedPo = selectedPoId ? purchaseOrders.find((p) => p.id === selectedPoId) : undefined;
+
     createGRN({
       supplierId: supplier.id,
       supplierName: supplier.name,
       supplierInvoiceNumber: invoiceNumber.trim() || `INV-${Date.now().toString().slice(-4)}`,
       receivedDate: new Date().toISOString(),
       receivedBy,
-      poId: selectedPoId || undefined,
-      poNumber: purchaseOrders.find((p) => p.id === selectedPoId)?.poNumber,
+      ...(selectedPoId ? { poId: selectedPoId } : {}),
+      ...(matchedPo?.poNumber ? { poNumber: matchedPo.poNumber } : {}),
       items,
       totalAcceptedValue,
       status: 'APPROVED',
       paymentMethod,
       paymentStatus: affectCashFlow && paymentMethod !== 'CREDIT_TERMS' ? 'PAID' : 'UNPAID',
-      paymentDate: affectCashFlow ? new Date().toISOString() : undefined,
-      paymentReference: paymentReference.trim() || undefined,
+      ...(affectCashFlow ? { paymentDate: new Date().toISOString() } : {}),
+      ...(trimmedRef ? { paymentReference: trimmedRef } : {}),
       affectCashFlow,
       cashDisbursed: disbursed,
     });
@@ -158,13 +161,14 @@ export const GrnManager: React.FC<GrnManagerProps> = ({
     if (!settlingGrn) return;
 
     const amount = parseFloat(settleAmount) || settlingGrn.totalAcceptedValue;
+    const trimmedSettleRef = settleRef.trim();
 
     updateGrnPayment(settlingGrn.id, {
       paymentMethod: settleMethod,
       paymentStatus: settleAffectCash && settleMethod !== 'CREDIT_TERMS' ? 'PAID' : 'UNPAID',
       affectCashFlow: settleAffectCash,
       cashDisbursed: amount,
-      paymentReference: settleRef.trim() || undefined,
+      ...(trimmedSettleRef ? { paymentReference: trimmedSettleRef } : {}),
     });
 
     playSuccessChime();

@@ -1,4 +1,4 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -10,13 +10,39 @@ import {
   updateProfile,
   User,
 } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  setLogLevel,
+  doc,
+  getDocFromServer,
+  setDoc,
+  DocumentReference,
+  SetOptions,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+// Suppress @firebase/firestore internal OnlineStateTracker 10s transient offline-mode console.error
+// spam; app-level handleFirestoreError and safeSetDoc still log real permission/write errors.
+setLogLevel('silent');
 
-// CRITICAL: The app will break without the firestoreDatabaseId parameter
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const isNewApp = getApps().length === 0;
+const app = isNewApp ? initializeApp(firebaseConfig) : getApps()[0];
+
+// CRITICAL: The app will break without the firestoreDatabaseId parameter.
+// Force HTTP long-polling with a 5s cycle timeout to prevent 10s WebChannel timeout errors
+// in iframe/proxied runtimes, and ignoreUndefinedProperties as a defense-in-depth safeguard.
+export const db = isNewApp
+  ? initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 5 },
+        ignoreUndefinedProperties: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    )
+  : getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 export {
@@ -77,13 +103,60 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function sanitizeForFirestore<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => sanitizeForFirestore(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object' && !(value instanceof Date)) {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) {
+      const cleaned: Record<string, unknown> = {};
+      for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+        if (val !== undefined) {
+          cleaned[key] = sanitizeForFirestore(val);
+        }
+      }
+      return cleaned as T;
+    }
+  }
+  return value;
+}
+
+export function safeSetDoc<T extends Record<string, unknown>>(
+  reference: DocumentReference,
+  data: T,
+  options?: SetOptions,
+  operationType: OperationType = OperationType.WRITE,
+  path: string | null = null
+): void {
+  try {
+    const cleanData = sanitizeForFirestore(data);
+    const promise = options ? setDoc(reference, cleanData, options) : setDoc(reference, cleanData);
+    promise.catch((err) => {
+      if (err?.code === 'permission-denied') {
+        handleFirestoreError(err, operationType, path || reference.path);
+      } else {
+        console.warn('Firestore write warning:', path || reference.path, err?.message || err);
+      }
+    });
+  } catch (err) {
+    console.warn('Firestore write preparation failed:', path || reference.path, err);
+  }
+}
+
 export async function testConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('network')) {
+      console.warn('Firestore backend unreachable; continuing with local offline cache.');
       return false;
     }
     // Document might just not exist or permission checked, connection reached server
@@ -91,5 +164,5 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-// Perform test connection on startup
-testConnection();
+// Perform non-blocking connectivity check on startup
+testConnection().catch(() => false);

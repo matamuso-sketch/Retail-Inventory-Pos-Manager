@@ -94,6 +94,8 @@ export function autoDetectMapping(headers: string[]): ColumnMapping {
   };
 }
 
+let csvSeq = 0;
+
 export function convertRowToProduct(
   row: Record<string, string>,
   mapping: ColumnMapping,
@@ -107,19 +109,22 @@ export function convertRowToProduct(
     };
   }
 
+  csvSeq += 1;
   const cost = parseFloat(row[mapping.costPrice]?.replace(/[^0-9.]/g, '') || '0') || 0;
   const price = parseFloat(row[mapping.sellingPrice]?.replace(/[^0-9.]/g, '') || '0') || cost * 1.4 || 1.99;
   const stock = parseInt(row[mapping.stock]?.replace(/[^0-9-]/g, '') || '0', 10) || 0;
   const minThreshold = parseInt(row[mapping.minThreshold]?.replace(/[^0-9]/g, '') || '5', 10) || 5;
 
-  const sku = row[mapping.sku]?.trim() || `SKU-${Date.now().toString(36).toUpperCase()}-${(existingCount + 1).toString().padStart(3, '0')}`;
+  const sku =
+    row[mapping.sku]?.trim() ||
+    `SKU-${Date.now().toString(36).toUpperCase()}-${(existingCount + csvSeq).toString().padStart(3, '0')}`;
   const barcode = row[mapping.barcode]?.trim() || `793${Math.floor(100000000 + Math.random() * 900000000)}`;
   const category = row[mapping.category]?.trim() || 'General';
   const supplierName = row[mapping.supplierName]?.trim();
   const unit = row[mapping.unit]?.trim() || 'pcs';
 
   const product: Product = {
-    id: `prod-csv-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+    id: `prod-csv-${Date.now()}-${csvSeq}-${Math.random().toString(36).substring(2, 7)}`,
     name,
     sku,
     barcode,

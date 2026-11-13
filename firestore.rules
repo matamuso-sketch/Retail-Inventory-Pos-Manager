@@ -91,5 +91,39 @@ service cloud.firestore {
       allow create, update: if isSignedIn() && isValidId(deviceId);
       allow delete: if isSignedIn();
     }
+
+    // Credit Customers & Advance Cash Accounts
+    match /customers/{customerId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(customerId);
+      allow delete: if isSignedIn();
+    }
+
+    // Customer Advance Cash Deposits & Payments
+    match /customerDeposits/{depositId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(depositId);
+      allow delete: if isSignedIn();
+    }
+
+    // Store Staff Users & Access Levels
+    match /storeUsers/{userId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(userId);
+      allow delete: if isSignedIn();
+    }
+
+    // Start of Day & End of Day Z-Read Shift Sessions
+    match /shifts/{shiftId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(shiftId);
+      allow delete: if isSignedIn();
+    }
+
+    // Store Settings (Exchange Rates, POS Configurations)
+    match /settings/{settingId} {
+      allow read: if true;
+      allow write: if isSignedIn();
+    }
   }
 }

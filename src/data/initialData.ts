@@ -1,4 +1,4 @@
-import { Product, Supplier, PurchaseOrder, GoodsReceivedNote, Expense, Transaction } from '../types';
+import { Product, Supplier, PurchaseOrder, GoodsReceivedNote, Expense, Transaction, Customer, CustomerDeposit, StoreUser, ROLE_DEFINITIONS } from '../types';
 
 export const INITIAL_PRODUCTS: Product[] = [
   {
@@ -407,3 +407,157 @@ export const INITIAL_TRANSACTIONS: Transaction[] = [
     cashierName: 'Alex Rivera',
   },
 ];
+
+export const INITIAL_CUSTOMERS: Customer[] = [
+  {
+    id: 'cust-001',
+    name: 'Jonathan Vance (Vance Artisan Cafe)',
+    phone: '+1 (555) 782-3901',
+    email: 'vance@artisancafe.example.com',
+    address: '42 Market Square, Suite 102',
+    advanceBalance: 350.0, // Has $350 cash in advance deposited
+    creditLimit: 500.0,
+    notes: 'Regular trade customer. Prefers keeping $300-$500 cash in advance for weekly bakery & bean pickups.',
+    createdAt: new Date(Date.now() - 20 * 86400000).toISOString(),
+  },
+  {
+    id: 'cust-002',
+    name: 'Bella Thorne (Local Resident)',
+    phone: '+1 (555) 649-1823',
+    email: 'bella.thorne@gmail.com',
+    address: '18 Oakridge Crescent',
+    advanceBalance: 85.0, // Has $85 cash in advance
+    creditLimit: 100.0,
+    notes: 'Neighborhood store account. Deposits cash in advance at the start of each month.',
+    createdAt: new Date(Date.now() - 14 * 86400000).toISOString(),
+  },
+  {
+    id: 'cust-003',
+    name: 'Apex Event Catering (Marcus Sterling)',
+    phone: '+1 (555) 923-4412',
+    email: 'orders@apexcatering.example.com',
+    address: '88 Waterfront Blvd, Bay 4',
+    advanceBalance: 600.0, // Has $600 cash in advance
+    creditLimit: 1000.0,
+    notes: 'Commercial catering account with standing advance deposit balance.',
+    createdAt: new Date(Date.now() - 30 * 86400000).toISOString(),
+  },
+  {
+    id: 'cust-004',
+    name: 'David & Clara Miller',
+    phone: '+1 (555) 321-7788',
+    email: 'dmiller@pacificwest.example.com',
+    address: '74 Elm Tree Way',
+    advanceBalance: 0.0,
+    creditLimit: 200.0,
+    notes: 'New account. Ready to receive advance pre-payments.',
+    createdAt: new Date(Date.now() - 3 * 86400000).toISOString(),
+  },
+];
+
+export const INITIAL_CUSTOMER_DEPOSITS: CustomerDeposit[] = [
+  {
+    id: 'dep-001',
+    depositNumber: 'ADV-2026-0001',
+    customerId: 'cust-001',
+    customerName: 'Jonathan Vance (Vance Artisan Cafe)',
+    customerPhone: '+1 (555) 782-3901',
+    amount: 350.0,
+    paymentMethod: 'CASH',
+    date: new Date(Date.now() - 3 * 86400000).toISOString(),
+    receivedBy: 'Alex Rivera',
+    referenceNumber: 'CSH-DEP-044',
+    notes: 'Cash received in advance for bi-weekly coffee and milk pickups.',
+    previousBalance: 0.0,
+    newBalance: 350.0,
+    affectCashFlow: true,
+  },
+  {
+    id: 'dep-002',
+    depositNumber: 'ADV-2026-0002',
+    customerId: 'cust-002',
+    customerName: 'Bella Thorne (Local Resident)',
+    customerPhone: '+1 (555) 649-1823',
+    amount: 100.0,
+    paymentMethod: 'CASH',
+    date: new Date(Date.now() - 5 * 86400000).toISOString(),
+    receivedBy: 'Alex Rivera',
+    referenceNumber: 'CSH-DEP-039',
+    notes: 'Monthly advance store deposit.',
+    previousBalance: 0.0,
+    newBalance: 100.0,
+    affectCashFlow: true,
+  },
+  {
+    id: 'dep-003',
+    depositNumber: 'ADV-2026-0003',
+    customerId: 'cust-003',
+    customerName: 'Apex Event Catering (Marcus Sterling)',
+    customerPhone: '+1 (555) 923-4412',
+    amount: 600.0,
+    paymentMethod: 'CASH',
+    date: new Date(Date.now() - 1 * 86400000).toISOString(),
+    receivedBy: 'Alex Rivera',
+    referenceNumber: 'CSH-DEP-051',
+    notes: 'Cash advance payment for weekend event supplies.',
+    previousBalance: 0.0,
+    newBalance: 600.0,
+    affectCashFlow: true,
+  },
+];
+
+export const INITIAL_STORE_USERS: StoreUser[] = [
+  {
+    id: 'user-admin-01',
+    email: 'admin@retailos.store',
+    displayName: 'Alex Rivera',
+    pin: '1234',
+    role: 'ADMIN',
+    permissions: { ...ROLE_DEFINITIONS.ADMIN.permissions },
+    phone: '+1 (555) 301-4490',
+    employeeCode: 'ADM-001',
+    status: 'ACTIVE',
+    createdAt: '2026-01-15T08:00:00.000Z',
+    notes: 'Store Owner & System Administrator with full access.',
+  },
+  {
+    id: 'user-mgr-02',
+    email: 'manager@retailos.store',
+    displayName: 'Sarah Jenkins',
+    pin: '5678',
+    role: 'MANAGER',
+    permissions: { ...ROLE_DEFINITIONS.MANAGER.permissions },
+    phone: '+1 (555) 482-9912',
+    employeeCode: 'MGR-002',
+    status: 'ACTIVE',
+    createdAt: '2026-02-01T09:30:00.000Z',
+    notes: 'Operations Manager for Z-Read approvals, refunds, and inventory.',
+  },
+  {
+    id: 'user-csh-03',
+    email: 'cashier@retailos.store',
+    displayName: 'David Miller',
+    pin: '9012',
+    role: 'CASHIER_POS',
+    permissions: { ...ROLE_DEFINITIONS.CASHIER_POS.permissions },
+    phone: '+1 (555) 772-1049',
+    employeeCode: 'CSH-003',
+    status: 'ACTIVE',
+    createdAt: '2026-02-10T10:15:00.000Z',
+    notes: 'POS-Only Cashier for Till sales and End of Day Z-Read submission.',
+  },
+  {
+    id: 'user-rep-04',
+    email: 'auditor@retailos.store',
+    displayName: 'Elena Rostova',
+    pin: '3456',
+    role: 'VIEW_ONLY_REPORTS',
+    permissions: { ...ROLE_DEFINITIONS.VIEW_ONLY_REPORTS.permissions },
+    phone: '+1 (555) 618-3401',
+    employeeCode: 'REP-004',
+    status: 'ACTIVE',
+    createdAt: '2026-02-15T11:00:00.000Z',
+    notes: 'Financial Auditor with view-only Reports & Stockwalk Excel export access.',
+  },
+];
+

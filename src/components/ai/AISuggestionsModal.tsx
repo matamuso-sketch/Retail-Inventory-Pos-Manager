@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useRetail } from '../../context/RetailContext';
 import { AISuggestion, SUBSCRIPTION_PLANS } from '../../types';
-import { fetchGeminiAISuggestions, askRetailAI } from '../../utils/aiAdvisor';
+import { fetchGeminiAISuggestions, askRetailAI, streamRetailAI } from '../../utils/aiAdvisor';
 import {
   Sparkles,
   TrendingUp,
@@ -145,28 +145,60 @@ export const AISuggestionsModal: React.FC<AISuggestionsModalProps> = ({
     setInputQuery('');
     const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-    setChatMessages((prev) => [...prev, { sender: 'user', text: query, time: now }]);
+    setChatMessages((prev) => [
+      ...prev,
+      { sender: 'user', text: query, time: now },
+      { sender: 'ai', text: '...', time: now },
+    ]);
     setIsQuerying(true);
 
     try {
-      const answer = await askRetailAI(query, products, transactions, expenses);
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          sender: 'ai',
-          text: answer,
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        },
-      ]);
+      const answer = await streamRetailAI(
+        query,
+        products,
+        transactions,
+        expenses,
+        (chunkText) => {
+          setChatMessages((prev) => {
+            const next = [...prev];
+            const lastIdx = next.length - 1;
+            if (lastIdx >= 0 && next[lastIdx].sender === 'ai') {
+              next[lastIdx] = {
+                ...next[lastIdx],
+                text: chunkText,
+                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              };
+            }
+            return next;
+          });
+        }
+      );
+
+      setChatMessages((prev) => {
+        const next = [...prev];
+        const lastIdx = next.length - 1;
+        if (lastIdx >= 0 && next[lastIdx].sender === 'ai') {
+          next[lastIdx] = {
+            ...next[lastIdx],
+            text: answer,
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          };
+        }
+        return next;
+      });
     } catch (err) {
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          sender: 'ai',
-          text: 'Unable to process question at this time. Please try again.',
-          time: now,
-        },
-      ]);
+      setChatMessages((prev) => {
+        const next = [...prev];
+        const lastIdx = next.length - 1;
+        if (lastIdx >= 0 && next[lastIdx].sender === 'ai') {
+          next[lastIdx] = {
+            ...next[lastIdx],
+            text: 'Unable to process question at this time. Please try again.',
+            time: now,
+          };
+        }
+        return next;
+      });
     } finally {
       setIsQuerying(false);
     }

@@ -22,12 +22,12 @@ export const SUBSCRIPTION_PLANS: Record<SubscriptionLevel, SubscriptionPlan> = {
     monthlyPrice: 0,
     productLimit: 150,
     hasPopUpAds: true,
-    stocktakeEnabled: false,
+    stocktakeEnabled: true,
     aiSuggestionsTier: 'BASIC',
     features: [
       'Up to 150 products in catalog',
       'Point of Sale register & receipt printing',
-      'CSV product import (up to 150 items)',
+      'Stockwalk & Stocktake Mode with printable variances',
       'Basic supplier & inventory tracking',
       'Ad-supported reports',
     ],
@@ -186,7 +186,34 @@ export interface GoodsReceivedNote {
   cashExpenseId?: string;
 }
 
-export type PaymentMethod = 'CASH' | 'CARD' | 'SPLIT' | 'MOBILE_PAY';
+export type PaymentMethod =
+  | 'CASH'
+  | 'CARD'
+  | 'MOBILE_PAY'
+  | 'BANK_TRANSFER'
+  | 'SPLIT'
+  | 'STORE_CREDIT'
+  | 'CHECK';
+
+export type CurrencyCode = 'USD' | 'ZiG' | 'ZAR' | 'BWP' | 'EUR' | 'GBP';
+
+export interface ExchangeRate {
+  code: CurrencyCode;
+  name: string;
+  symbol: string;
+  rate: number; // units per 1 USD (e.g. 1 USD = 27.50 ZiG, 1 USD = 18.25 ZAR)
+  isBase?: boolean;
+  updatedAt?: string;
+}
+
+export interface SplitTender {
+  method: 'CASH' | 'CARD' | 'MOBILE_PAY' | 'BANK_TRANSFER' | 'STORE_CREDIT' | 'CHECK';
+  amount: number; // amount in base currency (USD)
+  currency?: CurrencyCode;
+  currencyAmount?: number;
+  exchangeRate?: number;
+  reference?: string;
+}
 
 export interface CartItem {
   product: Product;
@@ -211,11 +238,25 @@ export interface Transaction {
   discount: number;
   total: number;
   paymentMethod: PaymentMethod;
+  splitDetails?: SplitTender[];
+  paymentReference?: string;
+  paymentProvider?: string; // e.g. EcoCash USD, EcoCash ZiG, Apple Pay, Visa, Mastercard
   cashTendered?: number;
   changeDue?: number;
+  currency?: CurrencyCode;
+  exchangeRate?: number;
+  tenderedCurrencyAmount?: number;
+  changeDueInCurrency?: number;
+  customerId?: string;
+  customerName?: string;
+  creditUsed?: number;
   timestamp: string;
   cashierName: string;
   deviceId?: string;
+  type?: 'SALE' | 'REFUND';
+  refundedFromTxId?: string;
+  refundReason?: string;
+  shiftId?: string;
 }
 
 export type StockMovementType =
@@ -278,6 +319,7 @@ export interface Expense {
   taxDeductible?: boolean;
   recordedBy?: string;
   notes?: string;
+  shiftId?: string;
 }
 
 export interface StocktakeItem {
@@ -343,3 +385,247 @@ export interface AISuggestion {
   actionLabel?: string;
   category?: string;
 }
+
+// Credit Customers & Cash Advance Deposits
+export interface Customer {
+  id: string;
+  name: string;
+  phone: string;
+  email?: string;
+  address?: string;
+  advanceBalance: number; // Positive = Customer has cash paid in advance / store deposit
+  creditLimit: number; // Maximum negative credit allowed (0 if prepayment only)
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type DepositPaymentMethod = 'CASH' | 'CARD' | 'BANK_TRANSFER' | 'CHECK' | 'MOBILE_PAY';
+
+export interface CustomerDeposit {
+  id: string;
+  depositNumber: string; // e.g. ADV-2026-0001
+  customerId: string;
+  customerName: string;
+  customerPhone?: string;
+  amount: number;
+  paymentMethod: DepositPaymentMethod;
+  date: string;
+  receivedBy: string;
+  referenceNumber?: string; // Voucher #, Check #, Card Auth #
+  notes?: string;
+  previousBalance: number;
+  newBalance: number;
+  affectCashFlow: boolean;
+}
+
+// User Access Levels & Granular Permissions
+export type AccessLevel = 'ADMIN' | 'MANAGER' | 'CASHIER_POS' | 'VIEW_ONLY_REPORTS';
+
+export interface UserPermissions {
+  accessPos: boolean;
+  accessInventory: boolean;
+  accessReports: boolean;
+  accessStockwalkExcel: boolean;
+  canRefund: boolean;
+  canSeeCostProfit: boolean;
+  canManageUsers: boolean;
+}
+
+export const PERMISSION_LABELS: {
+  key: keyof UserPermissions;
+  label: string;
+  description: string;
+}[] = [
+  {
+    key: 'accessPos',
+    label: 'Access POS',
+    description: 'Open POS Register, process sales, and manage Start/End of Day shifts',
+  },
+  {
+    key: 'accessInventory',
+    label: 'Access Inventory',
+    description: 'View & manage catalog, Purchase Orders, GRVs, and Barcode station',
+  },
+  {
+    key: 'accessReports',
+    label: 'Access Reports',
+    description: 'View Cash Flow, Trading P&L, Balance Sheet, and Expenses Valuation',
+  },
+  {
+    key: 'accessStockwalkExcel',
+    label: 'Access Stockwalk Excel Export',
+    description: 'Run Stockwalk audits and download/export Stockwalk Excel spreadsheets',
+  },
+  {
+    key: 'canRefund',
+    label: 'Can Refund',
+    description: 'Issue customer refunds & returns on the POS Register',
+  },
+  {
+    key: 'canSeeCostProfit',
+    label: 'Can See Cost Price/Profit',
+    description: 'View product cost prices, margins, gross profit, and net profit metrics',
+  },
+  {
+    key: 'canManageUsers',
+    label: 'Can Manage Users',
+    description: 'Add store users, assign PINs & roles, and toggle granular permissions',
+  },
+];
+
+export const ROLE_DEFINITIONS: Record<
+  AccessLevel,
+  {
+    name: string;
+    badgeLabel: string;
+    badgeColor: string;
+    description: string;
+    permissions: UserPermissions;
+  }
+> = {
+  ADMIN: {
+    name: 'Admin',
+    badgeLabel: 'Admin',
+    badgeColor: 'bg-purple-950 text-purple-300 border-purple-800',
+    description: 'Full unrestricted system control over users, permissions, financials, shifts, and inventory.',
+    permissions: {
+      accessPos: true,
+      accessInventory: true,
+      accessReports: true,
+      accessStockwalkExcel: true,
+      canRefund: true,
+      canSeeCostProfit: true,
+      canManageUsers: true,
+    },
+  },
+  MANAGER: {
+    name: 'Manager',
+    badgeLabel: 'Manager',
+    badgeColor: 'bg-blue-950 text-blue-300 border-blue-800',
+    description: 'Operations supervisor with shift Z-Read approval, refunds, inventory, stockwalk, and reporting.',
+    permissions: {
+      accessPos: true,
+      accessInventory: true,
+      accessReports: true,
+      accessStockwalkExcel: true,
+      canRefund: true,
+      canSeeCostProfit: true,
+      canManageUsers: false,
+    },
+  },
+  CASHIER_POS: {
+    name: 'Cashier POS-Only',
+    badgeLabel: 'Cashier POS-Only',
+    badgeColor: 'bg-emerald-950 text-emerald-300 border-emerald-800',
+    description: 'Front-desk POS register operator for checkout, Start of Day, and End of Day Z-Read submission.',
+    permissions: {
+      accessPos: true,
+      accessInventory: false,
+      accessReports: false,
+      accessStockwalkExcel: false,
+      canRefund: false,
+      canSeeCostProfit: false,
+      canManageUsers: false,
+    },
+  },
+  VIEW_ONLY_REPORTS: {
+    name: 'View-Only Reports',
+    badgeLabel: 'View-Only Reports',
+    badgeColor: 'bg-amber-950 text-amber-300 border-amber-800',
+    description: 'Read-only access to financial reports, Stockwalk Excel exports, and profit/cost analytics.',
+    permissions: {
+      accessPos: false,
+      accessInventory: false,
+      accessReports: true,
+      accessStockwalkExcel: true,
+      canRefund: false,
+      canSeeCostProfit: true,
+      canManageUsers: false,
+    },
+  },
+};
+
+export interface StoreUser {
+  id: string;
+  email: string;
+  displayName: string; // Name
+  pin: string; // 4-digit PIN
+  role: AccessLevel;
+  permissions: UserPermissions;
+  phone?: string;
+  employeeCode?: string;
+  status: 'ACTIVE' | 'SUSPENDED';
+  createdAt: string;
+  updatedAt?: string;
+  createdBy?: string;
+  notes?: string;
+  lastLogin?: string;
+}
+
+// Start of Day & End of Day Z-Read Shift Session
+export type ShiftStatus = 'OPEN' | 'PENDING_APPROVAL' | 'APPROVED';
+
+export interface ShiftSession {
+  id: string;
+  shiftNumber: string; // e.g. ZRD-2026-0001
+  tillName: string;
+  cashierId: string;
+  cashierName: string;
+  status: ShiftStatus;
+  startedAt: string;
+  submittedAt?: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  approvedById?: string;
+
+  // Start of Day Opening Balances
+  openingCashFloat: number;
+  openingEcoCash: number;
+  openingCard: number;
+  openingBank: number;
+
+  // Calculated Shift Totals (populated live & locked on submit)
+  cashSales: number;
+  cashRefunds: number;
+  cashExpenses: number;
+  expectedCash: number; // openingCashFloat + cashSales - cashRefunds - cashExpenses
+
+  ecoCashSales: number;
+  ecoCashRefunds: number;
+  expectedEcoCash: number; // openingEcoCash + ecoCashSales - ecoCashRefunds
+
+  cardSales: number;
+  cardRefunds: number;
+  expectedCard: number; // openingCard + cardSales - cardRefunds
+
+  bankSales: number;
+  bankExpenses: number;
+  expectedBank: number; // openingBank + bankSales - bankExpenses
+
+  creditSales: number;
+  checkSales: number;
+  totalGrossSales: number;
+  totalRefunds: number;
+  transactionCount: number;
+  refundCount: number;
+
+  // Counted / Actual Balances entered by Cashier at End of Day
+  countedCashAtHand?: number;
+  actualEcoCash?: number;
+  actualCard?: number;
+  actualBank?: number;
+
+  // Variances (Actual - Expected)
+  cashVariance?: number;
+  ecoCashVariance?: number;
+  cardVariance?: number;
+  bankVariance?: number;
+  totalVariance?: number;
+
+  cashierNotes?: string;
+  managerNotes?: string;
+}
+
+
+

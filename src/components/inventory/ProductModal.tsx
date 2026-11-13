@@ -17,7 +17,8 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   product,
   onOpenUpgradeModal,
 }) => {
-  const { products, addProduct, updateProduct, suppliers, subscriptionLevel } = useRetail();
+  const { products, addProduct, updateProduct, suppliers, subscriptionLevel, hasPermission } = useRetail();
+  const canSeeCostProfit = hasPermission('canSeeCostProfit');
 
   const [name, setName] = useState('');
   const [sku, setSku] = useState('');
@@ -76,7 +77,11 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       return;
     }
 
-    const cost = parseFloat(costPrice) || 0;
+    const cost = canSeeCostProfit
+      ? parseFloat(costPrice) || 0
+      : isEditing && product
+      ? product.costPrice
+      : 0;
     const price = parseFloat(sellingPrice) || 0;
     const stockQty = parseInt(stock, 10) || 0;
     const minQty = parseInt(minThreshold, 10) || 5;
@@ -212,15 +217,21 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
             <div>
               <label className="block text-neutral-300 font-semibold mb-1">Cost Price ($)</label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={costPrice}
-                onChange={(e) => setCostPrice(e.target.value)}
-                placeholder="12.50"
-                className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3 py-2 text-white font-mono focus:ring-1 focus:ring-emerald-500 focus:outline-hidden"
-              />
+              {canSeeCostProfit ? (
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={costPrice}
+                  onChange={(e) => setCostPrice(e.target.value)}
+                  placeholder="12.50"
+                  className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3 py-2 text-white font-mono focus:ring-1 focus:ring-emerald-500 focus:outline-hidden"
+                />
+              ) : (
+                <div className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 text-neutral-500 font-sans text-xs">
+                  Restricted (No Cost Permission)
+                </div>
+              )}
             </div>
           </div>
 

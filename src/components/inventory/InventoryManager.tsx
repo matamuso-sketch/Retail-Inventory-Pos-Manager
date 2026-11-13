@@ -30,11 +30,13 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   onOpenSubscriptionModal,
   onOpenAISuggestions,
 }) => {
-  const { products, deleteProduct, subscriptionLevel } = useRetail();
+  const { products, deleteProduct, subscriptionLevel, hasPermission } = useRetail();
+  const canSeeCostProfit = hasPermission('canSeeCostProfit');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [showLowStockOnly, setShowLowStockOnly] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Modals
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -198,10 +200,14 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 </tr>
               ) : (
                 filteredProducts.map((p) => {
-                  const isLow = p.stock <= p.minThreshold;
-                  const isOut = p.stock <= 0;
+                  const stock = Number(p.stock) || 0;
+                  const minThreshold = Number(p.minThreshold) || 0;
+                  const sellingPrice = Number(p.sellingPrice) || 0;
+                  const costPrice = Number(p.costPrice) || 0;
+                  const isLow = stock <= minThreshold;
+                  const isOut = stock <= 0;
                   const marginPct =
-                    p.sellingPrice > 0 ? (((p.sellingPrice - p.costPrice) / p.sellingPrice) * 100).toFixed(1) : '0';
+                    sellingPrice > 0 ? (((sellingPrice - costPrice) / sellingPrice) * 100).toFixed(1) : '0';
 
                   return (
                     <tr key={p.id} className="hover:bg-neutral-850/60 transition-colors">
@@ -214,20 +220,34 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                         <div>{p.sku}</div>
                         <div className="text-[10px] text-neutral-500">{p.barcode}</div>
                       </td>
-                      <td className="px-4 py-3 font-mono">${p.costPrice.toFixed(2)}</td>
+                      <td className="px-4 py-3 font-mono">
+                        {canSeeCostProfit ? (
+                          `$${costPrice.toFixed(2)}`
+                        ) : (
+                          <span className="text-[10px] text-neutral-500 bg-neutral-800 px-1.5 py-0.5 rounded font-sans">
+                            Restricted
+                          </span>
+                        )}
+                      </td>
                       <td className="px-4 py-3 font-mono font-bold text-emerald-400">
-                        ${p.sellingPrice.toFixed(2)}
+                        ${sellingPrice.toFixed(2)}
                       </td>
                       <td className="px-4 py-3 font-mono">
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
-                            parseFloat(marginPct) >= 40
-                              ? 'text-emerald-400 bg-emerald-950/60'
-                              : 'text-amber-400 bg-amber-950/60'
-                          }`}
-                        >
-                          {marginPct}%
-                        </span>
+                        {canSeeCostProfit ? (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
+                              parseFloat(marginPct) >= 40
+                                ? 'text-emerald-400 bg-emerald-950/60'
+                                : 'text-amber-400 bg-amber-950/60'
+                            }`}
+                          >
+                            {marginPct}%
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-neutral-500 bg-neutral-800 px-1.5 py-0.5 rounded font-sans">
+                            Hidden
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3 font-mono">
                         <span
@@ -254,17 +274,33 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            onClick={() => {
-                              if (window.confirm(`Delete product "${p.name}"?`)) {
-                                deleteProduct(p.id);
-                              }
-                            }}
-                            className="p-1.5 text-neutral-400 hover:text-rose-400 hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer"
-                            title="Delete Product"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {confirmDeleteId === p.id ? (
+                            <div className="flex items-center space-x-1 bg-rose-950/90 border border-rose-800 rounded-lg px-1.5 py-0.5 text-[10px]">
+                              <button
+                                onClick={() => {
+                                  deleteProduct(p.id);
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="text-rose-300 font-bold hover:text-white cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="text-neutral-400 hover:text-white cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => setConfirmDeleteId(p.id)}
+                              className="p-1.5 text-neutral-400 hover:text-rose-400 hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer"
+                              title="Delete Product"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

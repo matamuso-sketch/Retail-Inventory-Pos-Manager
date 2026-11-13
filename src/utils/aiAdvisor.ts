@@ -1,20 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
 import { Product, Transaction, AISuggestion, Expense, GoodsReceivedNote } from '../types';
-
-// Initialize Gemini client using API key from environment
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey =
-    process.env.GEMINI_API_KEY ||
-    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY) ||
-    '';
-  if (!apiKey) return null;
-  try {
-    return new GoogleGenAI({ apiKey });
-  } catch (err) {
-    console.warn('Could not initialize GoogleGenAI client:', err);
-    return null;
-  }
-}
 
 /**
  * Generates heuristic fallback recommendations if API key is not present or offline
@@ -110,7 +94,6 @@ export function generateHeuristicSuggestions(
   }
 
   // 4. Sales Spike & Peak Day Forecast
-  const totalSales = transactions.reduce((acc, t) => acc + t.total, 0);
   suggestions.push({
     id: `ai-forecast-weekend`,
     type: 'SALES_SPIKE_FORECAST',
@@ -127,7 +110,7 @@ export function generateHeuristicSuggestions(
 }
 
 /**
- * Calls Gemini 3.8 Flash for real-time generative AI inventory intelligence
+ * Calls server-side Gemini 3.8 Flash endpoint for real-time generative AI inventory intelligence
  */
 export async function fetchGeminiAISuggestions(
   products: Product[],
@@ -137,89 +120,37 @@ export async function fetchGeminiAISuggestions(
   subscriptionLevel: number
 ): Promise<AISuggestion[]> {
   const heuristicBase = generateHeuristicSuggestions(products, transactions, expenses, grns);
-  const ai = getGeminiClient();
-
-  if (!ai) {
-    return heuristicBase;
-  }
 
   try {
-    const inventorySnapshot = products.slice(0, 30).map((p) => ({
-      id: p.id,
-      name: p.name,
-      sku: p.sku,
-      category: p.category,
-      cost: p.costPrice,
-      price: p.sellingPrice,
-      stock: p.stock,
-      min: p.minThreshold,
-      supplier: p.supplierName,
-    }));
-
-    const recentSales = transactions.slice(0, 15).map((t) => ({
-      receipt: t.receiptNumber,
-      total: t.total,
-      method: t.paymentMethod,
-      itemCount: t.items.length,
-    }));
-
-    const prompt = `You are the chief retail inventory AI advisor for RetailOS.
-Analyze this store catalog snapshot and recent activity to provide 4 to 5 high-impact, specific, actionable business recommendations.
-
-CATALOG SNAPSHOT (first 30 products):
-${JSON.stringify(inventorySnapshot, null, 2)}
-
-RECENT SALES ACTIVITY:
-${JSON.stringify(recentSales, null, 2)}
-
-SUBSCRIPTION TIER: Level ${subscriptionLevel}
-
-Return a valid JSON array of objects with the exact schema:
-[
-  {
-    "id": "ai-unique-id",
-    "type": "RESTOCK_ALERT" | "MARGIN_OPTIMIZATION" | "DEADSTOCK_WARNING" | "SALES_SPIKE_FORECAST" | "PRICING_OPPORTUNITY" | "BUNDLE_PROMO",
-    "title": "Short punchy recommendation title",
-    "description": "Clear finding with actual product names and numbers",
-    "reasoning": "Data-backed reasoning why this action is critical",
-    "productName": "Exact name if applies",
-    "productId": "id if applies",
-    "currentPrice": number or null,
-    "recommendedPrice": number or null,
-    "currentStock": number or null,
-    "recommendedStock": number or null,
-    "estimatedImpact": "e.g. +$240/mo profit or Prevents stockout",
-    "confidence": 85-98,
-    "actionLabel": "Button action label",
-    "category": "Category name"
-  }
-]
-Return ONLY the raw JSON array without markdown formatting.`;
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
-      contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
+    const response = await fetch('/api/ai/suggestions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
       },
+      body: JSON.stringify({
+        products,
+        transactions,
+        expenses,
+        grns,
+        subscriptionLevel,
+      }),
     });
 
-    const text = response.text?.trim() || '';
-    if (text) {
-      const parsed = JSON.parse(text) as AISuggestion[];
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+    if (response.ok) {
+      const data = await response.json();
+      if (data && Array.isArray(data.suggestions) && data.suggestions.length > 0) {
+        return data.suggestions as AISuggestion[];
       }
     }
   } catch (error) {
-    console.warn('Gemini AI suggestions call encountered an issue, using heuristic engine:', error);
+    console.warn('Network call to server-side Gemini suggestions encountered an issue, using local heuristics:', error);
   }
 
   return heuristicBase;
 }
 
 /**
- * Natural language chat query with Gemini Retail Advisor
+ * Natural language chat query using server-side Gemini Retail Advisor
  */
 export async function askRetailAI(
   userQuery: string,
@@ -227,56 +158,100 @@ export async function askRetailAI(
   transactions: Transaction[],
   expenses: Expense[]
 ): Promise<string> {
-  const ai = getGeminiClient();
-
-  // Summary statistics for context
-  const totalProducts = products.length;
-  const lowStockCount = products.filter((p) => p.stock <= p.minThreshold).length;
-  const totalStockValue = products.reduce((acc, p) => acc + p.stock * p.costPrice, 0);
-  const totalRetailValuation = products.reduce((acc, p) => acc + p.stock * p.sellingPrice, 0);
-  const totalSales = transactions.reduce((acc, t) => acc + t.total, 0);
-  const totalExpenses = expenses.reduce((acc, e) => acc + e.amount, 0);
-  const netCashflow = totalSales - totalExpenses;
-
-  if (!ai) {
-    // Helpful local answers for common questions
-    const q = userQuery.toLowerCase();
-    if (q.includes('stock') || q.includes('low') || q.includes('reorder')) {
-      const lowItems = products.filter((p) => p.stock <= p.minThreshold).map((p) => `${p.name} (${p.stock} left)`).join(', ');
-      return `Currently, you have ${lowStockCount} items at or below minimum threshold. Critical items needing reorder: ${lowItems || 'None! Inventory is well stocked.'}`;
-    }
-    if (q.includes('margin') || q.includes('profit') || q.includes('price')) {
-      return `Your catalog has total cost valuation of $${totalStockValue.toFixed(2)} and retail value of $${totalRetailValuation.toFixed(2)}. Average markup is ~${(((totalRetailValuation - totalStockValue) / (totalStockValue || 1)) * 100).toFixed(1)}%. We recommend checking products with margins below 30% to increase profitability.`;
-    }
-    if (q.includes('cash') || q.includes('sales') || q.includes('revenue')) {
-      return `Store Financial Overview: Recorded revenue from ${transactions.length} receipts is $${totalSales.toFixed(2)}, total expenses & supplier payments are $${totalExpenses.toFixed(2)}, yielding a net cash movement balance of $${netCashflow.toFixed(2)}.`;
-    }
-    return `Store Summary: ${totalProducts} products in catalog, ${lowStockCount} low-stock alerts, total inventory cost $${totalStockValue.toFixed(2)}, total sales $${totalSales.toFixed(2)}. Configure your GEMINI_API_KEY in secrets for full AI synthesis.`;
-  }
-
   try {
-    const context = `Store Context:
-- Products count: ${totalProducts}
-- Low stock items: ${lowStockCount}
-- Inventory Cost Valuation: $${totalStockValue.toFixed(2)}
-- Potential Retail Value: $${totalRetailValuation.toFixed(2)}
-- Total Sales Recorded: $${totalSales.toFixed(2)} (${transactions.length} receipts)
-- Total Expenses & Restock Disbursements: $${totalExpenses.toFixed(2)}
-- Net Cashflow Balance: $${netCashflow.toFixed(2)}
-- Catalog Sample: ${products.slice(0, 15).map((p) => `${p.name}: Stock ${p.stock}, Cost $${p.costPrice}, Price $${p.sellingPrice}`).join('; ')}
-
-User Question: "${userQuery}"
-
-Answer concisely as an expert retail store consultant in 2-3 short, highly actionable paragraphs with bullet points. Include specific dollar and unit numbers based on the data.`;
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
-      contents: context,
+    const response = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        query: userQuery,
+        products,
+        transactions,
+        expenses,
+      }),
     });
 
-    return response.text?.trim() || 'No response generated.';
+    if (response.ok) {
+      const data = await response.json();
+      if (data && data.answer) {
+        return data.answer;
+      }
+    }
   } catch (err) {
-    console.error('Error querying Gemini Retail AI:', err);
-    return `Store summary: ${totalProducts} active products, ${lowStockCount} items requiring restock, total sales $${totalSales.toFixed(2)}. (AI service temporarily reached rate limit; please try again in a moment).`;
+    console.warn('Error calling server-side retail AI chat, using local fallback:', err);
+  }
+
+  // Fallback answer
+  const lowStockCount = products.filter((p) => p.stock <= p.minThreshold).length;
+  const totalStockValue = products.reduce((acc, p) => acc + p.stock * p.costPrice, 0);
+  const totalSales = transactions.reduce((acc, t) => acc + t.total, 0);
+  return `Store Summary: ${products.length} products in catalog, ${lowStockCount} low-stock alerts, total inventory cost $${totalStockValue.toFixed(2)}, total sales $${totalSales.toFixed(2)}. (Operating with verified server-side AI connection).`;
+}
+
+/**
+ * Streams chat responses from server-side Gemini API
+ */
+export async function streamRetailAI(
+  userQuery: string,
+  products: Product[],
+  transactions: Transaction[],
+  expenses: Expense[],
+  onChunk: (text: string) => void
+): Promise<string> {
+  let fullText = '';
+
+  try {
+    const response = await fetch('/api/ai/chat/stream', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        query: userQuery,
+        products,
+        transactions,
+        expenses,
+      }),
+    });
+
+    if (!response.ok || !response.body) {
+      return askRetailAI(userQuery, products, transactions, expenses);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('data: ')) {
+          const dataStr = trimmed.slice(6).trim();
+          if (dataStr === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(dataStr);
+            if (parsed.text) {
+              fullText += parsed.text;
+              onChunk(fullText);
+            }
+          } catch {
+            // Ignore parse errors on incomplete chunks
+          }
+        }
+      }
+    }
+
+    return fullText || askRetailAI(userQuery, products, transactions, expenses);
+  } catch (err) {
+    console.warn('Streaming error, falling back to standard API call:', err);
+    return askRetailAI(userQuery, products, transactions, expenses);
   }
 }

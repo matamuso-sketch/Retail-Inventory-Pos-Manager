@@ -56,6 +56,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   const [duplicateAction, setDuplicateAction] = useState<'UPDATE' | 'SKIP'>('UPDATE');
   const [parsedProducts, setParsedProducts] = useState<Product[]>([]);
   const [importErrors, setImportErrors] = useState<string[]>([]);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [importSummary, setImportSummary] = useState<{ added: number; updated: number; skipped: number } | null>(null);
 
   if (!isOpen) return null;
@@ -88,8 +89,9 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   };
 
   const handleProcessMapping = () => {
+    setModalError(null);
     if (!mapping.name) {
-      alert('Please select a column for Product Name.');
+      setModalError('Please select a column for Product Name.');
       return;
     }
 
@@ -123,6 +125,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   };
 
   const executeImport = () => {
+    setModalError(null);
     // Check product quota
     const newItemsCount = parsedProducts.filter((p) => {
       const exists = products.some((ep) => ep.sku === p.sku || (ep.barcode && ep.barcode === p.barcode));
@@ -131,8 +134,8 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
 
     if (products.length + newItemsCount > currentPlan.productLimit) {
       playWarningTone();
-      alert(
-        `Import would exceed Level ${subscriptionLevel} limit (${currentPlan.productLimit} products). You have ${products.length} existing items and are trying to add ${newItemsCount} new items. Please upgrade your subscription level to continue!`
+      setModalError(
+        `Import would exceed Level ${subscriptionLevel} limit (${currentPlan.productLimit} products). You have ${products.length} existing items and are trying to add ${newItemsCount} new items. Please upgrade your subscription level to continue.`
       );
       return;
     }
@@ -179,6 +182,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
     setRawRows([]);
     setParsedProducts([]);
     setImportErrors([]);
+    setModalError(null);
     setImportSummary(null);
   };
 
@@ -240,6 +244,21 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
 
         {/* Body content based on step */}
         <div className="p-6">
+          {modalError && (
+            <div className="mb-4 bg-rose-950/70 border border-rose-800 rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs text-rose-200">
+              <div className="flex items-center space-x-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>{modalError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalError(null)}
+                className="text-rose-300 hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           {importSummary ? (
             <div className="text-center py-8 space-y-4">
               <div className="w-14 h-14 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto border border-emerald-500/30">

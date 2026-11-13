@@ -119,6 +119,82 @@
         "isOnline": { "type": "boolean" }
       },
       "required": ["id", "name", "deviceType", "lastSeen"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Credit customer account with advance cash deposit balance and credit limits",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "email": { "type": "string", "maxLength": 100 },
+        "advanceBalance": { "type": "number" },
+        "creditLimit": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["id", "name"]
+    },
+    "CustomerDeposit": {
+      "title": "CustomerDeposit",
+      "description": "Advance cash deposit received from a customer affecting cashflow balance",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "depositNumber": { "type": "string", "maxLength": 50 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 150 },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "maxLength": 50 },
+        "date": { "type": "string", "maxLength": 50 },
+        "receivedBy": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "depositNumber", "customerId", "customerName", "amount", "paymentMethod"]
+    },
+    "StoreUser": {
+      "title": "StoreUser",
+      "description": "Store staff member or administrator account with PIN, role, and granular permissions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 100 },
+        "displayName": { "type": "string", "maxLength": 150 },
+        "pin": { "type": "string", "maxLength": 20 },
+        "role": { "type": "string", "enum": ["ADMIN", "MANAGER", "CASHIER_POS", "VIEW_ONLY_REPORTS"] },
+        "phone": { "type": "string", "maxLength": 50 },
+        "employeeCode": { "type": "string", "maxLength": 50 },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "createdAt": { "type": "string", "maxLength": 50 },
+        "updatedAt": { "type": "string", "maxLength": 50 },
+        "createdBy": { "type": "string", "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["id", "displayName", "pin", "role", "status"]
+    },
+    "ShiftSession": {
+      "title": "ShiftSession",
+      "description": "Start of Day and End of Day Z-Read cash & tender reconciliation shift",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "shiftNumber": { "type": "string", "maxLength": 50 },
+        "tillName": { "type": "string", "maxLength": 100 },
+        "cashierId": { "type": "string", "maxLength": 128 },
+        "cashierName": { "type": "string", "maxLength": 150 },
+        "status": { "type": "string", "enum": ["OPEN", "PENDING_APPROVAL", "APPROVED"] },
+        "startedAt": { "type": "string", "maxLength": 50 },
+        "submittedAt": { "type": "string", "maxLength": 50 },
+        "approvedAt": { "type": "string", "maxLength": 50 },
+        "approvedBy": { "type": "string", "maxLength": 150 },
+        "openingCashFloat": { "type": "number" },
+        "openingEcoCash": { "type": "number" },
+        "openingCard": { "type": "number" },
+        "openingBank": { "type": "number" },
+        "expectedCash": { "type": "number" },
+        "countedCashAtHand": { "type": "number" },
+        "totalVariance": { "type": "number" }
+      },
+      "required": ["id", "shiftNumber", "tillName", "cashierId", "cashierName", "status", "startedAt"]
     }
   },
   "firestore": {
@@ -128,6 +204,10 @@
     "/grns/{grnId}": { "entity": "GoodsReceivedNote" },
     "/transactions/{transactionId}": { "entity": "Transaction" },
     "/expenses/{expenseId}": { "entity": "Expense" },
-    "/devices/{deviceId}": { "entity": "ConnectedDevice" }
+    "/devices/{deviceId}": { "entity": "ConnectedDevice" },
+    "/customers/{customerId}": { "entity": "Customer" },
+    "/customerDeposits/{depositId}": { "entity": "CustomerDeposit" },
+    "/storeUsers/{userId}": { "entity": "StoreUser" },
+    "/shifts/{shiftId}": { "entity": "ShiftSession" }
   }
 }
