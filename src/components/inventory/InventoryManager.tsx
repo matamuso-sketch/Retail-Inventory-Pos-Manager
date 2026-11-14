@@ -1,333 +1,375 @@
-import React, { useState, useMemo } from 'react';
-import { useRetail } from '../../context/RetailContext';
-import { Product, SUBSCRIPTION_PLANS } from '../../types';
-import { ProductModal } from './ProductModal';
-import { CsvImportModal } from './CsvImportModal';
+import React, { useMemo, useRef, useState } from 'react';
 import {
-  Boxes,
-  Plus,
-  FileSpreadsheet,
-  Search,
-  Filter,
-  Edit2,
-  Trash2,
   AlertTriangle,
   Download,
-  ScanBarcode,
-  Layers,
-  Sparkles,
-  ArrowRight,
+  Edit2,
+  Package,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
 } from 'lucide-react';
+import { useRetail } from '../../context/RetailContext';
+import { DEFAULT_CATEGORIES, PLAN_CATALOG, Product } from '../../types/retail';
+import { formatStockUnitsAndPacks, formatUsd } from '../../utils/packUtils';
+import { downloadProductsCsv } from '../../utils/excelExport';
+import { ProductModal } from './ProductModal';
 
-interface InventoryManagerProps {
-  onOpenQuickScan: () => void;
-  onOpenSubscriptionModal: () => void;
-  onOpenAISuggestions: () => void;
-}
+export const InventoryManager: React.FC = () => {
+  const {
+    products,
+    subscription,
+    addProduct,
+    updateProduct,
+    deleteProduct,
+    importProductsBatch,
+  } = useRetail();
 
-export const InventoryManager: React.FC<InventoryManagerProps> = ({
-  onOpenQuickScan,
-  onOpenSubscriptionModal,
-  onOpenAISuggestions,
-}) => {
-  const { products, deleteProduct, subscriptionLevel, hasPermission } = useRetail();
-  const canSeeCostProfit = hasPermission('canSeeCostProfit');
+  const [query, setQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [detailProduct, setDetailProduct] = useState<Product | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const csvInputRef = useRef<HTMLInputElement>(null);
 
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
-  const [showLowStockOnly, setShowLowStockOnly] = useState(false);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const planDef = PLAN_CATALOG.find((p) => p.tier === subscription.plan);
+  const maxProducts = planDef?.maxProducts ?? null;
+  const atLimit = maxProducts !== null && products.length >= maxProducts;
 
-  // Modals
-  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
-  const [isProductModalOpen, setIsProductModalOpen] = useState(false);
-  const [isCsvModalOpen, setIsCsvModalOpen] = useState(false);
-
-  const currentPlan = SUBSCRIPTION_PLANS[subscriptionLevel];
-  const lowStockCount = products.filter((p) => p.stock <= p.minThreshold).length;
-
-  // Categories list
-  const categories = useMemo(() => {
-    const set = new Set<string>();
-    products.forEach((p) => {
-      if (p.category) set.add(p.category);
-    });
-    return ['ALL', ...Array.from(set)];
-  }, [products]);
-
-  // Filtered products
-  const filteredProducts = useMemo(() => {
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
     return products.filter((p) => {
-      const matchCat = selectedCategory === 'ALL' || p.category === selectedCategory;
-      const matchLow = !showLowStockOnly || p.stock <= p.minThreshold;
-      const q = searchQuery.toLowerCase().trim();
-      const matchSearch =
-        !q ||
+      if (categoryFilter !== 'ALL' && p.category !== categoryFilter) return false;
+      if (lowStockOnly && p.stockUnits > p.reorderLevel) return false;
+      if (!q) return true;
+      return (
         p.name.toLowerCase().includes(q) ||
-        p.barcode.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q);
-      return matchCat && matchLow && matchSearch;
+        p.sku.toLowerCase().includes(q) ||
+        p.barcode.toLowerCase().includes(q)
+      );
     });
-  }, [products, selectedCategory, showLowStockOnly, searchQuery]);
+  }, [products, query, categoryFilter, lowStockOnly]);
+
+  const handleOpenNew = () => {
+    if (atLimit) {
+      setNotice(`Starter plan allows up to ${maxProducts} products. Upgrade in Settings > Plans.`);
+      return;
+    }
+    setSelectedProduct(null);
+    setModalOpen(true);
+  };
+
+  const handleOpenEdit = (p: Product) => {
+    setSelectedProduct(p);
+    setModalOpen(true);
+  };
+
+  const handleImportCsv = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || '');
+      const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+      if (lines.length < 2) {
+        setNotice('CSV file needs a header row and at least 1 product row.');
+        return;
+      }
+      const rows = lines.slice(1).map((line) => {
+        const cols = line.split(',').map((c) => c.replace(/^"|"$/g, '').trim());
+        return {
+          sku: cols[0] || '',
+          barcode: cols[1] || '',
+          name: cols[2] || cols[0] || '',
+          category: cols[3] || 'Groceries',
+          packSize: Number(cols[4]) || 1,
+          packCost: Number(cols[5]) || 0,
+          sellingPrice: Number(cols[7]) || Number(cols[6]) || 0,
+          stockUnits: Number(cols[8]) || 0,
+          reorderLevel: Number(cols[9]) || 5,
+        };
+      });
+      const added = importProductsBatch(rows);
+      setNotice(`Imported ${added} products.`);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
 
   return (
-    <div className="space-y-6">
-      {/* Top Banner: Product Limit Meter & Subscription Status */}
-      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center space-x-2">
-            <h2 className="text-lg font-bold text-white flex items-center gap-2">
-              <span>Store Catalog Inventory</span>
-              <span className="text-xs bg-neutral-800 text-neutral-300 border border-neutral-700 px-2 py-0.5 rounded font-mono">
-                Level {subscriptionLevel} Tier
-              </span>
-            </h2>
-          </div>
-          <p className="text-xs text-neutral-400">
-            Catalog limit:{' '}
-            <strong className="text-white">
-              {products.length} / {currentPlan.productLimit >= 99999 ? 'Unlimited' : `${currentPlan.productLimit} products`}
-            </strong>{' '}
-            utilized.
+    <div className="space-y-3">
+      {/* Header Row */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-[18px] font-bold text-white">Products &amp; Stock</h1>
+          <p className="text-[12px] text-neutral-400">
+            {products.length} products · Pack Cost, Unit Cost &amp; Unit Stock
           </p>
         </div>
-
-        {/* Action Buttons: Add Product & CSV Import */}
-        <div className="flex items-center flex-wrap gap-2.5">
-          {/* CSV Import Button - Prominent */}
+        <div className="flex items-center gap-1.5">
+          <input
+            ref={csvInputRef}
+            type="file"
+            accept=".csv,text/csv"
+            onChange={handleImportCsv}
+            className="hidden"
+          />
           <button
-            onClick={() => setIsCsvModalOpen(true)}
-            className="px-4 py-2 bg-neutral-800 hover:bg-neutral-750 text-white border border-neutral-700 hover:border-emerald-500 rounded-xl text-xs font-bold transition-all shadow-xs flex items-center space-x-2 cursor-pointer"
-            title="Import products from a CSV document"
+            type="button"
+            onClick={() => csvInputRef.current?.click()}
+            className="h-9 px-2.5 bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 rounded-xl text-[12px] font-semibold flex items-center gap-1 cursor-pointer"
           >
-            <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-            <span>Import CSV</span>
+            <Upload className="w-3.5 h-3.5" />
+            <span>CSV</span>
           </button>
-
-          {/* Add Product Button */}
           <button
-            onClick={() => {
-              setEditingProduct(null);
-              setIsProductModalOpen(true);
-            }}
-            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center space-x-1.5 cursor-pointer"
+            type="button"
+            onClick={() => downloadProductsCsv(products)}
+            className="h-9 px-2.5 bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 rounded-xl text-[12px] font-semibold flex items-center gap-1 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenNew}
+            className="h-9 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>Add Product</span>
-          </button>
-
-          {/* AI Advisor Button */}
-          <button
-            onClick={onOpenAISuggestions}
-            className="px-3.5 py-2 bg-gradient-to-r from-purple-900/80 to-indigo-900/80 hover:from-purple-800 hover:to-indigo-800 text-indigo-200 border border-indigo-700 rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-            <span>AI Advice</span>
+            <span>New Product</span>
           </button>
         </div>
       </div>
 
-      {/* Low stock alert banner */}
-      {lowStockCount > 0 && (
-        <div className="bg-amber-950/40 border border-amber-800/80 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-amber-200">
-          <div className="flex items-center space-x-2">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>
-              <strong>{lowStockCount} products</strong> have reached or fallen below minimum inventory reorder levels.
-            </span>
-          </div>
+      {notice && (
+        <div className="bg-amber-950/60 border border-amber-700 text-amber-200 rounded-xl px-3 py-2 text-[12px] flex items-center justify-between">
+          <span>{notice}</span>
           <button
-            onClick={() => setShowLowStockOnly(!showLowStockOnly)}
-            className="px-3 py-1 bg-amber-600 hover:bg-amber-500 text-neutral-950 font-bold rounded-lg text-xs cursor-pointer shrink-0 transition-colors"
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-amber-300 font-bold ml-2 cursor-pointer"
           >
-            {showLowStockOnly ? 'Show All Products' : 'Filter Low Stock'}
+            OK
           </button>
         </div>
       )}
 
-      {/* Filter and Search Bar */}
-      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3">
-        <div className="relative flex-1 w-full sm:w-auto">
+      {/* Search & Filters */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div className="relative sm:col-span-2">
           <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by product name, barcode, or SKU..."
-            className="w-full bg-neutral-850 border border-neutral-700 rounded-xl pl-9 pr-4 py-2 text-xs text-white placeholder-neutral-500 focus:ring-1 focus:ring-emerald-500 focus:outline-hidden"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search name, SKU, or barcode..."
+            className="w-full min-h-[40px] bg-neutral-900 border border-neutral-800 rounded-xl pl-9 pr-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
           />
         </div>
-
-        {/* Category Dropdown */}
-        <div className="flex items-center space-x-2 w-full sm:w-auto">
-          <Filter className="w-3.5 h-3.5 text-neutral-400" />
+        <div className="flex gap-1.5">
           <select
-            value={selectedCategory}
-            onChange={(e) => setSelectedCategory(e.target.value)}
-            className="bg-neutral-850 border border-neutral-700 text-neutral-200 rounded-xl px-3 py-2 text-xs focus:ring-1 focus:ring-emerald-500 focus:outline-hidden"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="flex-1 min-h-[40px] bg-neutral-900 border border-neutral-800 rounded-xl px-2.5 text-[12px] text-white font-semibold focus:border-emerald-500 focus:outline-hidden"
           >
-            {categories.map((c) => (
+            <option value="ALL">All Categories</option>
+            {DEFAULT_CATEGORIES.map((c) => (
               <option key={c} value={c}>
-                Category: {c}
+                {c}
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            onClick={() => setLowStockOnly((v) => !v)}
+            className={`px-2.5 min-h-[40px] rounded-xl border text-[12px] font-bold flex items-center gap-1 cursor-pointer ${
+              lowStockOnly
+                ? 'bg-amber-600 border-amber-500 text-white'
+                : 'bg-neutral-900 border-neutral-800 text-neutral-300'
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            <span>Low</span>
+          </button>
         </div>
       </div>
 
-      {/* Products Table */}
-      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl overflow-hidden shadow-sm">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs text-neutral-300">
-            <thead className="bg-neutral-950 text-neutral-400 uppercase text-[10px] border-b border-neutral-800">
-              <tr>
-                <th className="px-4 py-3">Product Name</th>
-                <th className="px-4 py-3">Category</th>
-                <th className="px-4 py-3">SKU / Barcode</th>
-                <th className="px-4 py-3">Cost Price</th>
-                <th className="px-4 py-3">Selling Price</th>
-                <th className="px-4 py-3">Gross Margin</th>
-                <th className="px-4 py-3">Stock Count</th>
-                <th className="px-4 py-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-800/80">
-              {filteredProducts.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="text-center py-12 text-neutral-500">
-                    No matching products found.
-                  </td>
-                </tr>
-              ) : (
-                filteredProducts.map((p) => {
-                  const stock = Number(p.stock) || 0;
-                  const minThreshold = Number(p.minThreshold) || 0;
-                  const sellingPrice = Number(p.sellingPrice) || 0;
-                  const costPrice = Number(p.costPrice) || 0;
-                  const isLow = stock <= minThreshold;
-                  const isOut = stock <= 0;
-                  const marginPct =
-                    sellingPrice > 0 ? (((sellingPrice - costPrice) / sellingPrice) * 100).toFixed(1) : '0';
-
-                  return (
-                    <tr key={p.id} className="hover:bg-neutral-850/60 transition-colors">
-                      <td className="px-4 py-3 font-semibold text-white">
-                        <div>{p.name}</div>
-                        {p.unit && <span className="text-[10px] text-neutral-500">Unit: {p.unit}</span>}
-                      </td>
-                      <td className="px-4 py-3 text-neutral-400">{p.category}</td>
-                      <td className="px-4 py-3 font-mono text-[11px] text-neutral-400">
-                        <div>{p.sku}</div>
-                        <div className="text-[10px] text-neutral-500">{p.barcode}</div>
-                      </td>
-                      <td className="px-4 py-3 font-mono">
-                        {canSeeCostProfit ? (
-                          `$${costPrice.toFixed(2)}`
-                        ) : (
-                          <span className="text-[10px] text-neutral-500 bg-neutral-800 px-1.5 py-0.5 rounded font-sans">
-                            Restricted
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 font-mono font-bold text-emerald-400">
-                        ${sellingPrice.toFixed(2)}
-                      </td>
-                      <td className="px-4 py-3 font-mono">
-                        {canSeeCostProfit ? (
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
-                              parseFloat(marginPct) >= 40
-                                ? 'text-emerald-400 bg-emerald-950/60'
-                                : 'text-amber-400 bg-amber-950/60'
-                            }`}
-                          >
-                            {marginPct}%
-                          </span>
-                        ) : (
-                          <span className="text-[10px] text-neutral-500 bg-neutral-800 px-1.5 py-0.5 rounded font-sans">
-                            Hidden
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 font-mono">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[11px] font-bold ${
-                            isOut
-                              ? 'bg-rose-950 text-rose-300 border border-rose-800'
-                              : isLow
-                              ? 'bg-amber-950 text-amber-300 border border-amber-800'
-                              : 'bg-neutral-800 text-neutral-200'
-                          }`}
-                        >
-                          {p.stock}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="flex items-center justify-end space-x-1">
-                          <button
-                            onClick={() => {
-                              setEditingProduct(p);
-                              setIsProductModalOpen(true);
-                            }}
-                            className="p-1.5 text-neutral-400 hover:text-emerald-400 hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer"
-                            title="Edit Product"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          {confirmDeleteId === p.id ? (
-                            <div className="flex items-center space-x-1 bg-rose-950/90 border border-rose-800 rounded-lg px-1.5 py-0.5 text-[10px]">
-                              <button
-                                onClick={() => {
-                                  deleteProduct(p.id);
-                                  setConfirmDeleteId(null);
-                                }}
-                                className="text-rose-300 font-bold hover:text-white cursor-pointer"
-                              >
-                                Delete
-                              </button>
-                              <button
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="text-neutral-400 hover:text-white cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              onClick={() => setConfirmDeleteId(p.id)}
-                              className="p-1.5 text-neutral-400 hover:text-rose-400 hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer"
-                              title="Delete Product"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+      {/* Product List */}
+      {filtered.length === 0 ? (
+        <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 text-center space-y-2">
+          <Package className="w-8 h-8 text-neutral-500 mx-auto" />
+          <p className="text-[14px] font-bold text-white">No Products Found</p>
+          <p className="text-[12px] text-neutral-400">
+            Tap &ldquo;+ New Product&rdquo; to add items with Pack Size, Pack Cost, and Selling Price.
+          </p>
         </div>
-      </div>
+      ) : (
+        <div className="space-y-2">
+          {filtered.map((p) => {
+            const isLow = p.stockUnits <= p.reorderLevel;
+            return (
+              <div
+                key={p.id}
+                className="bg-neutral-900 border border-neutral-800 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setDetailProduct(p)}
+                      className="text-[14px] font-bold text-white hover:text-emerald-400 text-left cursor-pointer truncate"
+                    >
+                      {p.name}
+                    </button>
+                    <span className="text-[11px] text-neutral-400 bg-neutral-950 border border-neutral-800 px-1.5 py-0.5 rounded">
+                      {p.category}
+                    </span>
+                    {isLow && (
+                      <span className="text-[11px] font-bold text-amber-400 bg-amber-950/60 border border-amber-700/60 px-1.5 py-0.5 rounded">
+                        Low Stock
+                      </span>
+                    )}
+                  </div>
 
-      {/* Product Edit / Add Modal */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[12px]">
+                    <div>
+                      <span className="text-neutral-500">Pack: </span>
+                      <span className="font-mono text-neutral-200">
+                        {p.packSize}u · {formatUsd(p.packCost)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-neutral-500">Unit Cost: </span>
+                      <span className="font-mono text-neutral-200">
+                        {formatUsd(p.unitCost)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-neutral-500">Sell: </span>
+                      <span className="font-mono font-bold text-emerald-400">
+                        {formatUsd(p.sellingPrice)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-neutral-500">Stock: </span>
+                      <span className="font-mono font-semibold text-white">
+                        {formatStockUnitsAndPacks(p.stockUnits, p.packSize)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEdit(p)}
+                    className="h-8 px-2.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-lg text-[12px] font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                    <span>Edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteProduct(p.id)}
+                    className="h-8 w-8 bg-neutral-800 hover:bg-rose-950/70 text-neutral-400 hover:text-rose-400 rounded-lg flex items-center justify-center cursor-pointer"
+                    title="Delete Product"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Product Details Modal */}
+      {detailProduct && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3"
+          onClick={() => setDetailProduct(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3 text-[13px]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-[16px] font-bold text-white">{detailProduct.name}</h3>
+                <p className="text-[12px] text-neutral-400">
+                  {detailProduct.sku} · {detailProduct.category}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailProduct(null)}
+                className="text-[12px] text-neutral-400 hover:text-white cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-2 text-[12px]">
+              <div className="flex justify-between">
+                <span className="text-neutral-400">Pack Size</span>
+                <span className="font-mono font-bold text-white">
+                  {detailProduct.packSize} units/pack
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-neutral-400">Pack Cost</span>
+                <span className="font-mono font-bold text-white">
+                  {formatUsd(detailProduct.packCost)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-neutral-400">Auto Unit Cost (Pack / Size)</span>
+                <span className="font-mono font-bold text-emerald-400">
+                  {formatUsd(detailProduct.unitCost)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-neutral-400">Selling Price / Unit</span>
+                <span className="font-mono font-bold text-emerald-400">
+                  {formatUsd(detailProduct.sellingPrice)}
+                </span>
+              </div>
+              <div className="flex justify-between border-t border-neutral-800 pt-2">
+                <span className="text-neutral-400">Available Stock</span>
+                <span className="font-mono font-bold text-white">
+                  {formatStockUnitsAndPacks(detailProduct.stockUnits, detailProduct.packSize)}
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = detailProduct;
+                setDetailProduct(null);
+                handleOpenEdit(target);
+              }}
+              className="w-full min-h-[42px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold cursor-pointer"
+            >
+              Edit Product
+            </button>
+          </div>
+        </div>
+      )}
+
       <ProductModal
-        isOpen={isProductModalOpen}
-        onClose={() => {
-          setIsProductModalOpen(false);
-          setEditingProduct(null);
+        isOpen={modalOpen}
+        editingProduct={selectedProduct}
+        onClose={() => setModalOpen(false)}
+        onSave={(data) => {
+          if (selectedProduct) {
+            updateProduct(selectedProduct.id, data);
+          } else {
+            addProduct(data);
+          }
         }}
-        product={editingProduct}
-        onOpenUpgradeModal={onOpenSubscriptionModal}
-      />
-
-      {/* CSV Import Modal */}
-      <CsvImportModal
-        isOpen={isCsvModalOpen}
-        onClose={() => setIsCsvModalOpen(false)}
-        onOpenUpgradeModal={onOpenSubscriptionModal}
       />
     </div>
   );

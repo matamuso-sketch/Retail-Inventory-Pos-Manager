@@ -2,128 +2,63 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
 
     function isSignedIn() {
       return request.auth != null;
     }
 
+    function isVerifiedOwner(ownerUid) {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.uid == ownerUid;
+    }
+
     function isValidId(id) {
-      return id is string && id.size() > 0 && id.size() <= 128;
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    // Default catch-all deny
-    match /{document=**} {
-      allow read, write: if false;
-    }
-
-    // Connectivity test document
     match /test/{testId} {
-      allow read: if true;
-      allow write: if isSignedIn();
+      allow get: if isValidId(testId);
+      allow list, write: if false;
     }
 
-    // Retail Products (Catalog, Stock, Barcodes)
-    match /products/{productId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(productId);
-      allow delete: if isSignedIn();
-    }
+    match /shops/{ownerUid} {
+      allow get: if isValidId(ownerUid) && isVerifiedOwner(ownerUid);
+      allow list: if isSignedIn() && request.auth.token.email_verified == true && resource.data.ownerUid == request.auth.uid;
+      allow create, update: if isValidId(ownerUid) && isVerifiedOwner(ownerUid) &&
+        request.resource.data.ownerUid == ownerUid &&
+        request.resource.data.shopName is string &&
+        request.resource.data.shopName.size() >= 1 &&
+        request.resource.data.shopName.size() <= 140;
+      allow delete: if isValidId(ownerUid) && isVerifiedOwner(ownerUid);
 
-    // Suppliers & Vendors
-    match /suppliers/{supplierId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(supplierId);
-      allow delete: if isSignedIn();
-    }
-
-    // Purchase Orders
-    match /purchaseOrders/{poId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(poId);
-      allow delete: if isSignedIn();
-    }
-
-    // Goods Received Notes / Vouchers (GRN/GRV)
-    match /grns/{grnId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(grnId);
-      allow delete: if isSignedIn();
-    }
-
-    // POS Sales Transactions & Receipts
-    match /transactions/{transactionId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(transactionId);
-      allow delete: if isSignedIn();
-    }
-
-    // Stock Movement Ledger
-    match /stockMovements/{movementId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(movementId);
-      allow delete: if isSignedIn();
-    }
-
-    // Cashflow Expenses & Supplier Disbursements
-    match /expenses/{expenseId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(expenseId);
-      allow delete: if isSignedIn();
-    }
-
-    // Stocktake Audits & Reconciliation
-    match /stocktakeSessions/{sessionId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(sessionId);
-      allow delete: if isSignedIn();
-    }
-
-    // Damaged Goods Write-Offs
-    match /damageWriteOffs/{writeOffId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(writeOffId);
-      allow delete: if isSignedIn();
-    }
-
-    // Connected Multi-Device Terminals
-    match /devices/{deviceId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(deviceId);
-      allow delete: if isSignedIn();
-    }
-
-    // Credit Customers & Advance Cash Accounts
-    match /customers/{customerId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(customerId);
-      allow delete: if isSignedIn();
-    }
-
-    // Customer Advance Cash Deposits & Payments
-    match /customerDeposits/{depositId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(depositId);
-      allow delete: if isSignedIn();
-    }
-
-    // Store Staff Users & Access Levels
-    match /storeUsers/{userId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(userId);
-      allow delete: if isSignedIn();
-    }
-
-    // Start of Day & End of Day Z-Read Shift Sessions
-    match /shifts/{shiftId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(shiftId);
-      allow delete: if isSignedIn();
-    }
-
-    // Store Settings (Exchange Rates, POS Configurations)
-    match /settings/{settingId} {
-      allow read: if true;
-      allow write: if isSignedIn();
+      match /{subCol}/{docId} {
+        allow get: if isValidId(ownerUid) && isValidId(docId) && isVerifiedOwner(ownerUid) &&
+          subCol in [
+            'staff', 'products', 'sales', 'customers', 'customerTxs',
+            'suppliers', 'supplierTxs', 'purchaseOrders', 'grns',
+            'stockwalks', 'shifts', 'expenses'
+          ];
+        allow list: if isVerifiedOwner(ownerUid) &&
+          resource.data.ownerUid == request.auth.uid &&
+          subCol in [
+            'staff', 'products', 'sales', 'customers', 'customerTxs',
+            'suppliers', 'supplierTxs', 'purchaseOrders', 'grns',
+            'stockwalks', 'shifts', 'expenses'
+          ];
+        allow create, update: if isValidId(ownerUid) && isValidId(docId) && isVerifiedOwner(ownerUid) &&
+          subCol in [
+            'staff', 'products', 'sales', 'customers', 'customerTxs',
+            'suppliers', 'supplierTxs', 'purchaseOrders', 'grns',
+            'stockwalks', 'shifts', 'expenses'
+          ] &&
+          request.resource.data.ownerUid == ownerUid &&
+          request.resource.data.id is string;
+        allow delete: if isValidId(ownerUid) && isValidId(docId) && isVerifiedOwner(ownerUid);
+      }
     }
   }
 }

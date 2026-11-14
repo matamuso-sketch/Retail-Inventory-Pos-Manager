@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="musoBg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981" />
+      <stop offset="100%" stop-color="#047857" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#musoBg)" />
+  <rect x="6" y="6" width="116" height="116" rx="26" stroke="#6ee7b7" stroke-opacity="0.35" stroke-width="2" />
+  <!-- Bold White M -->
+  <path
+    d="M32 68V26H45L64 52L83 26H96V68H83V46L67 66H61L45 46V68H32Z"
+    fill="#ffffff"
+  />
+  <!-- Small Shopping Basket / Till Icon underneath M -->
+  <path d="M51 85L57 76M77 85L71 76" stroke="#ecfdf5" stroke-width="3.5" stroke-linecap="round" />
+  <path
+    d="M44 85H84L79.5 104C78.8 106.5 76.6 108 74 108H54C51.4 108 49.2 106.5 48.5 104L44 85Z"
+    fill="#ecfdf5"
+  />
+  <rect x="41" y="83" width="46" height="6" rx="3" fill="#ffffff" />
+  <path d="M56 92V101M64 92V101M72 92V101" stroke="#059669" stroke-width="3" stroke-linecap="round" />
+</svg>

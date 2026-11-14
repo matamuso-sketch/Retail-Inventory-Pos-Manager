@@ -1,398 +1,319 @@
 import React, { useState } from 'react';
+import { CheckCircle2, Plus, Trash2, Truck } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
-import { PurchaseOrder, POStatus } from '../../types';
-import {
-  ClipboardList,
-  Plus,
-  Search,
-  CheckCircle2,
-  X,
-  FileCheck2,
-  Truck,
-  ArrowRight,
-  Eye,
-} from 'lucide-react';
-import { playSuccessChime } from '../../utils/audio';
+import { Product, PurchaseOrderLine } from '../../types/retail';
+import { computeUnitCost, formatUsd, round2 } from '../../utils/packUtils';
+import { ProductModal } from '../inventory/ProductModal';
 
-interface PurchaseOrdersViewProps {
-  onOpenGrnForPo: (po: PurchaseOrder) => void;
-}
+export const PurchaseOrdersView: React.FC = () => {
+  const {
+    products,
+    suppliers,
+    purchaseOrders,
+    addProduct,
+    createPurchaseOrder,
+    updatePurchaseOrderStatus,
+  } = useRetail();
 
-export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onOpenGrnForPo }) => {
-  const { purchaseOrders, createPurchaseOrder, updatePurchaseOrder, suppliers, products } = useRetail();
+  const [supplierId, setSupplierId] = useState('');
+  const [notes, setNotes] = useState('');
+  const [selectedProdId, setSelectedProdId] = useState('');
+  const [qtyPacks, setQtyPacks] = useState('1');
+  const [packCostInput, setPackCostInput] = useState('');
+  const [lines, setLines] = useState<PurchaseOrderLine[]>([]);
+  const [isNewProdOpen, setIsNewProdOpen] = useState(false);
+  const [banner, setBanner] = useState<string | null>(null);
 
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedStatus, setSelectedStatus] = useState<string>('ALL');
-
-  // New PO Modal state
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [selectedSupplierId, setSelectedSupplierId] = useState('');
-  const [poItems, setPoItems] = useState<{ productId: string; orderedQty: number }[]>([]);
-
-  // View PO details modal
-  const [viewingPo, setViewingPo] = useState<PurchaseOrder | null>(null);
-
-  const filteredOrders = purchaseOrders.filter((po) => {
-    const matchStatus = selectedStatus === 'ALL' || po.status === selectedStatus;
-    const q = searchQuery.toLowerCase().trim();
-    const matchSearch =
-      !q ||
-      po.poNumber.toLowerCase().includes(q) ||
-      po.supplierName.toLowerCase().includes(q);
-    return matchStatus && matchSearch;
-  });
-
-  const handleCreatePo = (e: React.FormEvent) => {
-    e.preventDefault();
-    const supplier = suppliers.find((s) => s.id === selectedSupplierId);
-    if (!supplier || poItems.length === 0) return;
-
-    const items = poItems.map((item) => {
-      const prod = products.find((p) => p.id === item.productId);
-      const unitCost = prod?.costPrice || 0;
-      return {
-        productId: item.productId,
-        productName: prod?.name || 'Item',
-        sku: prod?.sku || '',
-        orderedQty: item.orderedQty,
-        receivedQty: 0,
+  const addProductLine = (prod: Product, packs: number, customPackCost?: number) => {
+    const safePacks = Math.max(1, Math.floor(packs || 1));
+    const packCost = round2(
+      customPackCost !== undefined && customPackCost >= 0 ? customPackCost : prod.packCost
+    );
+    const unitCost = computeUnitCost(packCost, prod.packSize);
+    setLines((prev) => [
+      ...prev,
+      {
+        productId: prod.id,
+        productName: prod.name,
+        packSize: prod.packSize,
+        qtyPacks: safePacks,
+        qtyUnits: safePacks * prod.packSize,
+        packCost,
         unitCost,
-        totalCost: +(item.orderedQty * unitCost).toFixed(2),
-      };
-    });
-
-    const totalAmount = +items.reduce((sum, it) => sum + it.totalCost, 0).toFixed(2);
-
-    createPurchaseOrder({
-      supplierId: supplier.id,
-      supplierName: supplier.name,
-      items,
-      totalAmount,
-      status: 'ISSUED',
-      orderDate: new Date().toISOString(),
-      expectedDate: new Date(Date.now() + 3 * 86400000).toISOString(),
-    });
-
-    playSuccessChime();
-    setIsModalOpen(false);
-    setSelectedSupplierId('');
-    setPoItems([]);
+        receivedUnits: 0,
+      },
+    ]);
   };
 
+  const handleAddSelected = () => {
+    const prod = products.find((p) => p.id === selectedProdId);
+    if (!prod) return;
+    const customCost = packCostInput ? Number(packCostInput) : undefined;
+    addProductLine(prod, Number(qtyPacks) || 1, customCost);
+    setSelectedProdId('');
+    setQtyPacks('1');
+    setPackCostInput('');
+  };
+
+  const handleSubmitPo = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (lines.length === 0) {
+      setBanner('Add at least one product to the Purchase Order.');
+      return;
+    }
+    const supp = suppliers.find((s) => s.id === supplierId);
+    const po = createPurchaseOrder({
+      supplierId: supp?.id || '',
+      supplierName: supp?.name || 'General Supplier',
+      items: lines,
+      notes,
+    });
+    setLines([]);
+    setNotes('');
+    setSupplierId('');
+    setBanner(`Created ${po.poNumber} (${formatUsd(po.totalCostUsd)}).`);
+  };
+
+  const draftTotal = round2(lines.reduce((s, l) => s + l.qtyPacks * l.packCost, 0));
+
   return (
-    <div className="space-y-6">
-      {/* Top Banner */}
-      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-lg font-bold text-white flex items-center gap-2">
-            <ClipboardList className="w-5 h-5 text-amber-400" />
-            <span>Supplier Purchase Orders</span>
-          </h2>
-          <p className="text-xs text-neutral-400">
-            Issue procurement orders to wholesalers and convert to Goods Received Vouchers (GRV).
+          <h1 className="text-[18px] font-bold text-white">Purchase Orders</h1>
+          <p className="text-[12px] text-neutral-400">
+            Order in packs from suppliers or create missing products on the spot
           </p>
         </div>
-
         <button
-          onClick={() => {
-            setSelectedSupplierId(suppliers[0]?.id || '');
-            setPoItems([{ productId: products[0]?.id || '', orderedQty: 20 }]);
-            setIsModalOpen(true);
-          }}
-          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center space-x-1.5 cursor-pointer"
+          type="button"
+          onClick={() => setIsNewProdOpen(true)}
+          className="h-9 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
         >
           <Plus className="w-4 h-4" />
-          <span>Create Purchase Order</span>
+          <span>New Product</span>
         </button>
       </div>
 
-      {/* Filter and Search Bar */}
-      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
-        <div className="relative flex-1 w-full sm:w-auto">
-          <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search PO # or supplier name..."
-            className="w-full bg-neutral-850 border border-neutral-700 rounded-xl pl-9 pr-4 py-2 text-white placeholder-neutral-500 focus:ring-1 focus:ring-emerald-500 focus:outline-hidden"
-          />
-        </div>
-
-        <div className="flex items-center space-x-2">
-          {['ALL', 'ISSUED', 'FULFILLED', 'DRAFT'].map((st) => (
-            <button
-              key={st}
-              onClick={() => setSelectedStatus(st)}
-              className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer ${
-                selectedStatus === st
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-neutral-850 text-neutral-400 hover:text-white'
-              }`}
-            >
-              {st}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Orders Table */}
-      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl overflow-hidden shadow-sm">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs text-neutral-300">
-            <thead className="bg-neutral-950 text-neutral-400 uppercase text-[10px] border-b border-neutral-800">
-              <tr>
-                <th className="px-4 py-3">PO Number</th>
-                <th className="px-4 py-3">Supplier</th>
-                <th className="px-4 py-3">Order Date</th>
-                <th className="px-4 py-3">Items Count</th>
-                <th className="px-4 py-3">Total Value</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-800/80 font-mono">
-              {filteredOrders.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="text-center py-12 text-neutral-500 font-sans">
-                    No purchase orders found.
-                  </td>
-                </tr>
-              ) : (
-                filteredOrders.map((po) => (
-                  <tr key={po.id} className="hover:bg-neutral-850/60 transition-colors">
-                    <td className="px-4 py-3 font-bold text-white">{po.poNumber}</td>
-                    <td className="px-4 py-3 font-sans text-neutral-200">{po.supplierName}</td>
-                    <td className="px-4 py-3 text-neutral-400 text-[11px]">
-                      {new Date(po.orderDate).toLocaleDateString()}
-                    </td>
-                    <td className="px-4 py-3 text-neutral-300">
-                      {po.items.reduce((s, it) => s + it.orderedQty, 0)} units
-                    </td>
-                    <td className="px-4 py-3 font-bold text-emerald-400 font-mono">
-                      ${po.totalAmount.toFixed(2)}
-                    </td>
-                    <td className="px-4 py-3 font-sans">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                          po.status === 'FULFILLED'
-                            ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                            : po.status === 'ISSUED'
-                            ? 'bg-amber-950 text-amber-300 border border-amber-800'
-                            : 'bg-neutral-800 text-neutral-400'
-                        }`}
-                      >
-                        {po.status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right font-sans">
-                      <div className="flex items-center justify-end space-x-2">
-                        <button
-                          onClick={() => setViewingPo(po)}
-                          className="p-1.5 text-neutral-400 hover:text-white hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer"
-                          title="View PO Details"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-
-                        {po.status === 'ISSUED' && (
-                          <button
-                            onClick={() => onOpenGrnForPo(po)}
-                            className="px-2.5 py-1 bg-violet-600 hover:bg-violet-500 text-white rounded-lg text-xs font-semibold flex items-center space-x-1 cursor-pointer transition-colors shadow-2xs"
-                            title="Process delivery into Goods Received Voucher"
-                          >
-                            <FileCheck2 className="w-3.5 h-3.5" />
-                            <span>Process GRV</span>
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* CREATE PO MODAL */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-neutral-950/80 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="bg-neutral-900 border border-neutral-700/80 rounded-2xl shadow-2xl max-w-lg w-full text-neutral-100 overflow-hidden">
-            <div className="bg-neutral-950 px-6 py-4 border-b border-neutral-800 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white">Create Purchase Order</h3>
-              <button
-                onClick={() => setIsModalOpen(false)}
-                className="text-neutral-400 hover:text-white p-1 rounded-lg cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreatePo} className="p-6 space-y-4 text-xs">
-              <div>
-                <label className="text-neutral-300 font-semibold block mb-1">Select Supplier</label>
-                <select
-                  required
-                  value={selectedSupplierId}
-                  onChange={(e) => setSelectedSupplierId(e.target.value)}
-                  className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3 py-2 text-white focus:ring-1 focus:ring-emerald-500 focus:outline-hidden"
-                >
-                  {suppliers.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.paymentTerms})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="text-neutral-300 font-semibold">Ordered Line Items</label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPoItems([...poItems, { productId: products[0]?.id || '', orderedQty: 10 }])
-                    }
-                    className="text-emerald-400 hover:text-emerald-300 font-semibold flex items-center space-x-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Item</span>
-                  </button>
-                </div>
-
-                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                  {poItems.map((item, idx) => (
-                    <div key={idx} className="flex items-center space-x-2 bg-neutral-850 p-2 rounded-xl border border-neutral-800">
-                      <select
-                        value={item.productId}
-                        onChange={(e) => {
-                          const updated = [...poItems];
-                          updated[idx].productId = e.target.value;
-                          setPoItems(updated);
-                        }}
-                        className="flex-1 bg-neutral-900 border border-neutral-700 text-white rounded-lg px-2 py-1.5 text-xs"
-                      >
-                        {products.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name} (${p.costPrice.toFixed(2)} cost)
-                          </option>
-                        ))}
-                      </select>
-
-                      <input
-                        type="number"
-                        min="1"
-                        value={item.orderedQty}
-                        onChange={(e) => {
-                          const updated = [...poItems];
-                          updated[idx].orderedQty = parseInt(e.target.value, 10) || 1;
-                          setPoItems(updated);
-                        }}
-                        className="w-20 bg-neutral-900 border border-neutral-700 text-white rounded-lg px-2 py-1.5 font-mono text-center"
-                      />
-
-                      <button
-                        type="button"
-                        onClick={() => setPoItems(poItems.filter((_, i) => i !== idx))}
-                        className="text-neutral-500 hover:text-rose-400 p-1 cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-neutral-800 flex items-center justify-end space-x-2">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-xl text-xs font-semibold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-xs flex items-center space-x-1.5"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Issue Purchase Order</span>
-                </button>
-              </div>
-            </form>
-          </div>
+      {banner && (
+        <div className="bg-emerald-950/60 border border-emerald-700 text-emerald-200 rounded-xl px-3 py-2 text-[12px] flex justify-between items-center">
+          <span>{banner}</span>
+          <button
+            type="button"
+            onClick={() => setBanner(null)}
+            className="font-bold cursor-pointer"
+          >
+            OK
+          </button>
         </div>
       )}
 
-      {/* VIEW PO MODAL */}
-      {viewingPo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-neutral-950/80 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="bg-neutral-900 border border-neutral-700/80 rounded-2xl shadow-2xl max-w-md w-full text-neutral-100 overflow-hidden">
-            <div className="bg-neutral-950 px-6 py-4 border-b border-neutral-800 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white">Purchase Order: {viewingPo.poNumber}</h3>
-              <button
-                onClick={() => setViewingPo(null)}
-                className="text-neutral-400 hover:text-white p-1 rounded-lg cursor-pointer"
+      {/* New Purchase Order Builder */}
+      <form
+        onSubmit={handleSubmitPo}
+        className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 space-y-3 text-[13px]"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+              Supplier
+            </label>
+            <select
+              value={supplierId}
+              onChange={(e) => setSupplierId(e.target.value)}
+              className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white"
+            >
+              <option value="">General / Direct Supplier</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+              Order Notes (Optional)
+            </label>
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Delivery date or ref..."
+              className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white"
+            />
+          </div>
+        </div>
+
+        {/* Add Product Line */}
+        <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-bold text-neutral-300">Add Product to Order</span>
+            <button
+              type="button"
+              onClick={() => setIsNewProdOpen(true)}
+              className="text-[12px] font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+            >
+              + New Product
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+            <select
+              value={selectedProdId}
+              onChange={(e) => {
+                const pid = e.target.value;
+                setSelectedProdId(pid);
+                const found = products.find((p) => p.id === pid);
+                if (found) setPackCostInput(String(found.packCost));
+              }}
+              className="sm:col-span-6 min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white"
+            >
+              <option value="">Select existing product...</option>
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.packSize}u/pack · {formatUsd(p.packCost)})
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="number"
+              min="1"
+              value={qtyPacks}
+              onChange={(e) => setQtyPacks(e.target.value)}
+              placeholder="Packs"
+              className="sm:col-span-2 min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white font-mono"
+            />
+
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={packCostInput}
+              onChange={(e) => setPackCostInput(e.target.value)}
+              placeholder="Pack $"
+              className="sm:col-span-2 min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white font-mono"
+            />
+
+            <button
+              type="button"
+              onClick={handleAddSelected}
+              className="sm:col-span-2 min-h-[38px] bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl text-[12px] font-bold cursor-pointer"
+            >
+              Add Line
+            </button>
+          </div>
+        </div>
+
+        {/* Order Lines */}
+        {lines.length > 0 && (
+          <div className="space-y-1.5">
+            {lines.map((l, idx) => (
+              <div
+                key={`${l.productId}-${idx}`}
+                className="bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[12px]"
               >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-4 text-xs font-sans">
-              <div className="bg-neutral-850 p-3 rounded-xl border border-neutral-800 grid grid-cols-2 gap-2">
-                <div>
-                  <span className="text-neutral-500 block">Supplier</span>
-                  <span className="font-bold text-white">{viewingPo.supplierName}</span>
-                </div>
-                <div>
-                  <span className="text-neutral-500 block">Status</span>
-                  <span className="font-bold text-emerald-400 font-mono">{viewingPo.status}</span>
-                </div>
-              </div>
-
-              <div>
-                <span className="text-neutral-400 font-semibold block mb-2">Order Line Items</span>
-                <div className="space-y-1.5 border border-neutral-800 rounded-xl p-3 bg-neutral-950">
-                  {viewingPo.items.map((it, idx) => (
-                    <div key={idx} className="flex justify-between font-mono text-[11px]">
-                      <span className="truncate max-w-[180px] text-neutral-300 font-sans">
-                        {it.orderedQty}x {it.productName}
-                      </span>
-                      <span className="text-white font-bold">${it.totalCost.toFixed(2)}</span>
-                    </div>
-                  ))}
-                  <div className="pt-2 border-t border-neutral-800 flex justify-between font-bold text-sm text-emerald-400">
-                    <span>Total Cost:</span>
-                    <span>${viewingPo.totalAmount.toFixed(2)}</span>
+                <div className="min-w-0">
+                  <div className="font-bold text-white truncate">{l.productName}</div>
+                  <div className="text-neutral-400 font-mono">
+                    {l.qtyPacks} packs ({l.qtyUnits} units) @ {formatUsd(l.packCost)}/pack
                   </div>
                 </div>
-              </div>
-
-              <div className="pt-2 flex justify-end space-x-2">
-                <button
-                  onClick={() => setViewingPo(null)}
-                  className="px-4 py-2 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-xl text-xs font-semibold cursor-pointer"
-                >
-                  Close
-                </button>
-                {viewingPo.status === 'ISSUED' && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono font-bold text-emerald-400">
+                    {formatUsd(l.qtyPacks * l.packCost)}
+                  </span>
                   <button
-                    onClick={() => {
-                      const po = viewingPo;
-                      setViewingPo(null);
-                      onOpenGrnForPo(po);
-                    }}
-                    className="px-4 py-2 bg-violet-600 hover:bg-violet-500 text-white rounded-xl text-xs font-bold cursor-pointer"
+                    type="button"
+                    onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                    className="text-neutral-400 hover:text-rose-400 cursor-pointer"
                   >
-                    Receive Stock (GRV)
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="flex items-center justify-between pt-1">
+          <div className="text-[13px]">
+            <span className="text-neutral-400">Order Total: </span>
+            <span className="font-mono font-extrabold text-emerald-400">
+              {formatUsd(draftTotal)}
+            </span>
+          </div>
+          <button
+            type="submit"
+            className="min-h-[40px] px-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[13px] font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            <span>Create PO</span>
+          </button>
+        </div>
+      </form>
+
+      {/* Existing POs */}
+      <div className="space-y-2">
+        <h2 className="text-[14px] font-bold text-white">Order History ({purchaseOrders.length})</h2>
+        {purchaseOrders.length === 0 ? (
+          <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 text-center text-[12px] text-neutral-400">
+            <Truck className="w-6 h-6 mx-auto mb-1 text-neutral-500" />
+            No purchase orders created yet.
+          </div>
+        ) : (
+          purchaseOrders.map((po) => (
+            <div
+              key={po.id}
+              className="bg-neutral-900 border border-neutral-800 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12px]"
+            >
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-bold text-white">{po.poNumber}</span>
+                  <span className="text-neutral-300 font-semibold">{po.supplierName}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
+                      po.status === 'RECEIVED'
+                        ? 'bg-emerald-950 text-emerald-400'
+                        : 'bg-amber-950 text-amber-400'
+                    }`}
+                  >
+                    {po.status}
+                  </span>
+                </div>
+                <div className="text-neutral-400 mt-0.5">
+                  {po.items.length} lines · {new Date(po.createdAt).toLocaleDateString()}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="font-mono font-bold text-white text-[14px]">
+                  {formatUsd(po.totalCostUsd)}
+                </span>
+                {po.status !== 'RECEIVED' && (
+                  <button
+                    type="button"
+                    onClick={() => updatePurchaseOrderStatus(po.id, 'RECEIVED')}
+                    className="px-2.5 py-1 bg-neutral-800 hover:bg-neutral-700 rounded-lg text-[11px] font-semibold text-neutral-200 cursor-pointer"
+                  >
+                    Mark Received
                   </button>
                 )}
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          ))
+        )}
+      </div>
+
+      <ProductModal
+        isOpen={isNewProdOpen}
+        onClose={() => setIsNewProdOpen(false)}
+        onSave={(data) => {
+          const created = addProduct(data);
+          addProductLine(created, 1, created.packCost);
+          setBanner(`Created "${created.name}" and added 1 pack to current order.`);
+        }}
+      />
     </div>
   );
 };

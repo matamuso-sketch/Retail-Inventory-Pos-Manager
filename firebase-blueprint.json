@@ -1,213 +1,85 @@
 {
   "entities": {
-    "Product": {
-      "title": "Product",
-      "description": "Store retail product item with SKU, barcodes, pricing, stock levels and categories",
+    "RetailShopWorkspace": {
+      "title": "RetailShopWorkspace",
+      "description": "Root shop profile, currency rates, subscription plan, and sync timestamp.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "name": { "type": "string", "maxLength": 200 },
-        "sku": { "type": "string", "maxLength": 100 },
-        "barcode": { "type": "string", "maxLength": 100 },
-        "category": { "type": "string", "maxLength": 100 },
-        "costPrice": { "type": "number" },
-        "sellingPrice": { "type": "number" },
-        "stock": { "type": "number" },
-        "minThreshold": { "type": "number" },
-        "supplierId": { "type": "string", "maxLength": 128 },
-        "supplierName": { "type": "string", "maxLength": 150 },
-        "unit": { "type": "string", "maxLength": 50 },
-        "description": { "type": "string", "maxLength": 1000 },
-        "updatedAt": { "type": "string", "maxLength": 50 }
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 240 },
+        "email": { "type": "string", "maxLength": 140 },
+        "logoDataUrl": { "type": "string", "maxLength": 350000 },
+        "receiptFooterNote": { "type": "string", "maxLength": 240 },
+        "autoBackupDaily": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["id", "name", "sku", "costPrice", "sellingPrice", "stock"]
+      "required": ["ownerUid", "shopName", "updatedAt"]
     },
-    "Supplier": {
-      "title": "Supplier",
-      "description": "Product vendor or wholesaler",
+    "ShopRecord": {
+      "title": "ShopRecord",
+      "description": "Generic retail entity document scoped to ownerUid.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
-        "name": { "type": "string", "maxLength": 150 },
-        "contactPerson": { "type": "string", "maxLength": 100 },
-        "email": { "type": "string", "maxLength": 100 },
-        "phone": { "type": "string", "maxLength": 50 },
-        "address": { "type": "string", "maxLength": 300 },
-        "paymentTerms": { "type": "string", "maxLength": 100 }
+        "ownerUid": { "type": "string", "maxLength": 128 }
       },
-      "required": ["id", "name"]
-    },
-    "PurchaseOrder": {
-      "title": "PurchaseOrder",
-      "description": "Stock purchase order issued to a supplier",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "poNumber": { "type": "string", "maxLength": 50 },
-        "supplierId": { "type": "string", "maxLength": 128 },
-        "supplierName": { "type": "string", "maxLength": 150 },
-        "totalAmount": { "type": "number" },
-        "status": { "type": "string", "enum": ["DRAFT", "ISSUED", "FULFILLED", "CANCELLED"] },
-        "orderDate": { "type": "string", "maxLength": 50 }
-      },
-      "required": ["id", "poNumber", "supplierId", "supplierName", "totalAmount", "status"]
-    },
-    "GoodsReceivedNote": {
-      "title": "GoodsReceivedNote",
-      "description": "Goods Received Voucher / Note (GRV) verifying delivered stock and cash disbursements",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "grnNumber": { "type": "string", "maxLength": 50 },
-        "supplierId": { "type": "string", "maxLength": 128 },
-        "supplierName": { "type": "string", "maxLength": 150 },
-        "supplierInvoiceNumber": { "type": "string", "maxLength": 100 },
-        "totalAcceptedValue": { "type": "number" },
-        "status": { "type": "string", "enum": ["PENDING_INSPECTION", "APPROVED", "REJECTED"] },
-        "paymentMethod": { "type": "string", "enum": ["CASH", "BANK_TRANSFER", "CARD", "CREDIT_TERMS"] },
-        "paymentStatus": { "type": "string", "enum": ["PAID", "UNPAID", "PARTIALLY_PAID"] },
-        "affectCashFlow": { "type": "boolean" },
-        "cashDisbursed": { "type": "number" },
-        "cashExpenseId": { "type": "string", "maxLength": 128 }
-      },
-      "required": ["id", "grnNumber", "supplierId", "supplierName", "totalAcceptedValue", "status"]
-    },
-    "Transaction": {
-      "title": "Transaction",
-      "description": "Completed point of sale sale receipt",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "receiptNumber": { "type": "string", "maxLength": 50 },
-        "timestamp": { "type": "string", "maxLength": 50 },
-        "subtotal": { "type": "number" },
-        "tax": { "type": "number" },
-        "discount": { "type": "number" },
-        "total": { "type": "number" },
-        "paymentMethod": { "type": "string", "maxLength": 50 },
-        "cashierName": { "type": "string", "maxLength": 100 }
-      },
-      "required": ["id", "receiptNumber", "timestamp", "total", "paymentMethod"]
-    },
-    "Expense": {
-      "title": "Expense",
-      "description": "Store operational expense or supplier cash disbursement affecting cashflow",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "expenseNumber": { "type": "string", "maxLength": 50 },
-        "title": { "type": "string", "maxLength": 200 },
-        "category": { "type": "string", "maxLength": 100 },
-        "amount": { "type": "number" },
-        "date": { "type": "string", "maxLength": 50 },
-        "paymentMethod": { "type": "string", "maxLength": 50 },
-        "paidTo": { "type": "string", "maxLength": 150 }
-      },
-      "required": ["id", "expenseNumber", "title", "amount", "date", "paymentMethod"]
-    },
-    "ConnectedDevice": {
-      "title": "ConnectedDevice",
-      "description": "Internet connected point of sale terminal or scanner tablet",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "name": { "type": "string", "maxLength": 100 },
-        "deviceType": { "type": "string", "maxLength": 50 },
-        "cashierName": { "type": "string", "maxLength": 100 },
-        "userEmail": { "type": "string", "maxLength": 100 },
-        "lastSeen": { "type": "string", "maxLength": 50 },
-        "isOnline": { "type": "boolean" }
-      },
-      "required": ["id", "name", "deviceType", "lastSeen"]
-    },
-    "Customer": {
-      "title": "Customer",
-      "description": "Credit customer account with advance cash deposit balance and credit limits",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "name": { "type": "string", "maxLength": 150 },
-        "phone": { "type": "string", "maxLength": 50 },
-        "email": { "type": "string", "maxLength": 100 },
-        "advanceBalance": { "type": "number" },
-        "creditLimit": { "type": "number" },
-        "notes": { "type": "string", "maxLength": 500 }
-      },
-      "required": ["id", "name"]
-    },
-    "CustomerDeposit": {
-      "title": "CustomerDeposit",
-      "description": "Advance cash deposit received from a customer affecting cashflow balance",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "depositNumber": { "type": "string", "maxLength": 50 },
-        "customerId": { "type": "string", "maxLength": 128 },
-        "customerName": { "type": "string", "maxLength": 150 },
-        "amount": { "type": "number" },
-        "paymentMethod": { "type": "string", "maxLength": 50 },
-        "date": { "type": "string", "maxLength": 50 },
-        "receivedBy": { "type": "string", "maxLength": 100 }
-      },
-      "required": ["id", "depositNumber", "customerId", "customerName", "amount", "paymentMethod"]
-    },
-    "StoreUser": {
-      "title": "StoreUser",
-      "description": "Store staff member or administrator account with PIN, role, and granular permissions",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "email": { "type": "string", "maxLength": 100 },
-        "displayName": { "type": "string", "maxLength": 150 },
-        "pin": { "type": "string", "maxLength": 20 },
-        "role": { "type": "string", "enum": ["ADMIN", "MANAGER", "CASHIER_POS", "VIEW_ONLY_REPORTS"] },
-        "phone": { "type": "string", "maxLength": 50 },
-        "employeeCode": { "type": "string", "maxLength": 50 },
-        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
-        "createdAt": { "type": "string", "maxLength": 50 },
-        "updatedAt": { "type": "string", "maxLength": 50 },
-        "createdBy": { "type": "string", "maxLength": 100 },
-        "notes": { "type": "string", "maxLength": 500 }
-      },
-      "required": ["id", "displayName", "pin", "role", "status"]
-    },
-    "ShiftSession": {
-      "title": "ShiftSession",
-      "description": "Start of Day and End of Day Z-Read cash & tender reconciliation shift",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "shiftNumber": { "type": "string", "maxLength": 50 },
-        "tillName": { "type": "string", "maxLength": 100 },
-        "cashierId": { "type": "string", "maxLength": 128 },
-        "cashierName": { "type": "string", "maxLength": 150 },
-        "status": { "type": "string", "enum": ["OPEN", "PENDING_APPROVAL", "APPROVED"] },
-        "startedAt": { "type": "string", "maxLength": 50 },
-        "submittedAt": { "type": "string", "maxLength": 50 },
-        "approvedAt": { "type": "string", "maxLength": 50 },
-        "approvedBy": { "type": "string", "maxLength": 150 },
-        "openingCashFloat": { "type": "number" },
-        "openingEcoCash": { "type": "number" },
-        "openingCard": { "type": "number" },
-        "openingBank": { "type": "number" },
-        "expectedCash": { "type": "number" },
-        "countedCashAtHand": { "type": "number" },
-        "totalVariance": { "type": "number" }
-      },
-      "required": ["id", "shiftNumber", "tillName", "cashierId", "cashierName", "status", "startedAt"]
+      "required": ["id", "ownerUid"]
     }
   },
   "firestore": {
-    "/products/{productId}": { "entity": "Product" },
-    "/suppliers/{supplierId}": { "entity": "Supplier" },
-    "/purchaseOrders/{poId}": { "entity": "PurchaseOrder" },
-    "/grns/{grnId}": { "entity": "GoodsReceivedNote" },
-    "/transactions/{transactionId}": { "entity": "Transaction" },
-    "/expenses/{expenseId}": { "entity": "Expense" },
-    "/devices/{deviceId}": { "entity": "ConnectedDevice" },
-    "/customers/{customerId}": { "entity": "Customer" },
-    "/customerDeposits/{depositId}": { "entity": "CustomerDeposit" },
-    "/storeUsers/{userId}": { "entity": "StoreUser" },
-    "/shifts/{shiftId}": { "entity": "ShiftSession" }
+    "/shops/{ownerUid}": {
+      "schema": { "$ref": "#/entities/RetailShopWorkspace" },
+      "description": "Root retail shop workspace owned by ownerUid."
+    },
+    "/shops/{ownerUid}/staff/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Staff accounts and receipt sequence counters."
+    },
+    "/shops/{ownerUid}/products/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Retail products with pack size, pack cost, unit cost, selling price, and unit stock."
+    },
+    "/shops/{ownerUid}/sales/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "POS sale receipts."
+    },
+    "/shops/{ownerUid}/customers/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Customers with credit balances and advance deposits."
+    },
+    "/shops/{ownerUid}/customerTxs/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Customer debt and deposit ledger entries."
+    },
+    "/shops/{ownerUid}/suppliers/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Suppliers for PO and GRV."
+    },
+    "/shops/{ownerUid}/supplierTxs/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Supplier debt reconciliation transactions."
+    },
+    "/shops/{ownerUid}/purchaseOrders/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Purchase orders."
+    },
+    "/shops/{ownerUid}/grns/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Goods Received Vouchers."
+    },
+    "/shops/{ownerUid}/stockwalks/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Stockwalk physical inventory audit reports."
+    },
+    "/shops/{ownerUid}/shifts/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Cashier shifts and Z-Read records."
+    },
+    "/shops/{ownerUid}/expenses/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Shop expense records."
+    }
   }
 }

@@ -1,6 +1,6 @@
 {
-  "name": "RetailOS - Store Inventory & Point of Sale",
-  "description": "Complete retail inventory management and POS suite with CSV product import, multi-device internet sync, POS product editing, GRV cashflow movement, barcode station, and stocktake audits.",
-  "requestFramePermissions": ["camera"],
+  "name": "Muso School Fees & Student Manager",
+  "description": "Offline-ready school fees collection, student billing, multi-currency USD/ZiG receipts, WhatsApp PDF sharing, arrears reporting, and role-based PIN access.",
+  "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
