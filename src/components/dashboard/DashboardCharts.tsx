@@ -121,7 +121,7 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
         </div>
 
         <div className="h-[145px] w-full min-w-0">
-          <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+          <ResponsiveContainer width="100%" height={145} minWidth={0}>
             <AreaChart
               data={dailyData}
               margin={{ top: 6, right: 6, left: -20, bottom: 0 }}
@@ -198,7 +198,7 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
           </div>
         ) : (
           <div className="h-[145px] w-full min-w-0">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+            <ResponsiveContainer width="100%" height={145} minWidth={0}>
               <BarChart
                 data={categoryData}
                 layout="vertical"

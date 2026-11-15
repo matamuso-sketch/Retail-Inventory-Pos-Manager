@@ -6,6 +6,8 @@ export type UserRole = 'ADMIN' | 'MANAGER' | 'CASHIER' | 'STOCK_CLERK';
 
 export type PlanTier = 'TRIAL' | 'STARTER' | 'GROWTH' | 'PRO';
 
+export type BillingCycle = 'MONTHLY' | 'YEARLY';
+
 export type AppTab =
   | 'DASHBOARD'
   | 'POS'
@@ -107,6 +109,12 @@ export const ROLE_DEFINITIONS: Record<UserRole, RolePermissions> = {
     canDeleteUsers: false,
   },
 };
+
+export interface TillRegister {
+  id: string;
+  name: string;
+  createdAt: string;
+}
 
 export interface ShopProfile {
   shopName: string;
@@ -378,18 +386,25 @@ export interface SyncLogEntry {
 
 export interface SubscriptionState {
   plan: PlanTier;
+  billingCycle?: BillingCycle;
   trialStartedAt: string;
   trialEndsAt: string;
   upgradedAt: string;
+  testingUnlocked?: boolean;
+  googlePlayProductId?: string;
 }
 
 export interface PlanDefinition {
   tier: Exclude<PlanTier, 'TRIAL'>;
   name: string;
-  priceLabel: string;
+  tagline: string;
   priceMonthlyUsd: number;
+  priceYearlyUsd: number;
+  monthlyProductId: string;
+  yearlyProductId: string;
   badge?: string;
-  maxUsers: number | null;
+  maxTills: number;
+  maxUsers: number;
   maxProducts: number | null;
   features: string[];
 }
@@ -397,31 +412,60 @@ export interface PlanDefinition {
 export const PLAN_CATALOG: PlanDefinition[] = [
   {
     tier: 'STARTER',
-    name: 'Starter',
-    priceLabel: '$5 / month',
+    name: 'STARTER',
+    tagline: 'Perfect for 2 till tuckshop',
     priceMonthlyUsd: 5,
-    maxUsers: 2,
-    maxProducts: 200,
-    features: ['1 Till', '1 Shop', '2 Users', '200 Products', 'Offline + Receipts'],
+    priceYearlyUsd: 50,
+    monthlyProductId: 'muso_pos_starter_monthly',
+    yearlyProductId: 'muso_pos_starter_yearly',
+    maxTills: 2,
+    maxUsers: 3,
+    maxProducts: 500,
+    features: [
+      '2 Till',
+      '3 Users',
+      '500 Products',
+      'Sales + Receipts with your Shop Logo',
+      'Works Offline',
+    ],
   },
   {
     tier: 'GROWTH',
-    name: 'Growth',
-    priceLabel: '$10 / month',
+    name: 'GROWTH',
+    tagline: 'Built for growing retail shops',
     priceMonthlyUsd: 10,
-    badge: 'Most Popular',
-    maxUsers: 5,
-    maxProducts: null,
-    features: ['3 Tills', '1 Shop', '5 Users', 'Unlimited Products', 'GRV + Orders + Backup'],
+    priceYearlyUsd: 100,
+    monthlyProductId: 'muso_pos_growth_monthly',
+    yearlyProductId: 'muso_pos_growth_yearly',
+    badge: 'MOST POPULAR',
+    maxTills: 5,
+    maxUsers: 4,
+    maxProducts: 2000,
+    features: [
+      '5 Tills',
+      '4 Users',
+      '2000 Products',
+      'Orders + GRV + Backup',
+      'Reconciliation per Cashier',
+    ],
   },
   {
     tier: 'PRO',
-    name: 'Pro',
-    priceLabel: '$20 / month',
+    name: 'PRO',
+    tagline: 'For supermarkets & multi-shop',
     priceMonthlyUsd: 20,
-    maxUsers: null,
+    priceYearlyUsd: 200,
+    monthlyProductId: 'muso_pos_pro_monthly',
+    yearlyProductId: 'muso_pos_pro_yearly',
+    maxTills: 12,
+    maxUsers: 6,
     maxProducts: null,
-    features: ['Unlimited Tills', 'Multi-Shop', 'Unlimited Users', 'All Reports + P&L'],
+    features: [
+      '12 Tills & 6 Users',
+      'Multi-Shop',
+      'All Reports + Stock Valuation',
+      'Priority WhatsApp Support: +263719109755',
+    ],
   },
 ];
 

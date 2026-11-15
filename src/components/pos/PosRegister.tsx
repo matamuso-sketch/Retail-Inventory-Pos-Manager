@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Minus,
@@ -37,6 +37,7 @@ export const PosRegister: React.FC = () => {
     shopProfile,
     activeUser,
     recordSale,
+    setIsInMiddleOfSale,
   } = useRetail();
 
   const [query, setQuery] = useState('');
@@ -50,6 +51,11 @@ export const PosRegister: React.FC = () => {
   const [useCustomerDeposit, setUseCustomerDeposit] = useState(false);
   const [completedSale, setCompletedSale] = useState<Sale | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setIsInMiddleOfSale(cart.length > 0);
+    return () => setIsInMiddleOfSale(false);
+  }, [cart.length, setIsInMiddleOfSale]);
 
   const rates = shopProfile.currencyRates;
 

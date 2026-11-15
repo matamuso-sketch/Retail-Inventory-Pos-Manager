@@ -49,7 +49,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       setStockUnits(String(editingProduct.stockUnits || 0));
       setSku(editingProduct.sku || '');
       setBarcode(editingProduct.barcode || '');
-      setReorderLevel(String(editingProduct.reorderLevel || 5));
+      setReorderLevel(String(editingProduct.reorderLevel ?? 5));
     } else {
       setName(initialName);
       setCategory('Groceries');
@@ -73,6 +73,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    const parsedReorder = reorderLevel.trim() === '' ? 5 : Number(reorderLevel);
     onSave({
       name: name.trim(),
       sku: sku.trim(),
@@ -82,7 +83,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       packCost: numPackCost,
       sellingPrice: Math.max(0, Number(sellingPrice) || 0),
       stockUnits: numStockUnits,
-      reorderLevel: Math.max(0, Math.floor(Number(reorderLevel) || 5)),
+      reorderLevel: Math.max(0, Math.floor(Number.isFinite(parsedReorder) ? parsedReorder : 5)),
     });
     onClose();
   };

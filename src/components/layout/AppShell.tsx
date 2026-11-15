@@ -2,15 +2,18 @@ import React, { useState } from 'react';
 import {
   ClipboardCheck,
   Clock,
+  Crown,
   FileText,
   Home,
   LayoutGrid,
   Lock,
+  MessageCircle,
   Package,
   PackageCheck,
   RefreshCw,
   Settings,
   ShoppingCart,
+  Star,
   Truck,
   Users,
   X,
@@ -18,6 +21,7 @@ import {
 import { useRetail } from '../../context/RetailContext';
 import { AppTab, ROLE_DEFINITIONS } from '../../types/retail';
 import { MusoPosMark } from '../branding/MusoPosLogo';
+import { PWAInstallButton } from '../branding/PWAInstallButton';
 
 interface AppShellProps {
   activeTab: AppTab;
@@ -36,7 +40,11 @@ export const AppShell: React.FC<AppShellProps> = ({
     activePermissions,
     isOnline,
     pendingSync,
+    isTrialExpired,
     logoutUser,
+    openPaywall,
+    openRateModal,
+    openFeedbackModal,
   } = useRetail();
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -113,6 +121,8 @@ export const AppShell: React.FC<AppShellProps> = ({
             </span>
           </button>
 
+          <PWAInstallButton compact />
+
           {/* Active User Initials + Lock / Logout */}
           {activeUser && (
             <button
@@ -159,7 +169,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             activeTab === 'POS' ? 'text-emerald-400' : 'text-neutral-400'
           }`}
         >
-          <ShoppingCart className="w-4 h-4" />
+          {isTrialExpired ? <Lock className="w-4 h-4 text-amber-400" /> : <ShoppingCart className="w-4 h-4" />}
           <span>POS</span>
         </button>
 
@@ -171,7 +181,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             activeTab === 'PRODUCTS' ? 'text-emerald-400' : 'text-neutral-400'
           }`}
         >
-          <Package className="w-4 h-4" />
+          {isTrialExpired ? <Lock className="w-4 h-4 text-amber-400" /> : <Package className="w-4 h-4" />}
           <span>Stock</span>
         </button>
 
@@ -248,6 +258,44 @@ export const AppShell: React.FC<AppShellProps> = ({
                     </button>
                   );
                 })}
+            </div>
+
+            <div className="pt-2 border-t border-neutral-800 grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  openPaywall();
+                }}
+                className="min-h-[40px] px-2 rounded-xl bg-amber-950/50 border border-amber-700/60 text-amber-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Crown className="w-3.5 h-3.5 shrink-0" />
+                <span>Upgrade</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  openRateModal();
+                }}
+                className="min-h-[40px] px-2 rounded-xl bg-emerald-950/50 border border-emerald-700/60 text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Star className="w-3.5 h-3.5 shrink-0 fill-emerald-400" />
+                <span>Rate App</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  openFeedbackModal();
+                }}
+                className="min-h-[40px] px-2 rounded-xl bg-neutral-950 border border-neutral-800 text-neutral-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <MessageCircle className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                <span>Feedback</span>
+              </button>
             </div>
           </div>
         </div>

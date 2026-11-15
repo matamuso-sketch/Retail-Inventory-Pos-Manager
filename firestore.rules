@@ -20,6 +20,14 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isAllowedSubCol(subCol) {
+      return subCol in [
+        'staff', 'products', 'sales', 'customers', 'customerTxs',
+        'suppliers', 'supplierTxs', 'purchaseOrders', 'grns',
+        'stockwalks', 'shifts', 'expenses'
+      ];
+    }
+
     match /test/{testId} {
       allow get: if isValidId(testId);
       allow list, write: if false;
@@ -37,27 +45,16 @@ service cloud.firestore {
 
       match /{subCol}/{docId} {
         allow get: if isValidId(ownerUid) && isValidId(docId) && isVerifiedOwner(ownerUid) &&
-          subCol in [
-            'staff', 'products', 'sales', 'customers', 'customerTxs',
-            'suppliers', 'supplierTxs', 'purchaseOrders', 'grns',
-            'stockwalks', 'shifts', 'expenses'
-          ];
-        allow list: if isVerifiedOwner(ownerUid) &&
-          resource.data.ownerUid == request.auth.uid &&
-          subCol in [
-            'staff', 'products', 'sales', 'customers', 'customerTxs',
-            'suppliers', 'supplierTxs', 'purchaseOrders', 'grns',
-            'stockwalks', 'shifts', 'expenses'
-          ];
+          isAllowedSubCol(subCol);
+        allow list: if isValidId(ownerUid) && isVerifiedOwner(ownerUid) &&
+          isAllowedSubCol(subCol);
         allow create, update: if isValidId(ownerUid) && isValidId(docId) && isVerifiedOwner(ownerUid) &&
-          subCol in [
-            'staff', 'products', 'sales', 'customers', 'customerTxs',
-            'suppliers', 'supplierTxs', 'purchaseOrders', 'grns',
-            'stockwalks', 'shifts', 'expenses'
-          ] &&
+          isAllowedSubCol(subCol) &&
           request.resource.data.ownerUid == ownerUid &&
-          request.resource.data.id is string;
-        allow delete: if isValidId(ownerUid) && isValidId(docId) && isVerifiedOwner(ownerUid);
+          isValidId(request.resource.data.id) &&
+          request.resource.data.id == docId;
+        allow delete: if isValidId(ownerUid) && isValidId(docId) && isVerifiedOwner(ownerUid) &&
+          isAllowedSubCol(subCol);
       }
     }
   }

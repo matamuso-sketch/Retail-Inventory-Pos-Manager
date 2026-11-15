@@ -6,8 +6,12 @@ import {
   Download,
   Edit2,
   Info,
+  MessageCircle,
+  Monitor,
+  Plus,
   Receipt,
   ShieldCheck,
+  Star,
   Store,
   Trash2,
   Upload,
@@ -32,12 +36,16 @@ export const SettingsView: React.FC = () => {
   const {
     shopProfile,
     subscription,
+    tills,
     staffUsers,
     activeUser,
     activePermissions,
     hasDailyAutoBackup,
     updateShopProfile,
     upgradePlanDemo,
+    openPaywall,
+    addTill,
+    removeTill,
     addStaffUser,
     updateStaffUser,
     deleteStaffUser,
@@ -45,16 +53,24 @@ export const SettingsView: React.FC = () => {
     exportBackupJson,
     restoreFromBackupJson,
     wipeShopData,
+    openRateModal,
+    openFeedbackModal,
   } = useRetail();
 
   const [section, setSection] = useState<SettingsSection>('PROFILE');
   const [draft, setDraft] = useState<ShopProfile>(shopProfile);
-  const [banner, setBanner] = useState<string | null>(null);
+  const [zigRateInput, setZigRateInput] = useState<string>(String(shopProfile.currencyRates.ZiG ?? 27.5));
+  const [zarRateInput, setZarRateInput] = useState<string>(String(shopProfile.currencyRates.ZAR ?? 18.5));
+  const [banner, setBanner] = useState<{ text: string; isUpgrade?: boolean } | null>(null);
+  const bannerTimerRef = useRef<number | null>(null);
 
   // Logo crop
   const logoInputRef = useRef<HTMLInputElement>(null);
   const [rawCropSrc, setRawCropSrc] = useState('');
   const [isCropOpen, setIsCropOpen] = useState(false);
+
+  // Tills form
+  const [newTillName, setNewTillName] = useState('');
 
   // Users form
   const [showUserForm, setShowUserForm] = useState(false);
@@ -70,27 +86,75 @@ export const SettingsView: React.FC = () => {
 
   useEffect(() => {
     setDraft(shopProfile);
+    setZigRateInput(String(shopProfile.currencyRates.ZiG ?? 27.5));
+    setZarRateInput(String(shopProfile.currencyRates.ZAR ?? 18.5));
   }, [shopProfile]);
 
-  const notify = (msg: string) => {
-    setBanner(msg);
-    setTimeout(() => setBanner(null), 4000);
+  useEffect(() => {
+    return () => {
+      if (bannerTimerRef.current !== null) {
+        window.clearTimeout(bannerTimerRef.current);
+      }
+    };
+  }, []);
+
+  const notify = (text: string, isUpgrade = false) => {
+    if (bannerTimerRef.current !== null) {
+      window.clearTimeout(bannerTimerRef.current);
+      bannerTimerRef.current = null;
+    }
+    setBanner({ text, isUpgrade });
+    if (!isUpgrade) {
+      bannerTimerRef.current = window.setTimeout(() => {
+        setBanner(null);
+        bannerTimerRef.current = null;
+      }, 4000);
+    }
   };
 
   if (!activePermissions.canManageSettings) {
     return (
-      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 text-center space-y-2">
-        <ShieldCheck className="w-8 h-8 text-amber-400 mx-auto" />
-        <h2 className="text-[15px] font-bold text-white">Settings Restricted</h2>
-        <p className="text-[12px] text-neutral-400">
-          Ask an Admin or Manager to edit Shop Profile, Users, or Backups.
-        </p>
+      <div className="space-y-3">
+        <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 text-center space-y-2">
+          <ShieldCheck className="w-8 h-8 text-amber-400 mx-auto" />
+          <h2 className="text-[15px] font-bold text-white">Settings Restricted</h2>
+          <p className="text-[12px] text-neutral-400">
+            Ask an Admin or Manager to edit Shop Profile, Users, or Backups.
+          </p>
+        </div>
+        <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={openRateModal}
+            className="flex-1 min-h-[40px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Star className="w-4 h-4 fill-white" />
+            <span>Rate Muso Pos</span>
+          </button>
+          <button
+            type="button"
+            onClick={openFeedbackModal}
+            className="flex-1 min-h-[40px] px-3 bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl text-[12px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <MessageCircle className="w-4 h-4" />
+            <span>Feedback</span>
+          </button>
+        </div>
       </div>
     );
   }
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedZig = Number(zigRateInput);
+    const parsedZar = Number(zarRateInput);
+    const nextRates = {
+      ...draft.currencyRates,
+      ZiG: Number.isFinite(parsedZig) && parsedZig > 0 ? parsedZig : 27.5,
+      ZAR: Number.isFinite(parsedZar) && parsedZar > 0 ? parsedZar : 18.5,
+    };
+    setZigRateInput(String(nextRates.ZiG));
+    setZarRateInput(String(nextRates.ZAR));
     updateShopProfile({
       shopName: draft.shopName.trim() || 'Muso Pos',
       phone: draft.phone.trim(),
@@ -99,7 +163,7 @@ export const SettingsView: React.FC = () => {
       logoDataUrl: draft.logoDataUrl,
       receiptFooterNote:
         draft.receiptFooterNote.trim() || 'Thank you for shopping with us!',
-      currencyRates: draft.currencyRates,
+      currencyRates: nextRates,
       autoBackupDaily: draft.autoBackupDaily,
     });
     notify('Shop Profile & Receipt settings saved.');
@@ -134,12 +198,16 @@ export const SettingsView: React.FC = () => {
       });
       notify(`Updated ${uName.trim()}.`);
     } else {
-      addStaffUser({
+      const res = addStaffUser({
         displayName: uName.trim(),
         phoneOrUsername: uPhone.trim(),
         pin: uPin.trim(),
         role: uRole,
       });
+      if (!res.ok) {
+        notify(res.upgradeMessage || res.error || 'User limit reached.', true);
+        return;
+      }
       notify(`Added ${uName.trim()} (${ROLE_DEFINITIONS[uRole].shortLabel}).`);
     }
     setShowUserForm(false);
@@ -147,6 +215,17 @@ export const SettingsView: React.FC = () => {
     setUName('');
     setUPhone('');
     setUPin('');
+  };
+
+  const handleAddTill = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = addTill(newTillName);
+    if (!res.ok) {
+      notify(res.upgradeMessage || res.error || 'Till limit reached.', true);
+      return;
+    }
+    setNewTillName('');
+    notify('Added new POS Till.');
   };
 
   const handleRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -199,9 +278,39 @@ export const SettingsView: React.FC = () => {
       </div>
 
       {banner && (
-        <div className="bg-emerald-950/60 border border-emerald-700 text-emerald-200 rounded-xl px-3 py-2 text-[12px] flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{banner}</span>
+        <div
+          className={`rounded-xl px-3 py-2 text-[12px] flex items-center justify-between gap-2 border ${
+            banner.isUpgrade
+              ? 'bg-amber-950/60 border-amber-700 text-amber-200'
+              : 'bg-emerald-950/60 border-emerald-700 text-emerald-200'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2
+              className={`w-4 h-4 shrink-0 ${
+                banner.isUpgrade ? 'text-amber-400' : 'text-emerald-400'
+              }`}
+            />
+            <span>{banner.text}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {banner.isUpgrade && (
+              <button
+                type="button"
+                onClick={openPaywall}
+                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold cursor-pointer"
+              >
+                Upgrade Plan
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setBanner(null)}
+              className="font-bold cursor-pointer"
+            >
+              OK
+            </button>
+          </div>
         </div>
       )}
 
@@ -314,16 +423,25 @@ export const SettingsView: React.FC = () => {
                   type="number"
                   step="0.01"
                   min="0.01"
-                  value={draft.currencyRates.ZiG}
-                  onChange={(e) =>
-                    setDraft((d) => ({
-                      ...d,
-                      currencyRates: {
-                        ...d.currencyRates,
-                        ZiG: Number(e.target.value) || 27.5,
-                      },
-                    }))
-                  }
+                  value={zigRateInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setZigRateInput(val);
+                    const n = Number(val);
+                    if (val !== '' && Number.isFinite(n) && n > 0) {
+                      setDraft((d) => ({
+                        ...d,
+                        currencyRates: { ...d.currencyRates, ZiG: n },
+                      }));
+                    }
+                  }}
+                  onBlur={() => {
+                    const n = Number(zigRateInput);
+                    if (!zigRateInput.trim() || !Number.isFinite(n) || n <= 0) {
+                      const fallback = draft.currencyRates.ZiG || 27.5;
+                      setZigRateInput(String(fallback));
+                    }
+                  }}
                   className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono"
                 />
               </div>
@@ -335,16 +453,25 @@ export const SettingsView: React.FC = () => {
                   type="number"
                   step="0.01"
                   min="0.01"
-                  value={draft.currencyRates.ZAR}
-                  onChange={(e) =>
-                    setDraft((d) => ({
-                      ...d,
-                      currencyRates: {
-                        ...d.currencyRates,
-                        ZAR: Number(e.target.value) || 18.5,
-                      },
-                    }))
-                  }
+                  value={zarRateInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setZarRateInput(val);
+                    const n = Number(val);
+                    if (val !== '' && Number.isFinite(n) && n > 0) {
+                      setDraft((d) => ({
+                        ...d,
+                        currencyRates: { ...d.currencyRates, ZAR: n },
+                      }));
+                    }
+                  }}
+                  onBlur={() => {
+                    const n = Number(zarRateInput);
+                    if (!zarRateInput.trim() || !Number.isFinite(n) || n <= 0) {
+                      const fallback = draft.currencyRates.ZAR || 18.5;
+                      setZarRateInput(String(fallback));
+                    }
+                  }}
                   className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono"
                 />
               </div>
@@ -488,7 +615,7 @@ export const SettingsView: React.FC = () => {
                     {isSelf && <span className="text-emerald-400">[You]</span>}
                   </div>
                   <div className="text-neutral-400 font-mono">
-                    {u.phoneOrUsername} · {ROLE_DEFINITIONS[u.role].shortLabel} ·{' '}
+                    {u.phoneOrUsername} · {ROLE_DEFINITIONS[u.role]?.shortLabel || u.role} ·{' '}
                     <span className={u.status === 'ACTIVE' ? 'text-emerald-400' : 'text-rose-400'}>
                       {u.status}
                     </span>
@@ -534,6 +661,59 @@ export const SettingsView: React.FC = () => {
               </div>
             );
           })}
+
+          {/* Tills / Registers Management (Plan Limit Enforcement) */}
+          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 space-y-2.5 mt-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <Monitor className="w-4 h-4 text-emerald-400" />
+                <span className="text-[13px] font-bold text-white">
+                  POS Tills / Registers ({tills.length})
+                </span>
+              </div>
+              <span className="text-[11px] text-neutral-400 font-semibold">
+                Plan: {subscription.plan}
+              </span>
+            </div>
+
+            <form onSubmit={handleAddTill} className="flex gap-2">
+              <input
+                type="text"
+                value={newTillName}
+                onChange={(e) => setNewTillName(e.target.value)}
+                placeholder={`Till ${tills.length + 1}`}
+                className="flex-1 min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white"
+              />
+              <button
+                type="submit"
+                className="min-h-[38px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Till</span>
+              </button>
+            </form>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {tills.map((t, idx) => (
+                <div
+                  key={t.id}
+                  className="bg-neutral-950 border border-neutral-800 rounded-xl px-2.5 py-2 flex items-center justify-between gap-2"
+                >
+                  <span className="font-semibold text-neutral-200 truncate">{t.name}</span>
+                  {idx > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => removeTill(t.id)}
+                      className="text-neutral-500 hover:text-rose-400 cursor-pointer"
+                      title="Remove Till"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
@@ -640,20 +820,30 @@ export const SettingsView: React.FC = () => {
       {/* PLANS & ABOUT */}
       {section === 'PLANS' && (
         <div className="space-y-3 text-[12px]">
-          <div className="bg-neutral-900 border border-emerald-700/50 rounded-2xl p-3.5 flex items-center justify-between">
+          <div className="bg-neutral-900 border border-emerald-700/50 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="font-bold text-white text-[14px]">
                 Current Plan:{' '}
                 <span className="text-emerald-400">
-                  {subscription.plan === 'TRIAL'
+                  {subscription.testingUnlocked
+                    ? 'Unlocked for Testing'
+                    : subscription.plan === 'TRIAL'
                     ? `1 Month Free Trial (${trialDaysLeft} days left)`
-                    : subscription.plan}
+                    : `${subscription.plan} (${subscription.billingCycle || 'MONTHLY'})`}
                 </span>
               </div>
               <div className="text-neutral-400">
-                1 Month Free Trial included · Demo upgrade for testing
+                {tills.length} Till(s) active · {staffUsers.length} User(s)
               </div>
             </div>
+            <button
+              type="button"
+              onClick={openPaywall}
+              className="min-h-[38px] px-3.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Crown className="w-3.5 h-3.5" />
+              <span>Upgrade / Billing</span>
+            </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -663,9 +853,7 @@ export const SettingsView: React.FC = () => {
                 <div
                   key={plan.tier}
                   className={`bg-neutral-900 border rounded-2xl p-3.5 space-y-2.5 flex flex-col justify-between ${
-                    plan.badge
-                      ? 'border-emerald-500'
-                      : 'border-neutral-800'
+                    plan.badge ? 'border-emerald-500' : 'border-neutral-800'
                   }`}
                 >
                   <div className="space-y-1.5">
@@ -680,7 +868,10 @@ export const SettingsView: React.FC = () => {
                       )}
                     </div>
                     <div className="text-[18px] font-extrabold font-mono text-emerald-400">
-                      {plan.priceLabel}
+                      ${plan.priceMonthlyUsd}/month
+                    </div>
+                    <div className="text-[11px] text-neutral-400 font-mono">
+                      Yearly: ${plan.priceYearlyUsd}/year
                     </div>
                     <ul className="space-y-1 text-neutral-300">
                       {plan.features.map((f) => (
@@ -693,8 +884,8 @@ export const SettingsView: React.FC = () => {
                     type="button"
                     disabled={active}
                     onClick={() => {
-                      upgradePlanDemo(plan.tier);
-                      notify(`Demo upgraded to ${plan.name} plan.`);
+                      upgradePlanDemo(plan.tier, 'MONTHLY', plan.monthlyProductId);
+                      notify(`Activated ${plan.name} plan.`);
                     }}
                     className={`w-full min-h-[38px] rounded-xl font-bold cursor-pointer ${
                       active
@@ -702,7 +893,7 @@ export const SettingsView: React.FC = () => {
                         : 'bg-emerald-600 hover:bg-emerald-500 text-white'
                     }`}
                   >
-                    {active ? 'Active Plan' : `Demo Upgrade (${plan.name})`}
+                    {active ? 'Active Plan' : `Choose ${plan.name}`}
                   </button>
                 </div>
               );
@@ -722,6 +913,26 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Always-accessible Rate & Feedback Row inside Settings */}
+      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3 flex flex-wrap gap-2 text-[12px]">
+        <button
+          type="button"
+          onClick={openRateModal}
+          className="flex-1 min-h-[40px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+        >
+          <Star className="w-4 h-4 fill-white" />
+          <span>Rate Muso Pos</span>
+        </button>
+        <button
+          type="button"
+          onClick={openFeedbackModal}
+          className="flex-1 min-h-[40px] px-3 bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+        >
+          <MessageCircle className="w-4 h-4 text-emerald-400" />
+          <span>Feedback</span>
+        </button>
+      </div>
 
       <LogoCropModal
         isOpen={isCropOpen}

@@ -13,6 +13,8 @@ export const PurchaseOrdersView: React.FC = () => {
     addProduct,
     createPurchaseOrder,
     updatePurchaseOrderStatus,
+    checkProductLimit,
+    openPaywall,
   } = useRetail();
 
   const [supplierId, setSupplierId] = useState('');
@@ -23,6 +25,17 @@ export const PurchaseOrdersView: React.FC = () => {
   const [lines, setLines] = useState<PurchaseOrderLine[]>([]);
   const [isNewProdOpen, setIsNewProdOpen] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
+  const [limitUpgradePrompt, setLimitUpgradePrompt] = useState<string | null>(null);
+
+  const handleOpenNewProduct = () => {
+    const limit = checkProductLimit();
+    if (!limit.allowed) {
+      setLimitUpgradePrompt(limit.upgradeMessage || 'Product limit reached.');
+      return;
+    }
+    setLimitUpgradePrompt(null);
+    setIsNewProdOpen(true);
+  };
 
   const addProductLine = (prod: Product, packs: number, customPackCost?: number) => {
     const safePacks = Math.max(1, Math.floor(packs || 1));
@@ -87,13 +100,35 @@ export const PurchaseOrdersView: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={() => setIsNewProdOpen(true)}
+          onClick={handleOpenNewProduct}
           className="h-9 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
         >
           <Plus className="w-4 h-4" />
           <span>New Product</span>
         </button>
       </div>
+
+      {limitUpgradePrompt && (
+        <div className="bg-amber-950/60 border border-amber-700 text-amber-200 rounded-xl px-3 py-2 text-[12px] flex justify-between items-center gap-2">
+          <span>{limitUpgradePrompt}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={openPaywall}
+              className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg font-bold cursor-pointer"
+            >
+              Upgrade
+            </button>
+            <button
+              type="button"
+              onClick={() => setLimitUpgradePrompt(null)}
+              className="font-bold cursor-pointer"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
 
       {banner && (
         <div className="bg-emerald-950/60 border border-emerald-700 text-emerald-200 rounded-xl px-3 py-2 text-[12px] flex justify-between items-center">
@@ -151,7 +186,7 @@ export const PurchaseOrdersView: React.FC = () => {
             <span className="text-[12px] font-bold text-neutral-300">Add Product to Order</span>
             <button
               type="button"
-              onClick={() => setIsNewProdOpen(true)}
+              onClick={handleOpenNewProduct}
               className="text-[12px] font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
             >
               + New Product

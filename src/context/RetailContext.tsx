@@ -1,5 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BillingCycle,
   CurrencyCode,
   Customer,
   CustomerTransaction,
@@ -26,6 +27,7 @@ import {
   Supplier,
   SupplierTransaction,
   SyncLogEntry,
+  TillRegister,
   UserRole,
 } from '../types/retail';
 import { computeUnitCost, round2 } from '../utils/packUtils';
@@ -36,6 +38,7 @@ import {
 } from '../utils/receiptNumbering';
 import {
   auth,
+  CloudDeletion,
   fbSignOut,
   googleProvider,
   mergeWithConflictResolution,
@@ -50,11 +53,17 @@ import {
 
 const STORAGE_KEY = 'muso_pos_workspace_v1';
 const AUTO_BACKUP_KEY = 'muso_pos_auto_backup_latest';
+const INSTALL_DATE_KEY = 'muso_pos_installed_at';
+const HAS_RATED_KEY = 'has_rated';
+const RATE_LATER_DATE_KEY = 'rate_later_date';
+const RATE_NEVER_SHOW_KEY = 'rate_never_show';
+const RATE_LATER_SALES_KEY = 'rate_later_sales_count';
 
 interface WorkspacePersistedState {
   isShopInitialized: boolean;
   shopProfile: ShopProfile;
   subscription: SubscriptionState;
+  tills: TillRegister[];
   staffUsers: StaffUser[];
   products: Product[];
   sales: Sale[];
@@ -90,10 +99,20 @@ function createEmptyWorkspace(): WorkspacePersistedState {
     },
     subscription: {
       plan: 'TRIAL',
+      billingCycle: 'MONTHLY',
       trialStartedAt: now.toISOString(),
       trialEndsAt: trialEnds,
       upgradedAt: '',
+      testingUnlocked: false,
+      googlePlayProductId: '',
     },
+    tills: [
+      {
+        id: 'till-1',
+        name: 'Till 1',
+        createdAt: now.toISOString(),
+      },
+    ],
     staffUsers: [],
     products: [],
     sales: [],
@@ -123,6 +142,7 @@ function loadSavedWorkspace(): WorkspacePersistedState {
       ...parsed,
       shopProfile: { ...empty.shopProfile, ...(parsed.shopProfile || {}) },
       subscription: { ...empty.subscription, ...(parsed.subscription || {}) },
+      tills: Array.isArray(parsed.tills) && parsed.tills.length > 0 ? parsed.tills : empty.tills,
       staffUsers: Array.isArray(parsed.staffUsers) ? parsed.staffUsers : [],
       products: Array.isArray(parsed.products) ? parsed.products : [],
       sales: Array.isArray(parsed.sales) ? parsed.sales : [],
@@ -168,6 +188,9 @@ interface RetailContextValue {
   isShopInitialized: boolean;
   shopProfile: ShopProfile;
   subscription: SubscriptionState;
+  tills: TillRegister[];
+  isTrialExpired: boolean;
+  isPaywallOpen: boolean;
   staffUsers: StaffUser[];
   activeUser: StaffUser | null;
   activePermissions: RolePermissions;
@@ -190,6 +213,10 @@ interface RetailContextValue {
   lastSyncedAt: string;
   cloudUser: User | null;
   hasDailyAutoBackup: boolean;
+  isInMiddleOfSale: boolean;
+  shouldShowAutoRatePopup: boolean;
+  isRateModalOpen: boolean;
+  isFeedbackModalOpen: boolean;
 
   // Auth & Shop creation
   createNewShop: (params: {
@@ -207,9 +234,31 @@ interface RetailContextValue {
     newPin: string;
   }) => { ok: boolean; error?: string };
 
-  // Shop Profile & Settings
+  // Shop Profile, Paywall, Tills & Settings
   updateShopProfile: (patch: Partial<ShopProfile>) => void;
-  upgradePlanDemo: (plan: Exclude<PlanTier, 'TRIAL'>) => void;
+  upgradePlanDemo: (
+    plan: Exclude<PlanTier, 'TRIAL'>,
+    billingCycle?: BillingCycle,
+    productId?: string
+  ) => void;
+  restorePurchase: () => Promise<{ ok: boolean; message: string }>;
+  unlockForTesting: (code: string) => { ok: boolean; error?: string };
+  openPaywall: () => void;
+  closePaywall: () => void;
+  addTill: (name: string) => { ok: boolean; error?: string; upgradeMessage?: string };
+  removeTill: (id: string) => void;
+  checkProductLimit: () => { allowed: boolean; upgradeMessage?: string };
+  checkUserLimit: () => { allowed: boolean; upgradeMessage?: string };
+  setIsInMiddleOfSale: (inSale: boolean) => void;
+
+  // Rating & Feedback
+  openRateModal: () => void;
+  closeRateModal: () => void;
+  openFeedbackModal: () => void;
+  closeFeedbackModal: () => void;
+  markRatedNow: () => void;
+  snoozeRateLater: () => void;
+  dismissRateForever: () => void;
 
   // Staff Users
   addStaffUser: (params: {
@@ -217,7 +266,7 @@ interface RetailContextValue {
     phoneOrUsername: string;
     pin: string;
     role: UserRole;
-  }) => { ok: boolean; error?: string };
+  }) => { ok: boolean; error?: string; upgradeMessage?: string };
   updateStaffUser: (userId: string, patch: Partial<StaffUser>) => void;
   deleteStaffUser: (userId: string) => void;
 
@@ -337,6 +386,24 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return false;
     }
   });
+  const [isPaywallOpen, setIsPaywallOpen] = useState(false);
+  const [isInMiddleOfSale, setIsInMiddleOfSale] = useState(false);
+  const [isRateModalOpen, setIsRateModalOpen] = useState(false);
+  const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState(false);
+  const [ratePrefVersion, setRatePrefVersion] = useState(0);
+  const syncingRef = useRef(false);
+  const lastAutoSyncFailedSigRef = useRef<string | null>(null);
+
+  // Record install timestamp once if missing (used for >= 3 days Rate My App check)
+  useEffect(() => {
+    try {
+      if (!localStorage.getItem(INSTALL_DATE_KEY)) {
+        localStorage.setItem(INSTALL_DATE_KEY, new Date().toISOString());
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
 
   // Persist workspace to localStorage whenever state changes
   useEffect(() => {
@@ -347,17 +414,21 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [state]);
 
-  // Monitor browser online/offline + Firebase connection check
+  // Monitor browser online/offline + periodic Firebase connection check
   useEffect(() => {
     const checkOnline = async () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         setIsOnline(false);
         return;
       }
+      if (typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
       const reachable = await testConnection();
       setIsOnline(reachable);
     };
     const handleOnline = () => {
+      lastAutoSyncFailedSigRef.current = null;
       setIsOnline(true);
       checkOnline();
     };
@@ -366,7 +437,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     checkOnline();
-    const timer = setInterval(checkOnline, 30000);
+    const timer = setInterval(checkOnline, 300000);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
@@ -525,10 +596,20 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         },
         subscription: {
           plan: 'TRIAL',
+          billingCycle: 'MONTHLY',
           trialStartedAt: now.toISOString(),
           trialEndsAt: trialEnds,
           upgradedAt: '',
+          testingUnlocked: false,
+          googlePlayProductId: '',
         },
+        tills: [
+          {
+            id: 'till-1',
+            name: 'Till 1',
+            createdAt: now.toISOString(),
+          },
+        ],
         staffUsers: [adminUser],
         pendingSync: [
           {
@@ -657,17 +738,251 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }));
   }, []);
 
-  const upgradePlanDemo = useCallback((plan: Exclude<PlanTier, 'TRIAL'>) => {
+  const isTrialExpired = useMemo(() => {
+    if (!state.isShopInitialized) return false;
+    if (state.subscription.plan !== 'TRIAL') return false;
+    if (state.subscription.testingUnlocked) return false;
+    const end = new Date(state.subscription.trialEndsAt).getTime();
+    if (Number.isNaN(end)) return false;
+    return Date.now() >= end;
+  }, [state.isShopInitialized, state.subscription]);
+
+  const upgradePlanDemo = useCallback(
+    (
+      plan: Exclude<PlanTier, 'TRIAL'>,
+      billingCycle: BillingCycle = 'MONTHLY',
+      productId?: string
+    ) => {
+      setState((prev) => ({
+        ...prev,
+        subscription: {
+          ...prev.subscription,
+          plan,
+          billingCycle,
+          googlePlayProductId: productId || '',
+          upgradedAt: new Date().toISOString(),
+        },
+        pendingSync: enqueueSync(prev, 'SHOP', 'root', `Upgraded plan to ${plan}`),
+      }));
+      setIsPaywallOpen(false);
+    },
+    []
+  );
+
+  const restorePurchase = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    if (state.subscription.plan !== 'TRIAL') {
+      setIsPaywallOpen(false);
+      return {
+        ok: true,
+        message: `Restored active ${state.subscription.plan} subscription.`,
+      };
+    }
+    if (cloudUser && isOnline) {
+      const remote = await pullShopFromCloud(cloudUser.uid);
+      if (remote && remote.subscription.plan !== 'TRIAL') {
+        setState((prev) => ({
+          ...prev,
+          subscription: remote.subscription,
+        }));
+        setIsPaywallOpen(false);
+        return {
+          ok: true,
+          message: `Restored ${remote.subscription.plan} purchase from cloud account.`,
+        };
+      }
+    }
+    return {
+      ok: false,
+      message: 'No existing Google Play subscription found for this account.',
+    };
+  }, [state.subscription.plan, cloudUser, isOnline]);
+
+  const unlockForTesting = useCallback((code: string): { ok: boolean; error?: string } => {
+    if (code.trim() !== '123456') {
+      return { ok: false, error: 'Invalid test code. Enter 123456.' };
+    }
     setState((prev) => ({
       ...prev,
       subscription: {
         ...prev.subscription,
-        plan,
-        upgradedAt: new Date().toISOString(),
+        testingUnlocked: true,
       },
-      pendingSync: enqueueSync(prev, 'SHOP', 'root', `Upgraded plan to ${plan}`),
+    }));
+    setIsPaywallOpen(false);
+    return { ok: true };
+  }, []);
+
+  const openPaywall = useCallback(() => setIsPaywallOpen(true), []);
+  const closePaywall = useCallback(() => setIsPaywallOpen(false), []);
+
+  const checkProductLimit = useCallback((): { allowed: boolean; upgradeMessage?: string } => {
+    if (state.subscription.testingUnlocked || state.subscription.plan === 'TRIAL') {
+      return { allowed: true };
+    }
+    if (state.subscription.plan === 'STARTER' && state.products.length >= 500) {
+      return {
+        allowed: false,
+        upgradeMessage: 'Starter allows up to 500 products. Upgrade to Growth.',
+      };
+    }
+    if (state.subscription.plan === 'GROWTH' && state.products.length >= 2000) {
+      return {
+        allowed: false,
+        upgradeMessage: 'Growth allows up to 2000 products. Upgrade to Pro.',
+      };
+    }
+    return { allowed: true };
+  }, [state.subscription, state.products.length]);
+
+  const checkUserLimit = useCallback((): { allowed: boolean; upgradeMessage?: string } => {
+    if (state.subscription.testingUnlocked || state.subscription.plan === 'TRIAL') {
+      return { allowed: true };
+    }
+    if (state.subscription.plan === 'STARTER' && state.staffUsers.length >= 3) {
+      return {
+        allowed: false,
+        upgradeMessage: 'Starter allows 3 Users. Upgrade to Growth.',
+      };
+    }
+    if (state.subscription.plan === 'GROWTH' && state.staffUsers.length >= 4) {
+      return {
+        allowed: false,
+        upgradeMessage: 'Growth allows 4 Users. Upgrade to Pro.',
+      };
+    }
+    if (state.subscription.plan === 'PRO' && state.staffUsers.length >= 6) {
+      return {
+        allowed: false,
+        upgradeMessage: 'Pro plan supports up to 6 Users.',
+      };
+    }
+    return { allowed: true };
+  }, [state.subscription, state.staffUsers.length]);
+
+  const addTill = useCallback(
+    (name: string): { ok: boolean; error?: string; upgradeMessage?: string } => {
+      const count = state.tills.length;
+      if (!state.subscription.testingUnlocked) {
+        if (state.subscription.plan === 'STARTER' && count >= 2) {
+          return {
+            ok: false,
+            error: 'Starter includes 2 Tills.',
+            upgradeMessage: 'Upgrade to Growth',
+          };
+        }
+        if (state.subscription.plan === 'GROWTH' && count >= 4) {
+          return {
+            ok: false,
+            error: 'Growth limit reached before 5th Till.',
+            upgradeMessage: 'Upgrade to Pro',
+          };
+        }
+        if (state.subscription.plan === 'PRO' && count >= 12) {
+          return {
+            ok: false,
+            error: 'Pro plan supports up to 12 Tills.',
+          };
+        }
+      }
+      const newTill: TillRegister = {
+        id: makeId('till'),
+        name: name.trim() || `Till ${count + 1}`,
+        createdAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        tills: [...prev.tills, newTill],
+        pendingSync: enqueueSync(prev, 'SHOP', 'root', `Added ${newTill.name}`),
+      }));
+      return { ok: true };
+    },
+    [state.tills.length, state.subscription]
+  );
+
+  const removeTill = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      tills: prev.tills.length > 1 ? prev.tills.filter((t) => t.id !== id) : prev.tills,
     }));
   }, []);
+
+  // Rating & Feedback actions
+  const markRatedNow = useCallback(() => {
+    try {
+      localStorage.setItem(HAS_RATED_KEY, 'true');
+    } catch {
+      // ignore
+    }
+    setRatePrefVersion((v) => v + 1);
+    setIsRateModalOpen(false);
+  }, []);
+
+  const snoozeRateLater = useCallback(() => {
+    try {
+      localStorage.setItem(RATE_LATER_DATE_KEY, new Date().toISOString());
+      localStorage.setItem(RATE_LATER_SALES_KEY, String(state.sales.length));
+    } catch {
+      // ignore
+    }
+    setRatePrefVersion((v) => v + 1);
+  }, [state.sales.length]);
+
+  const dismissRateForever = useCallback(() => {
+    try {
+      localStorage.setItem(RATE_NEVER_SHOW_KEY, 'true');
+    } catch {
+      // ignore
+    }
+    setRatePrefVersion((v) => v + 1);
+    setIsRateModalOpen(false);
+  }, []);
+
+  const openRateModal = useCallback(() => setIsRateModalOpen(true), []);
+  const closeRateModal = useCallback(() => setIsRateModalOpen(false), []);
+  const openFeedbackModal = useCallback(() => setIsFeedbackModalOpen(true), []);
+  const closeFeedbackModal = useCallback(() => setIsFeedbackModalOpen(false), []);
+
+  const shouldShowAutoRatePopup = useMemo(() => {
+    void ratePrefVersion;
+    if (!state.isShopInitialized || !activeUser) return false;
+    if (isTrialExpired || isPaywallOpen) return false;
+    if (isInMiddleOfSale) return false;
+    if (state.sales.length < 5) return false;
+
+    try {
+      if (localStorage.getItem(HAS_RATED_KEY) === 'true') return false;
+      if (localStorage.getItem(RATE_NEVER_SHOW_KEY) === 'true') return false;
+
+      const installedRaw = localStorage.getItem(INSTALL_DATE_KEY);
+      if (!installedRaw) return false;
+      const installedMs = new Date(installedRaw).getTime();
+      const threeDaysMs = 3 * 24 * 60 * 60 * 1000;
+      if (Date.now() - installedMs < threeDaysMs) return false;
+
+      const laterDateRaw = localStorage.getItem(RATE_LATER_DATE_KEY);
+      if (laterDateRaw) {
+        const laterMs = new Date(laterDateRaw).getTime();
+        const laterSales = Number(localStorage.getItem(RATE_LATER_SALES_KEY) || '0');
+        const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+        const passed30Days = Date.now() - laterMs >= thirtyDaysMs;
+        const completed20MoreSales = state.sales.length - laterSales >= 20;
+        if (!passed30Days && !completed20MoreSales) {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, [
+    ratePrefVersion,
+    state.isShopInitialized,
+    state.sales.length,
+    activeUser,
+    isTrialExpired,
+    isPaywallOpen,
+    isInMiddleOfSale,
+  ]);
 
   const addStaffUser = useCallback(
     ({
@@ -680,7 +995,15 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       phoneOrUsername: string;
       pin: string;
       role: UserRole;
-    }): { ok: boolean; error?: string } => {
+    }): { ok: boolean; error?: string; upgradeMessage?: string } => {
+      const limitCheck = checkUserLimit();
+      if (!limitCheck.allowed) {
+        return {
+          ok: false,
+          error: limitCheck.upgradeMessage,
+          upgradeMessage: limitCheck.upgradeMessage,
+        };
+      }
       const now = new Date().toISOString();
       const newUser: StaffUser = {
         id: makeId('usr'),
@@ -701,7 +1024,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }));
       return { ok: true };
     },
-    []
+    [checkUserLimit]
   );
 
   const updateStaffUser = useCallback((userId: string, patch: Partial<StaffUser>) => {
@@ -749,7 +1072,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         unitCost,
         sellingPrice: round2(Math.max(0, Number(input.sellingPrice) || 0)),
         stockUnits: Math.max(0, Math.floor(Number(input.stockUnits) || 0)),
-        reorderLevel: Math.max(0, Math.floor(Number(input.reorderLevel) || 5)),
+        reorderLevel: Math.max(0, Math.floor(Number(input.reorderLevel ?? 5) || 0)),
         supplierId: input.supplierId || '',
         createdAt: now,
         updatedAt: now,
@@ -817,7 +1140,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             unitCost: computeUnitCost(packCost, packSize),
             sellingPrice: round2(Math.max(0, Number(r.sellingPrice) || 0)),
             stockUnits: Math.max(0, Math.floor(Number(r.stockUnits) || 0)),
-            reorderLevel: Math.max(0, Math.floor(Number(r.reorderLevel) || 5)),
+            reorderLevel: Math.max(0, Math.floor(Number(r.reorderLevel ?? 5) || 0)),
             supplierId: r.supplierId || '',
             createdAt: now,
             updatedAt: now,
@@ -1459,6 +1782,11 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [activeUser]
   );
 
+  const pendingSyncSignature = useMemo(
+    () => state.pendingSync.map((i) => `${i.id}:${i.updatedAt}`).join('|'),
+    [state.pendingSync]
+  );
+
   // Sync & Cloud
   const syncNow = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
     if (!isOnline) {
@@ -1467,7 +1795,12 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!cloudUser) {
       return { ok: false, message: 'Sign in with Google Cloud in Settings > Sync to back up online.' };
     }
+    if (syncingRef.current) {
+      return { ok: false, message: 'Sync is already in progress.' };
+    }
+    syncingRef.current = true;
     setIsSyncing(true);
+    const attemptSig = pendingSyncSignature;
     try {
       const localPayload: RetailCloudPayload = {
         shopProfile: state.shopProfile,
@@ -1486,13 +1819,25 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         expenses: state.expenses,
       };
 
+      const deletions: CloudDeletion[] = state.pendingSync
+        .filter(
+          (item) =>
+            item.action === 'DELETE' &&
+            (item.entityType === 'PRODUCT' || item.entityType === 'USER')
+        )
+        .map((item) => ({
+          col: item.entityType === 'PRODUCT' ? 'products' : 'staff',
+          id: item.entityId,
+        }));
+
       const remotePayload = await pullShopFromCloud(cloudUser.uid);
       const { merged, warnings } = remotePayload
-        ? mergeWithConflictResolution(localPayload, remotePayload)
+        ? mergeWithConflictResolution(localPayload, remotePayload, deletions)
         : { merged: localPayload, warnings: [] };
 
-      await syncShopToCloud(cloudUser.uid, merged);
+      await syncShopToCloud(cloudUser.uid, merged, deletions);
 
+      lastAutoSyncFailedSigRef.current = null;
       const now = new Date().toISOString();
       const warningLogs: SyncLogEntry[] = warnings.map((w) => ({
         id: makeId('log'),
@@ -1524,6 +1869,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       return { ok: true, message: 'Cloud sync completed successfully.' };
     } catch (err) {
+      lastAutoSyncFailedSigRef.current = attemptSig;
       const msg = err instanceof Error ? err.message : 'Sync failed.';
       setState((prev) => ({
         ...prev,
@@ -1541,20 +1887,36 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }));
       return { ok: false, message: msg };
     } finally {
+      syncingRef.current = false;
       setIsSyncing(false);
     }
-  }, [isOnline, cloudUser, state]);
+  }, [isOnline, cloudUser, state, pendingSyncSignature]);
 
-  // Auto-sync when online + signed in + pending queue exists
+  // Auto-sync when online + signed in + pending queue exists (without looping endlessly on failure)
   useEffect(() => {
-    if (!isOnline || !cloudUser || !state.isShopInitialized || state.pendingSync.length === 0 || isSyncing) {
+    if (
+      !isOnline ||
+      !cloudUser ||
+      !state.isShopInitialized ||
+      state.pendingSync.length === 0 ||
+      isSyncing ||
+      lastAutoSyncFailedSigRef.current === pendingSyncSignature
+    ) {
       return;
     }
     const timer = setTimeout(() => {
       syncNow().catch(() => {});
     }, 3000);
     return () => clearTimeout(timer);
-  }, [isOnline, cloudUser, state.isShopInitialized, state.pendingSync.length, isSyncing, syncNow]);
+  }, [
+    isOnline,
+    cloudUser,
+    state.isShopInitialized,
+    state.pendingSync.length,
+    isSyncing,
+    pendingSyncSignature,
+    syncNow,
+  ]);
 
   const signInWithGoogleCloud = useCallback(async () => {
     await signInWithPopup(auth, googleProvider);
@@ -1738,6 +2100,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     isShopInitialized: state.isShopInitialized,
     shopProfile: state.shopProfile,
     subscription: state.subscription,
+    tills: state.tills,
+    isTrialExpired,
+    isPaywallOpen,
     staffUsers: state.staffUsers,
     activeUser,
     activePermissions,
@@ -1760,6 +2125,10 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     lastSyncedAt: state.lastSyncedAt,
     cloudUser,
     hasDailyAutoBackup,
+    isInMiddleOfSale,
+    shouldShowAutoRatePopup,
+    isRateModalOpen,
+    isFeedbackModalOpen,
     createNewShop,
     loginWithPhoneAndPin,
     loginWithPinOnly,
@@ -1767,6 +2136,22 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     resetPinWithRecovery,
     updateShopProfile,
     upgradePlanDemo,
+    restorePurchase,
+    unlockForTesting,
+    openPaywall,
+    closePaywall,
+    addTill,
+    removeTill,
+    checkProductLimit,
+    checkUserLimit,
+    setIsInMiddleOfSale,
+    openRateModal,
+    closeRateModal,
+    openFeedbackModal,
+    closeFeedbackModal,
+    markRatedNow,
+    snoozeRateLater,
+    dismissRateForever,
     addStaffUser,
     updateStaffUser,
     deleteStaffUser,

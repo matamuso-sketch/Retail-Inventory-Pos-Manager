@@ -10,7 +10,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
-import { DEFAULT_CATEGORIES, PLAN_CATALOG, Product } from '../../types/retail';
+import { DEFAULT_CATEGORIES, Product } from '../../types/retail';
 import { formatStockUnitsAndPacks, formatUsd } from '../../utils/packUtils';
 import { downloadProductsCsv } from '../../utils/excelExport';
 import { ProductModal } from './ProductModal';
@@ -18,11 +18,12 @@ import { ProductModal } from './ProductModal';
 export const InventoryManager: React.FC = () => {
   const {
     products,
-    subscription,
     addProduct,
     updateProduct,
     deleteProduct,
     importProductsBatch,
+    checkProductLimit,
+    openPaywall,
   } = useRetail();
 
   const [query, setQuery] = useState('');
@@ -31,12 +32,8 @@ export const InventoryManager: React.FC = () => {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; isUpgrade?: boolean } | null>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
-
-  const planDef = PLAN_CATALOG.find((p) => p.tier === subscription.plan);
-  const maxProducts = planDef?.maxProducts ?? null;
-  const atLimit = maxProducts !== null && products.length >= maxProducts;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -53,8 +50,12 @@ export const InventoryManager: React.FC = () => {
   }, [products, query, categoryFilter, lowStockOnly]);
 
   const handleOpenNew = () => {
-    if (atLimit) {
-      setNotice(`Starter plan allows up to ${maxProducts} products. Upgrade in Settings > Plans.`);
+    const limit = checkProductLimit();
+    if (!limit.allowed) {
+      setNotice({
+        text: limit.upgradeMessage || 'Product limit reached. Upgrade your plan.',
+        isUpgrade: true,
+      });
       return;
     }
     setSelectedProduct(null);
@@ -74,11 +75,14 @@ export const InventoryManager: React.FC = () => {
       const text = String(reader.result || '');
       const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
       if (lines.length < 2) {
-        setNotice('CSV file needs a header row and at least 1 product row.');
+        setNotice({ text: 'CSV file needs a header row and at least 1 product row.' });
         return;
       }
       const rows = lines.slice(1).map((line) => {
         const cols = line.split(',').map((c) => c.replace(/^"|"$/g, '').trim());
+        const rawSell = cols[7] !== undefined && cols[7] !== '' ? cols[7] : cols[6];
+        const parsedSell = rawSell !== undefined && rawSell !== '' ? Number(rawSell) : 0;
+        const parsedReorder = cols[9] !== undefined && cols[9] !== '' ? Number(cols[9]) : 5;
         return {
           sku: cols[0] || '',
           barcode: cols[1] || '',
@@ -86,13 +90,13 @@ export const InventoryManager: React.FC = () => {
           category: cols[3] || 'Groceries',
           packSize: Number(cols[4]) || 1,
           packCost: Number(cols[5]) || 0,
-          sellingPrice: Number(cols[7]) || Number(cols[6]) || 0,
+          sellingPrice: Number.isFinite(parsedSell) ? parsedSell : 0,
           stockUnits: Number(cols[8]) || 0,
-          reorderLevel: Number(cols[9]) || 5,
+          reorderLevel: Number.isFinite(parsedReorder) ? parsedReorder : 5,
         };
       });
       const added = importProductsBatch(rows);
-      setNotice(`Imported ${added} products.`);
+      setNotice({ text: `Imported ${added} products.` });
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -144,15 +148,26 @@ export const InventoryManager: React.FC = () => {
       </div>
 
       {notice && (
-        <div className="bg-amber-950/60 border border-amber-700 text-amber-200 rounded-xl px-3 py-2 text-[12px] flex items-center justify-between">
-          <span>{notice}</span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="text-amber-300 font-bold ml-2 cursor-pointer"
-          >
-            OK
-          </button>
+        <div className="bg-amber-950/60 border border-amber-700 text-amber-200 rounded-xl px-3 py-2 text-[12px] flex items-center justify-between gap-2">
+          <span>{notice.text}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            {notice.isUpgrade && (
+              <button
+                type="button"
+                onClick={openPaywall}
+                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold cursor-pointer"
+              >
+                Upgrade Plan
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="text-amber-300 font-bold cursor-pointer"
+            >
+              OK
+            </button>
+          </div>
         </div>
       )}
 

@@ -15,9 +15,18 @@ import { ShiftZReadView } from './components/shifts/ShiftZReadView';
 import { ReportsHub } from './components/reports/ReportsHub';
 import { SyncLogView } from './components/sync/SyncLogView';
 import { SettingsView } from './components/settings/SettingsView';
+import { PaywallModal } from './components/billing/PaywallModal';
+import { RateAppModal } from './components/feedback/RateAppModal';
+import { FeedbackModal } from './components/feedback/FeedbackModal';
 
 const MusoPosContent: React.FC = () => {
-  const { activeUser, activePermissions } = useRetail();
+  const {
+    activeUser,
+    activePermissions,
+    isTrialExpired,
+    isPaywallOpen,
+    openPaywall,
+  } = useRetail();
   const [activeTab, setActiveTab] = useState<AppTab>('DASHBOARD');
   const [showSplash, setShowSplash] = useState(true);
 
@@ -27,6 +36,13 @@ const MusoPosContent: React.FC = () => {
       setActiveTab('DASHBOARD');
     }
   }, [activeUser?.id]);
+
+  // Show Paywall automatically when 30-day free trial expires
+  useEffect(() => {
+    if (activeUser && isTrialExpired) {
+      openPaywall();
+    }
+  }, [activeUser?.id, isTrialExpired, openPaywall]);
 
   // Mandatory Login page first — never skip directly to Dashboard
   if (!activeUser) {
@@ -38,7 +54,14 @@ const MusoPosContent: React.FC = () => {
     );
   }
 
+  const isLockedTab =
+    isTrialExpired && (activeTab === 'POS' || activeTab === 'PRODUCTS');
+
   const renderWorkspace = () => {
+    if (isLockedTab) {
+      return <PaywallModal isOpen blockingMode />;
+    }
+
     switch (activeTab) {
       case 'DASHBOARD':
         return <DashboardView onNavigate={setActiveTab} />;
@@ -105,6 +128,9 @@ const MusoPosContent: React.FC = () => {
       <AppShell activeTab={activeTab} onSelectTab={setActiveTab}>
         {renderWorkspace()}
       </AppShell>
+      <PaywallModal isOpen={isPaywallOpen && !isLockedTab} />
+      <RateAppModal />
+      <FeedbackModal />
     </>
   );
 };

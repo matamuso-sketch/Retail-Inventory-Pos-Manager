@@ -178,16 +178,33 @@ export interface MergeResult {
   warnings: string[];
 }
 
+export interface CloudDeletion {
+  col: 'products' | 'staff';
+  id: string;
+}
+
 export function mergeWithConflictResolution(
   local: RetailCloudPayload,
-  remote: RetailCloudPayload
+  remote: RetailCloudPayload,
+  deletions: CloudDeletion[] = []
 ): MergeResult {
   const warnings: string[] = [];
+  const deletedProductIds = new Set(
+    deletions.filter((d) => d.col === 'products').flatMap((d) => [d.id, sanitizeId(d.id)])
+  );
+  const deletedStaffIds = new Set(
+    deletions.filter((d) => d.col === 'staff').flatMap((d) => [d.id, sanitizeId(d.id)])
+  );
 
   // Latest edit wins by updatedAt timestamp for products
   const prodMap = new Map<string, Product>();
-  remote.products.forEach((p) => prodMap.set(p.id, p));
+  remote.products.forEach((p) => {
+    if (!deletedProductIds.has(p.id) && !deletedProductIds.has(sanitizeId(p.id))) {
+      prodMap.set(p.id, p);
+    }
+  });
   local.products.forEach((lp) => {
+    if (deletedProductIds.has(lp.id)) return;
     const rp = prodMap.get(lp.id);
     if (!rp) {
       prodMap.set(lp.id, lp);
@@ -230,17 +247,29 @@ export function mergeWithConflictResolution(
     }
   });
 
-  const mergeById = <T extends { id: string }>(a: T[], b: T[]): T[] => {
+  const mergeById = <T extends { id: string }>(
+    a: T[],
+    b: T[],
+    excludedIds?: Set<string>
+  ): T[] => {
     const map = new Map<string, T>();
-    b.forEach((item) => map.set(item.id, item));
-    a.forEach((item) => map.set(item.id, item));
+    b.forEach((item) => {
+      if (!excludedIds || (!excludedIds.has(item.id) && !excludedIds.has(sanitizeId(item.id)))) {
+        map.set(item.id, item);
+      }
+    });
+    a.forEach((item) => {
+      if (!excludedIds || (!excludedIds.has(item.id) && !excludedIds.has(sanitizeId(item.id)))) {
+        map.set(item.id, item);
+      }
+    });
     return Array.from(map.values());
   };
 
   const merged: RetailCloudPayload = {
     shopProfile: local.shopProfile.shopName ? local.shopProfile : remote.shopProfile,
     subscription: local.subscription.plan !== 'TRIAL' ? local.subscription : remote.subscription,
-    staffUsers: mergeById(local.staffUsers, remote.staffUsers),
+    staffUsers: mergeById(local.staffUsers, remote.staffUsers, deletedStaffIds),
     products: Array.from(prodMap.values()),
     sales: Array.from(saleMap.values()).sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -261,25 +290,32 @@ export function mergeWithConflictResolution(
 
 export async function syncShopToCloud(
   ownerUid: string,
-  payload: RetailCloudPayload
+  payload: RetailCloudPayload,
+  deletions: CloudDeletion[] = []
 ): Promise<void> {
   const rootPath = `shops/${ownerUid}`;
   try {
-    const ops: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
+    type BatchOp =
+      | { type: 'set'; ref: ReturnType<typeof doc>; data: Record<string, unknown> }
+      | { type: 'delete'; ref: ReturnType<typeof doc> };
+    const ops: BatchOp[] = [];
+    const safeShopName =
+      (payload.shopProfile.shopName || 'My Shop').trim().slice(0, 140) || 'My Shop';
     const shopRef = doc(db, 'shops', ownerUid);
     ops.push({
+      type: 'set',
       ref: shopRef,
       data: sanitizeForFirestore({
         ownerUid,
-        shopName: payload.shopProfile.shopName || 'My Shop',
-        phone: payload.shopProfile.phone || '',
-        address: payload.shopProfile.address || '',
-        email: payload.shopProfile.email || '',
+        shopName: safeShopName,
+        phone: (payload.shopProfile.phone || '').slice(0, 80),
+        address: (payload.shopProfile.address || '').slice(0, 300),
+        email: (payload.shopProfile.email || '').slice(0, 160),
         logoDataUrl:
           payload.shopProfile.logoDataUrl && payload.shopProfile.logoDataUrl.length <= 340000
             ? payload.shopProfile.logoDataUrl
             : '',
-        receiptFooterNote: payload.shopProfile.receiptFooterNote || '',
+        receiptFooterNote: (payload.shopProfile.receiptFooterNote || '').slice(0, 300),
         currencyRates: payload.shopProfile.currencyRates,
         autoBackupDaily: Boolean(payload.shopProfile.autoBackupDaily),
         lastAutoBackupAt: payload.shopProfile.lastAutoBackupAt || '',
@@ -288,10 +324,13 @@ export async function syncShopToCloud(
       }),
     });
 
+    const deletedKeys = new Set(deletions.map((d) => `${d.col}:${sanitizeId(d.id)}`));
     const pushCollection = <T extends { id: string }>(colName: string, items: T[]) => {
       items.forEach((item) => {
         const sid = sanitizeId(item.id);
+        if (deletedKeys.has(`${colName}:${sid}`)) return;
         ops.push({
+          type: 'set',
           ref: doc(db, 'shops', ownerUid, colName, sid),
           data: sanitizeForFirestore({
             ...item,
@@ -315,11 +354,22 @@ export async function syncShopToCloud(
     pushCollection('shifts', payload.shifts);
     pushCollection('expenses', payload.expenses);
 
+    deletions.forEach((d) => {
+      ops.push({
+        type: 'delete',
+        ref: doc(db, 'shops', ownerUid, d.col, sanitizeId(d.id)),
+      });
+    });
+
     // Chunk into batches of 400 to respect Firestore 500-write batch limit
     for (let i = 0; i < ops.length; i += 400) {
       const batch = writeBatch(db);
       ops.slice(i, i + 400).forEach((op) => {
-        batch.set(op.ref, op.data);
+        if (op.type === 'delete') {
+          batch.delete(op.ref);
+        } else {
+          batch.set(op.ref, op.data);
+        }
       });
       await batch.commit();
     }

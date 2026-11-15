@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MusoPosMark } from './MusoPosLogo';
 
 interface SplashScreenProps {
@@ -11,6 +11,11 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   durationMs = 850,
 }) => {
   const [fadingOut, setFadingOut] = useState(false);
+  const onCompleteRef = useRef(onComplete);
+
+  useEffect(() => {
+    onCompleteRef.current = onComplete;
+  }, [onComplete]);
 
   useEffect(() => {
     const fadeTimer = setTimeout(() => {
@@ -18,14 +23,14 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     }, Math.max(300, durationMs - 220));
 
     const doneTimer = setTimeout(() => {
-      onComplete();
+      onCompleteRef.current();
     }, durationMs);
 
     return () => {
       clearTimeout(fadeTimer);
       clearTimeout(doneTimer);
     };
-  }, [durationMs, onComplete]);
+  }, [durationMs]);
 
   return (
     <div
