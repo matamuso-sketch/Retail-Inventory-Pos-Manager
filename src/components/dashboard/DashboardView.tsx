@@ -70,7 +70,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     { tab: 'GRV', label: 'GRV', icon: PackageCheck, allowed: activePermissions.canManageGrv },
     {
       tab: 'PARTNERS',
-      label: 'Clients/Supp',
+      label: 'Clients',
       icon: Users,
       allowed: activePermissions.canManageCustomers || activePermissions.canManageSuppliers,
     },
@@ -165,14 +165,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                   key={action.tab}
                   type="button"
                   onClick={() => onNavigate(action.tab)}
-                  className={`min-h-[42px] px-2 py-1.5 rounded-lg border text-[12px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`min-h-[40px] px-1.5 py-1.5 rounded-lg border text-[11px] sm:text-[12px] font-bold flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
                     action.accent
                       ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500 text-white'
                       : 'bg-neutral-950 hover:bg-neutral-800 border-neutral-800 text-neutral-200'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{action.label}</span>
+                  <span>{action.label}</span>
                 </button>
               );
             })}

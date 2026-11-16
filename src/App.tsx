@@ -116,7 +116,7 @@ const MusoPosContent: React.FC = () => {
       case 'SYNC':
         return <SyncLogView />;
       case 'SETTINGS':
-        return <SettingsView />;
+        return <SettingsView onNavigate={setActiveTab} />;
       default:
         return <DashboardView onNavigate={setActiveTab} />;
     }

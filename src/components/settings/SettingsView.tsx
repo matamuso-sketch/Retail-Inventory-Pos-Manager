@@ -1,15 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
+  Cloud,
+  Copy,
   Crown,
   DatabaseBackup,
   Download,
   Edit2,
   Info,
+  KeyRound,
   MessageCircle,
   Monitor,
   Plus,
+  PowerOff,
   Receipt,
+  RefreshCw,
   ShieldCheck,
   Star,
   Store,
@@ -17,9 +23,11 @@ import {
   Upload,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
 import {
+  AppTab,
   PLAN_CATALOG,
   ROLE_DEFINITIONS,
   ShopProfile,
@@ -30,9 +38,14 @@ import { getTrialDaysLeft } from '../../utils/packUtils';
 import { MusoPosMark } from '../branding/MusoPosLogo';
 import { LogoCropModal } from './LogoCropModal';
 
-type SettingsSection = 'PROFILE' | 'USERS' | 'BACKUP' | 'PLANS';
+type SettingsSection = 'PROFILE' | 'ACCOUNT' | 'USERS' | 'BACKUP' | 'PLANS';
+type DangerModalMode = null | 'CLEAR_DATA' | 'DEACTIVATE' | 'DELETE_STEP_1' | 'DELETE_STEP_2';
 
-export const SettingsView: React.FC = () => {
+interface SettingsViewProps {
+  onNavigate?: (tab: AppTab) => void;
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
   const {
     shopProfile,
     subscription,
@@ -55,6 +68,15 @@ export const SettingsView: React.FC = () => {
     wipeShopData,
     openRateModal,
     openFeedbackModal,
+    cloudUser,
+    isOnline,
+    isSyncing,
+    signInWithGoogleCloud,
+    syncNow,
+    clearAllShopData,
+    deactivateAccount,
+    deleteAccountPermanently,
+    changeAccountPin,
   } = useRetail();
 
   const [section, setSection] = useState<SettingsSection>('PROFILE');
@@ -63,6 +85,7 @@ export const SettingsView: React.FC = () => {
   const [zarRateInput, setZarRateInput] = useState<string>(String(shopProfile.currencyRates.ZAR ?? 18.5));
   const [banner, setBanner] = useState<{ text: string; isUpgrade?: boolean } | null>(null);
   const bannerTimerRef = useRef<number | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   // Logo crop
   const logoInputRef = useRef<HTMLInputElement>(null);
@@ -83,6 +106,85 @@ export const SettingsView: React.FC = () => {
   // Restore input
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
+
+  // Danger Zone modal state
+  const [dangerModal, setDangerModal] = useState<DangerModalMode>(null);
+  const [dangerPin, setDangerPin] = useState('');
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [dangerError, setDangerError] = useState('');
+  const [dangerSubmitting, setDangerSubmitting] = useState(false);
+
+  // Account > Change PIN & Security Answer state
+  const [oldPin, setOldPin] = useState('');
+  const [newAccountPin, setNewAccountPin] = useState('');
+  const [confirmAccountPin, setConfirmAccountPin] = useState('');
+  const [pinChangeError, setPinChangeError] = useState('');
+  const [pinChangeSuccess, setPinChangeSuccess] = useState('');
+  const [secCurrentPin, setSecCurrentPin] = useState('');
+  const [secAnswerDraft, setSecAnswerDraft] = useState('');
+  const [secStatus, setSecStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const openDangerModal = (mode: Exclude<DangerModalMode, null>) => {
+    setDangerModal(mode);
+    setDangerPin('');
+    setDeleteConfirmText('');
+    setDangerError('');
+    setDangerSubmitting(false);
+  };
+
+  const closeDangerModal = () => {
+    if (dangerSubmitting) return;
+    setDangerModal(null);
+    setDangerPin('');
+    setDeleteConfirmText('');
+    setDangerError('');
+  };
+
+  const handleConfirmClearData = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDangerError('');
+    setDangerSubmitting(true);
+    const res = await clearAllShopData(dangerPin);
+    setDangerSubmitting(false);
+    if (!res.ok) {
+      setDangerError(res.error || 'Incorrect PIN.');
+      return;
+    }
+    setDangerModal(null);
+    setDangerPin('');
+    if (onNavigate) {
+      onNavigate('DASHBOARD');
+    } else {
+      notify('Data Cleared');
+    }
+  };
+
+  const handleConfirmDeactivate = (e: React.FormEvent) => {
+    e.preventDefault();
+    setDangerError('');
+    const res = deactivateAccount(dangerPin);
+    if (!res.ok) {
+      setDangerError(res.error || 'Incorrect PIN.');
+      return;
+    }
+    setDangerModal(null);
+    setDangerPin('');
+  };
+
+  const handleConfirmDeleteForever = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDangerError('');
+    setDangerSubmitting(true);
+    const res = await deleteAccountPermanently(dangerPin, deleteConfirmText);
+    setDangerSubmitting(false);
+    if (!res.ok) {
+      setDangerError(res.error || 'Confirmation failed.');
+      return;
+    }
+    setDangerModal(null);
+    setDangerPin('');
+    setDeleteConfirmText('');
+  };
 
   useEffect(() => {
     setDraft(shopProfile);
@@ -112,16 +214,149 @@ export const SettingsView: React.FC = () => {
     }
   };
 
+  const handleChangePinSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinChangeError('');
+    setPinChangeSuccess('');
+    const res = changeAccountPin({
+      oldPin,
+      newPin: newAccountPin,
+      confirmPin: confirmAccountPin,
+    });
+    if (!res.ok) {
+      setPinChangeError(res.error || 'Could not change PIN.');
+      return;
+    }
+    setOldPin('');
+    setNewAccountPin('');
+    setConfirmAccountPin('');
+    setPinChangeSuccess('PIN changed successfully.');
+    notify('PIN changed successfully.');
+  };
+
+  const handleSaveSecurityAnswer = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSecStatus(null);
+    if (!activeUser || secCurrentPin.trim() !== activeUser.pin) {
+      setSecStatus({ ok: false, text: 'Enter your current PIN to update Security Answer.' });
+      return;
+    }
+    if (!secAnswerDraft.trim()) {
+      setSecStatus({ ok: false, text: 'Enter an answer to save.' });
+      return;
+    }
+    updateShopProfile({
+      securityQuestion: shopProfile.securityQuestion || 'What is your favourite food?',
+      securityAnswer: secAnswerDraft.trim(),
+    });
+    setSecCurrentPin('');
+    setSecAnswerDraft('');
+    setSecStatus({ ok: true, text: 'Security answer saved.' });
+  };
+
+  const renderChangePinCard = () => (
+    <form
+      onSubmit={handleChangePinSubmit}
+      className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3 text-[13px]"
+    >
+      <div className="flex items-center gap-2">
+        <KeyRound className="w-4 h-4 text-emerald-400 shrink-0" />
+        <div>
+          <h2 className="text-[14px] font-bold text-white">Change PIN</h2>
+          <p className="text-[11px] text-neutral-400">
+            Update login PIN for {activeUser?.displayName} (4 digits only)
+          </p>
+        </div>
+      </div>
+
+      <div>
+        <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+          Old PIN
+        </label>
+        <input
+          type="password"
+          inputMode="numeric"
+          required
+          value={oldPin}
+          onChange={(e) => {
+            setOldPin(e.target.value);
+            setPinChangeError('');
+            setPinChangeSuccess('');
+          }}
+          placeholder="••••"
+          className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono tracking-widest focus:border-emerald-500 focus:outline-hidden"
+        />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div>
+          <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+            New PIN (4 digits)
+          </label>
+          <input
+            type="password"
+            inputMode="numeric"
+            required
+            maxLength={4}
+            value={newAccountPin}
+            onChange={(e) => {
+              setNewAccountPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+              setPinChangeError('');
+              setPinChangeSuccess('');
+            }}
+            placeholder="••••"
+            className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono tracking-widest focus:border-emerald-500 focus:outline-hidden"
+          />
+        </div>
+
+        <div>
+          <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+            Confirm New PIN
+          </label>
+          <input
+            type="password"
+            inputMode="numeric"
+            required
+            maxLength={4}
+            value={confirmAccountPin}
+            onChange={(e) => {
+              setConfirmAccountPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+              setPinChangeError('');
+              setPinChangeSuccess('');
+            }}
+            placeholder="••••"
+            className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono tracking-widest focus:border-emerald-500 focus:outline-hidden"
+          />
+        </div>
+      </div>
+
+      {pinChangeError && (
+        <p className="text-[12px] font-semibold text-rose-400">{pinChangeError}</p>
+      )}
+      {pinChangeSuccess && (
+        <p className="text-[12px] font-semibold text-emerald-400">{pinChangeSuccess}</p>
+      )}
+
+      <button
+        type="submit"
+        className="w-full min-h-[42px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold cursor-pointer"
+      >
+        Change PIN
+      </button>
+    </form>
+  );
+
   if (!activePermissions.canManageSettings) {
     return (
       <div className="space-y-3">
         <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 text-center space-y-2">
           <ShieldCheck className="w-8 h-8 text-amber-400 mx-auto" />
-          <h2 className="text-[15px] font-bold text-white">Settings Restricted</h2>
+          <h2 className="text-[15px] font-bold text-white">Account Settings</h2>
           <p className="text-[12px] text-neutral-400">
             Ask an Admin or Manager to edit Shop Profile, Users, or Backups.
           </p>
         </div>
+        {renderChangePinCard()}
         <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3 flex flex-wrap gap-2">
           <button
             type="button"
@@ -185,8 +420,8 @@ export const SettingsView: React.FC = () => {
 
   const handleSaveUser = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uName.trim() || !uPhone.trim() || uPin.trim().length < 4) {
-      notify('Enter Name, Phone/Username, and 4+ digit PIN.');
+    if (!uName.trim() || !uPhone.trim() || !/^\d{4}$/.test(uPin.trim())) {
+      notify('Enter Name, Phone/Username, and a 4-digit PIN.');
       return;
     }
     if (editingUser) {
@@ -253,11 +488,12 @@ export const SettingsView: React.FC = () => {
         </p>
       </div>
 
-      {/* 4 Compact Tabs fitting cleanly on 360px */}
-      <div className="grid grid-cols-4 gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800">
+      {/* 5 Compact Tabs fitting cleanly on 360px */}
+      <div className="grid grid-cols-5 gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800">
         {(
           [
             ['PROFILE', 'Shop', Store],
+            ['ACCOUNT', 'Account', KeyRound],
             ['USERS', 'Users', Users],
             ['BACKUP', 'Backup', DatabaseBackup],
             ['PLANS', 'Plans', Crown],
@@ -267,12 +503,12 @@ export const SettingsView: React.FC = () => {
             key={key}
             type="button"
             onClick={() => setSection(key)}
-            className={`min-h-[38px] px-1 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
+            className={`min-h-[42px] px-0.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-bold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 cursor-pointer ${
               section === key ? 'bg-emerald-600 text-white' : 'text-neutral-400 hover:text-white'
             }`}
           >
             <Icon className="w-3.5 h-3.5 shrink-0" />
-            <span>{label}</span>
+            <span className="truncate">{label}</span>
           </button>
         ))}
       </div>
@@ -321,6 +557,61 @@ export const SettingsView: React.FC = () => {
             onSubmit={handleSaveProfile}
             className="lg:col-span-7 bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 space-y-3 text-[13px]"
           >
+            {/* Multi-Device Shop Code & Live Sync Box */}
+            <div className="bg-neutral-950 border border-emerald-800/60 rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] text-neutral-400 font-semibold uppercase tracking-wide">
+                    Multi-Device Shop Code
+                  </div>
+                  <div className="text-[17px] font-mono font-extrabold text-emerald-400 tracking-wider truncate">
+                    {shopProfile.shopCode || 'GENERATING...'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!shopProfile.shopCode) return;
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                      navigator.clipboard.writeText(shopProfile.shopCode).catch(() => {});
+                    }
+                    setCopiedCode(true);
+                    notify(`Copied Shop Code ${shopProfile.shopCode}`);
+                    window.setTimeout(() => setCopiedCode(false), 2500);
+                  }}
+                  className="h-9 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[12px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{copiedCode ? 'Copied!' : 'Copy Shop Code'}</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-neutral-800 text-[11px]">
+                <span className="text-neutral-400">
+                  Use this code + your Admin PIN to link another phone
+                </span>
+                {!cloudUser ? (
+                  <button
+                    type="button"
+                    disabled={!isOnline}
+                    onClick={() => signInWithGoogleCloud()}
+                    className="px-2.5 py-1 bg-white text-neutral-950 rounded-lg font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Cloud className="w-3 h-3" />
+                    <span>Connect Cloud Sync</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!isOnline || isSyncing}
+                    onClick={() => syncNow()}
+                    className="px-2.5 py-1 bg-emerald-950/70 border border-emerald-700 text-emerald-300 rounded-lg font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
+                    <span>{isSyncing ? 'Syncing...' : `Synced (${cloudUser.email})`}</span>
+                  </button>
+                )}
+              </div>
+            </div>
             <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 flex items-center gap-3">
               <MusoPosMark size={56} customLogoUrl={draft.logoDataUrl || undefined} />
               <div className="flex-1 space-y-1.5">
@@ -527,6 +818,110 @@ export const SettingsView: React.FC = () => {
         </div>
       )}
 
+      {/* ACCOUNT & CHANGE PIN */}
+      {section === 'ACCOUNT' && (
+        <div className="space-y-3">
+          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 flex items-center justify-between gap-3 text-[12px]">
+            <div className="min-w-0">
+              <div className="text-[11px] text-neutral-400 uppercase font-semibold">
+                Signed In Account
+              </div>
+              <div className="text-[15px] font-bold text-white truncate">
+                {activeUser?.displayName || 'Staff'} ({activeUser?.initials || 'MP'})
+              </div>
+              <div className="text-neutral-400 font-mono truncate">
+                {activeUser?.phoneOrUsername} ·{' '}
+                {activeUser ? ROLE_DEFINITIONS[activeUser.role]?.shortLabel : 'Staff'}
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-950/70 border border-emerald-700 text-emerald-300 font-bold shrink-0">
+              Active
+            </span>
+          </div>
+
+          {renderChangePinCard()}
+
+          {activeUser?.role === 'ADMIN' && (
+            <form
+              onSubmit={handleSaveSecurityAnswer}
+              className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3 text-[13px]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-[14px] font-bold text-white">Security Question</h3>
+                  <p className="text-[11px] text-neutral-400">
+                    {shopProfile.securityQuestion || 'What is your favourite food?'}
+                  </p>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                    shopProfile.securityAnswer
+                      ? 'bg-emerald-950/70 border border-emerald-700 text-emerald-300'
+                      : 'bg-amber-950/70 border border-amber-700 text-amber-300'
+                  }`}
+                >
+                  {shopProfile.securityAnswer ? 'Saved' : 'Not Set'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+                    Current PIN
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    required
+                    value={secCurrentPin}
+                    onChange={(e) => {
+                      setSecCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                      setSecStatus(null);
+                    }}
+                    placeholder="••••"
+                    className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono tracking-widest focus:border-emerald-500 focus:outline-hidden"
+                  />
+                </div>
+                <div>
+                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+                    New Security Answer
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={secAnswerDraft}
+                    onChange={(e) => {
+                      setSecAnswerDraft(e.target.value);
+                      setSecStatus(null);
+                    }}
+                    placeholder="Update favourite food answer"
+                    className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white focus:border-emerald-500 focus:outline-hidden"
+                  />
+                </div>
+              </div>
+
+              {secStatus && (
+                <p
+                  className={`text-[12px] font-semibold ${
+                    secStatus.ok ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {secStatus.text}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                className="w-full min-h-[40px] bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl font-bold cursor-pointer"
+              >
+                Update Security Answer
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+
       {/* B) USERS & RESPONSIBILITIES */}
       {section === 'USERS' && (
         <div className="space-y-2.5 text-[12px]">
@@ -575,12 +970,13 @@ export const SettingsView: React.FC = () => {
                 />
                 <input
                   type="text"
+                  inputMode="numeric"
                   required
-                  minLength={4}
+                  maxLength={4}
                   value={uPin}
-                  onChange={(e) => setUPin(e.target.value)}
-                  placeholder="PIN (4+ digits)"
-                  className="min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
+                  onChange={(e) => setUPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  placeholder="PIN (4 digits)"
+                  className="min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono tracking-widest"
                 />
                 <select
                   value={uRole}
@@ -933,6 +1329,266 @@ export const SettingsView: React.FC = () => {
           <span>Feedback</span>
         </button>
       </div>
+
+      {/* DANGER ZONE (Always at very bottom of Settings) */}
+      <section className="bg-rose-950/15 border-2 border-rose-700/80 rounded-2xl p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+          <h2 className="text-[14px] font-extrabold text-rose-400 uppercase tracking-wide">
+            Danger Zone
+          </h2>
+        </div>
+
+        <div className="space-y-2 text-[12px]">
+          <button
+            type="button"
+            onClick={() => openDangerModal('CLEAR_DATA')}
+            className="w-full text-left px-3.5 py-2.5 rounded-xl bg-neutral-950 hover:bg-neutral-900 border border-rose-800/60 flex items-center gap-2.5 cursor-pointer transition-colors"
+          >
+            <Trash2 className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="font-semibold text-neutral-100">
+              Clear All Data - Delete all sales, stock, customers but keep my account
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openDangerModal('DEACTIVATE')}
+            className="w-full text-left px-3.5 py-2.5 rounded-xl bg-neutral-950 hover:bg-neutral-900 border border-rose-800/60 flex items-center gap-2.5 cursor-pointer transition-colors"
+          >
+            <PowerOff className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="font-semibold text-neutral-100">
+              Deactivate Account - Temporarily close shop
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openDangerModal('DELETE_STEP_1')}
+            className="w-full text-left px-3.5 py-2.5 rounded-xl bg-rose-950/40 hover:bg-rose-950/70 border border-rose-700 flex items-center gap-2.5 cursor-pointer transition-colors"
+          >
+            <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+            <span className="font-bold text-rose-400">
+              Delete Account Permanently - Delete shop + all data forever
+            </span>
+          </button>
+        </div>
+      </section>
+
+      {/* Danger Zone PIN & Confirmation Modals */}
+      {dangerModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3"
+          onClick={closeDangerModal}
+        >
+          <div
+            className="w-full max-w-sm bg-neutral-900 border-2 border-rose-700 rounded-2xl p-4 space-y-3 text-[13px]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+                <h3 className="text-[15px] font-extrabold text-white">
+                  {dangerModal === 'CLEAR_DATA' && 'Clear All Data'}
+                  {dangerModal === 'DEACTIVATE' && 'Deactivate Account'}
+                  {dangerModal === 'DELETE_STEP_1' && 'Delete Account Permanently'}
+                  {dangerModal === 'DELETE_STEP_2' && 'Final Confirmation Required'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeDangerModal}
+                className="p-1 text-neutral-400 hover:text-white cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {dangerModal === 'CLEAR_DATA' && (
+              <form onSubmit={handleConfirmClearData} className="space-y-3">
+                <p className="text-[12px] text-neutral-300 leading-relaxed">
+                  This will delete ALL sales, stock and customers. This cannot be undone. Are you
+                  sure?
+                </p>
+                <div>
+                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+                    Enter your PIN to confirm
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    required
+                    autoFocus
+                    value={dangerPin}
+                    onChange={(e) => {
+                      setDangerPin(e.target.value);
+                      setDangerError('');
+                    }}
+                    placeholder="Enter PIN"
+                    className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono tracking-widest focus:border-rose-500 focus:outline-hidden"
+                  />
+                </div>
+                {dangerError && (
+                  <p className="text-[12px] font-semibold text-rose-400">{dangerError}</p>
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={closeDangerModal}
+                    className="flex-1 min-h-[40px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl font-bold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={dangerSubmitting}
+                    className="flex-1 min-h-[40px] bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-xl font-bold cursor-pointer"
+                  >
+                    {dangerSubmitting ? 'Clearing...' : 'Clear Data'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {dangerModal === 'DEACTIVATE' && (
+              <form onSubmit={handleConfirmDeactivate} className="space-y-3">
+                <p className="text-[12px] text-neutral-300 leading-relaxed">
+                  Your shop will be closed but your data will be saved. You can login again later to
+                  reactivate.
+                </p>
+                <div>
+                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+                    Enter your PIN to confirm
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    required
+                    autoFocus
+                    value={dangerPin}
+                    onChange={(e) => {
+                      setDangerPin(e.target.value);
+                      setDangerError('');
+                    }}
+                    placeholder="Enter PIN"
+                    className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono tracking-widest focus:border-rose-500 focus:outline-hidden"
+                  />
+                </div>
+                {dangerError && (
+                  <p className="text-[12px] font-semibold text-rose-400">{dangerError}</p>
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={closeDangerModal}
+                    className="flex-1 min-h-[40px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl font-bold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 min-h-[40px] bg-amber-600 hover:bg-amber-500 text-white rounded-xl font-bold cursor-pointer"
+                  >
+                    Deactivate
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {dangerModal === 'DELETE_STEP_1' && (
+              <div className="space-y-3">
+                <p className="text-[12px] text-rose-200 leading-relaxed font-semibold">
+                  This will delete your shop and ALL data forever. This cannot be undone.
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={closeDangerModal}
+                    className="flex-1 min-h-[40px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl font-bold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDangerPin('');
+                      setDeleteConfirmText('');
+                      setDangerError('');
+                      setDangerModal('DELETE_STEP_2');
+                    }}
+                    className="flex-1 min-h-[40px] bg-rose-600 hover:bg-rose-500 text-white rounded-xl font-bold cursor-pointer"
+                  >
+                    Continue
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {dangerModal === 'DELETE_STEP_2' && (
+              <form onSubmit={handleConfirmDeleteForever} className="space-y-3">
+                <p className="text-[12px] text-rose-200 leading-relaxed">
+                  Type <span className="font-mono font-extrabold text-white">DELETE</span> and enter
+                  your PIN to permanently delete your shop and all data.
+                </p>
+                <div>
+                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+                    Type DELETE to confirm
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    value={deleteConfirmText}
+                    onChange={(e) => {
+                      setDeleteConfirmText(e.target.value);
+                      setDangerError('');
+                    }}
+                    placeholder="DELETE"
+                    className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono focus:border-rose-500 focus:outline-hidden"
+                  />
+                </div>
+                <div>
+                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+                    Enter your PIN
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    required
+                    value={dangerPin}
+                    onChange={(e) => {
+                      setDangerPin(e.target.value);
+                      setDangerError('');
+                    }}
+                    placeholder="Enter PIN"
+                    className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono tracking-widest focus:border-rose-500 focus:outline-hidden"
+                  />
+                </div>
+                {dangerError && (
+                  <p className="text-[12px] font-semibold text-rose-400">{dangerError}</p>
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={closeDangerModal}
+                    className="flex-1 min-h-[40px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl font-bold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={dangerSubmitting}
+                    className="flex-1 min-h-[40px] bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-xl font-bold cursor-pointer"
+                  >
+                    {dangerSubmitting ? 'Deleting...' : 'Yes, Delete Forever'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
       <LogoCropModal
         isOpen={isCropOpen}

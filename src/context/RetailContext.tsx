@@ -38,14 +38,21 @@ import {
 } from '../utils/receiptNumbering';
 import {
   auth,
+  clearShopOperationalDataInCloud,
   CloudDeletion,
+  deleteShopCompletelyFromCloud,
   fbSignOut,
+  findUserCloudShopId,
+  generateShopCode,
+  generateShopId,
   googleProvider,
+  joinShopByCodeAndPin,
   mergeWithConflictResolution,
   onAuthStateChanged,
   pullShopFromCloud,
   RetailCloudPayload,
   signInWithPopup,
+  subscribeToShopRealtime,
   syncShopToCloud,
   testConnection,
   User,
@@ -61,6 +68,7 @@ const RATE_LATER_SALES_KEY = 'rate_later_sales_count';
 
 interface WorkspacePersistedState {
   isShopInitialized: boolean;
+  isAccountDeactivated: boolean;
   shopProfile: ShopProfile;
   subscription: SubscriptionState;
   tills: TillRegister[];
@@ -86,13 +94,19 @@ function createEmptyWorkspace(): WorkspacePersistedState {
   const trialEnds = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
   return {
     isShopInitialized: false,
+    isAccountDeactivated: false,
     shopProfile: {
+      shopId: '',
+      shopCode: '',
       shopName: '',
+      adminName: '',
       phone: '',
       address: '',
       email: '',
       logoDataUrl: '',
       receiptFooterNote: 'Thank you for shopping with us!',
+      securityQuestion: 'What is your favourite food?',
+      securityAnswer: '',
       currencyRates: { USD: 1, ZiG: 27.5, ZAR: 18.5, BWP: 13.6 },
       autoBackupDaily: true,
       lastAutoBackupAt: '',
@@ -137,10 +151,19 @@ function loadSavedWorkspace(): WorkspacePersistedState {
     if (!raw) return createEmptyWorkspace();
     const parsed = JSON.parse(raw) as Partial<WorkspacePersistedState>;
     const empty = createEmptyWorkspace();
+    const mergedProfile: ShopProfile = { ...empty.shopProfile, ...(parsed.shopProfile || {}) };
+    if (parsed.isShopInitialized) {
+      if (!mergedProfile.shopId) {
+        mergedProfile.shopId = generateShopId(mergedProfile.shopName || 'Muso');
+      }
+      if (!mergedProfile.shopCode) {
+        mergedProfile.shopCode = generateShopCode(mergedProfile.shopName || 'Muso');
+      }
+    }
     return {
       ...empty,
       ...parsed,
-      shopProfile: { ...empty.shopProfile, ...(parsed.shopProfile || {}) },
+      shopProfile: mergedProfile,
       subscription: { ...empty.subscription, ...(parsed.subscription || {}) },
       tills: Array.isArray(parsed.tills) && parsed.tills.length > 0 ? parsed.tills : empty.tills,
       staffUsers: Array.isArray(parsed.staffUsers) ? parsed.staffUsers : [],
@@ -186,6 +209,11 @@ interface NewProductInput {
 
 interface RetailContextValue {
   isShopInitialized: boolean;
+  isAccountDeactivated: boolean;
+  authNotice: { ok: boolean; text: string } | null;
+  clearAuthNotice: () => void;
+  statusToast: string | null;
+  clearStatusToast: () => void;
   shopProfile: ShopProfile;
   subscription: SubscriptionState;
   tills: TillRegister[];
@@ -224,14 +252,35 @@ interface RetailContextValue {
     adminName: string;
     phone: string;
     pin: string;
+    securityAnswer: string;
   }) => void;
+  joinExistingShop: (shopCode: string, adminPin: string) => Promise<{ ok: boolean; error?: string }>;
   loginWithPhoneAndPin: (phoneOrUsername: string, pin: string) => { ok: boolean; error?: string };
   loginWithPinOnly: (userId: string, pin: string) => { ok: boolean; error?: string };
   logoutUser: () => void;
-  resetPinWithRecovery: (params: {
+  verifyShopForPinReset: (params: {
+    phone: string;
     shopName: string;
-    phoneOrUsername: string;
+    adminName: string;
+  }) => { ok: boolean; question?: string; error?: string };
+  verifySecurityAnswerForPinReset: (params: {
+    phone: string;
+    shopName: string;
+    adminName: string;
+    answer: string;
+  }) => { ok: boolean; error?: string };
+  resetPinWithRecovery: (params: {
+    phone: string;
+    shopName: string;
+    adminName: string;
+    answer: string;
     newPin: string;
+    confirmPin: string;
+  }) => { ok: boolean; error?: string };
+  changeAccountPin: (params: {
+    oldPin: string;
+    newPin: string;
+    confirmPin: string;
   }) => { ok: boolean; error?: string };
 
   // Shop Profile, Paywall, Tills & Settings
@@ -366,6 +415,12 @@ interface RetailContextValue {
   createBackupNow: () => void;
   restoreFromBackupJson: (jsonText: string) => { ok: boolean; message: string };
   wipeShopData: () => void;
+  clearAllShopData: (pin: string) => Promise<{ ok: boolean; error?: string }>;
+  deactivateAccount: (pin: string) => { ok: boolean; error?: string };
+  deleteAccountPermanently: (
+    pin: string,
+    confirmText: string
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const RetailContext = createContext<RetailContextValue | null>(null);
@@ -374,6 +429,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [state, setState] = useState<WorkspacePersistedState>(() => loadSavedWorkspace());
   // CRITICAL: Always start with empty activeUserId on cold load — NEVER auto-login!
   const [activeUserId, setActiveUserId] = useState<string>('');
+  const [authNotice, setAuthNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [statusToast, setStatusToast] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -393,6 +450,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [ratePrefVersion, setRatePrefVersion] = useState(0);
   const syncingRef = useRef(false);
   const lastAutoSyncFailedSigRef = useRef<string | null>(null);
+  const suppressRealtimeUntilRef = useRef<number>(0);
+  const stateRef = useRef(state);
+  stateRef.current = state;
 
   // Record install timestamp once if missing (used for >= 3 days Rate My App check)
   useEffect(() => {
@@ -564,23 +624,31 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       adminName,
       phone,
       pin,
+      securityAnswer,
     }: {
       shopName: string;
       adminName: string;
       phone: string;
       pin: string;
+      securityAnswer: string;
     }) => {
       const now = new Date();
       const trialEnds = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
       const adminId = makeId('usr');
+      const cleanShopName = shopName.trim();
+      const cleanAdminName = adminName.trim();
+      const cleanPhone = phone.trim();
+      const cleanAnswer = securityAnswer.trim();
+      const shopId = generateShopId(cleanShopName);
+      const shopCode = generateShopCode(cleanShopName);
       const adminUser: StaffUser = {
         id: adminId,
-        displayName: adminName.trim(),
-        phoneOrUsername: phone.trim(),
+        displayName: cleanAdminName,
+        phoneOrUsername: cleanPhone,
         pin: pin.trim(),
         role: 'ADMIN',
         status: 'ACTIVE',
-        initials: getUserInitials(adminName),
+        initials: getUserInitials(cleanAdminName),
         nextReceiptSeq: 1,
         createdAt: now.toISOString(),
         updatedAt: now.toISOString(),
@@ -591,8 +659,13 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         isShopInitialized: true,
         shopProfile: {
           ...empty.shopProfile,
-          shopName: shopName.trim(),
-          phone: phone.trim(),
+          shopId,
+          shopCode,
+          shopName: cleanShopName,
+          adminName: cleanAdminName,
+          phone: cleanPhone,
+          securityQuestion: 'What is your favourite food?',
+          securityAnswer: cleanAnswer,
         },
         subscription: {
           plan: 'TRIAL',
@@ -617,7 +690,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             entityType: 'SHOP',
             entityId: 'root',
             action: 'UPSERT',
-            summary: `Created shop ${shopName.trim()}`,
+            summary: `Created shop ${cleanShopName} (${shopCode})`,
             updatedAt: now.toISOString(),
           },
         ],
@@ -627,8 +700,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             timestamp: now.toISOString(),
             status: 'SYNCED',
             entityType: 'SHOP',
-            summary: 'Shop Created (30-Day Free Trial)',
-            detail: `${shopName.trim()} initialized with 0 demo records.`,
+            summary: `Shop Created · Code ${shopCode}`,
+            detail: `${cleanShopName} initialized (30-Day Free Trial).`,
           },
         ],
       };
@@ -636,6 +709,50 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setActiveUserId(adminId);
     },
     []
+  );
+
+  const joinExistingShop = useCallback(
+    async (shopCode: string, adminPin: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!isOnline) {
+        return { ok: false, error: 'Internet connection required to join a synced shop.' };
+      }
+      setIsSyncing(true);
+      try {
+        const res = await joinShopByCodeAndPin(shopCode, adminPin);
+        if (!res.ok || !res.payload) {
+          return { ok: false, error: res.error || 'Could not join shop.' };
+        }
+        const nowIso = new Date().toISOString();
+        const empty = createEmptyWorkspace();
+        setState({
+          ...empty,
+          ...res.payload,
+          isShopInitialized: true,
+          pendingSync: [],
+          lastSyncedAt: nowIso,
+          syncLogs: [
+            {
+              id: makeId('log'),
+              timestamp: nowIso,
+              status: 'SYNCED',
+              entityType: 'CLOUD',
+              summary: `Joined Shop ${res.payload.shopProfile.shopCode}`,
+              detail: `Synced ${res.payload.products.length} products, ${res.payload.staffUsers.length} users.`,
+            },
+          ],
+        });
+        setActiveUserId('');
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to join existing shop.',
+        };
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [isOnline]
   );
 
   const loginWithPhoneAndPin = useCallback(
@@ -663,10 +780,19 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         return { ok: false, error: 'Invalid phone/username or PIN.' };
       }
+      const wasDeactivated = state.isAccountDeactivated;
+      if (wasDeactivated) {
+        setState((prev) => ({
+          ...prev,
+          isAccountDeactivated: false,
+        }));
+        setStatusToast('Account Reactivated. Welcome back!');
+      }
+      setAuthNotice(null);
       setActiveUserId(matched.id);
       return { ok: true };
     },
-    [state.isShopInitialized, state.staffUsers]
+    [state.isShopInitialized, state.staffUsers, state.isAccountDeactivated]
   );
 
   const loginWithPinOnly = useCallback(
@@ -677,57 +803,235 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!matched) {
         return { ok: false, error: 'Incorrect PIN.' };
       }
+      if (state.isAccountDeactivated) {
+        setState((prev) => ({
+          ...prev,
+          isAccountDeactivated: false,
+        }));
+        setStatusToast('Account Reactivated. Welcome back!');
+      }
+      setAuthNotice(null);
       setActiveUserId(matched.id);
       return { ok: true };
     },
-    [state.staffUsers]
+    [state.staffUsers, state.isAccountDeactivated]
   );
 
   const logoutUser = useCallback(() => {
     setActiveUserId('');
   }, []);
 
-  const resetPinWithRecovery = useCallback(
+  const clearAuthNotice = useCallback(() => setAuthNotice(null), []);
+  const clearStatusToast = useCallback(() => setStatusToast(null), []);
+
+  const verifyShopForPinReset = useCallback(
     ({
+      phone,
       shopName,
-      phoneOrUsername,
-      newPin,
+      adminName,
     }: {
+      phone: string;
       shopName: string;
-      phoneOrUsername: string;
-      newPin: string;
+      adminName: string;
+    }): { ok: boolean; question?: string; error?: string } => {
+      if (!state.isShopInitialized || state.staffUsers.length === 0) {
+        return { ok: false, error: 'Shop not found. Check details.' };
+      }
+      const cleanPhone = phone.trim();
+      const cleanShop = shopName.trim().toLowerCase();
+      const cleanAdmin = adminName.trim().toLowerCase();
+      if (!cleanPhone || !cleanShop || !cleanAdmin) {
+        return { ok: false, error: 'Shop not found. Check details.' };
+      }
+
+      const savedShopName = (state.shopProfile.shopName || '').trim().toLowerCase();
+      if (cleanShop !== savedShopName) {
+        return { ok: false, error: 'Shop not found. Check details.' };
+      }
+
+      const adminUser =
+        state.staffUsers.find((u) => u.role === 'ADMIN') || state.staffUsers[0];
+      if (!adminUser) {
+        return { ok: false, error: 'Shop not found. Check details.' };
+      }
+
+      const savedAdminName = (
+        state.shopProfile.adminName ||
+        adminUser.displayName ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
+      const adminDisplay = adminUser.displayName.trim().toLowerCase();
+      const adminMatches = cleanAdmin === savedAdminName || cleanAdmin === adminDisplay;
+      if (!adminMatches) {
+        return { ok: false, error: 'Shop not found. Check details.' };
+      }
+
+      const normalizeDigits = (val: string) => val.replace(/\s+/g, '').toLowerCase();
+      const inputPhoneNorm = normalizeDigits(cleanPhone);
+      const savedShopPhone = normalizeDigits(state.shopProfile.phone || '');
+      const savedAdminPhone = normalizeDigits(adminUser.phoneOrUsername || '');
+      const phoneMatches =
+        inputPhoneNorm.length > 0 &&
+        (inputPhoneNorm === savedShopPhone || inputPhoneNorm === savedAdminPhone);
+
+      if (!phoneMatches) {
+        return { ok: false, error: 'Shop not found. Check details.' };
+      }
+
+      return {
+        ok: true,
+        question: state.shopProfile.securityQuestion || 'What is your favourite food?',
+      };
+    },
+    [state.isShopInitialized, state.shopProfile, state.staffUsers]
+  );
+
+  const verifySecurityAnswerForPinReset = useCallback(
+    ({
+      phone,
+      shopName,
+      adminName,
+      answer,
+    }: {
+      phone: string;
+      shopName: string;
+      adminName: string;
+      answer: string;
     }): { ok: boolean; error?: string } => {
-      if (!state.isShopInitialized) {
-        return { ok: false, error: 'No local shop found.' };
+      const shopCheck = verifyShopForPinReset({ phone, shopName, adminName });
+      if (!shopCheck.ok) {
+        return { ok: false, error: 'Shop not found. Check details.' };
       }
-      if (
-        shopName.trim().toLowerCase() !== state.shopProfile.shopName.trim().toLowerCase()
-      ) {
-        return { ok: false, error: 'Shop name does not match this device shop.' };
+      const savedAnswer = (state.shopProfile.securityAnswer || '').trim().toLowerCase();
+      const cleanAnswer = answer.trim().toLowerCase();
+      if (!savedAnswer || !cleanAnswer || cleanAnswer !== savedAnswer) {
+        return { ok: false, error: 'Wrong answer. Try again.' };
       }
-      const target = state.staffUsers.find(
-        (u) =>
-          u.phoneOrUsername.trim().toLowerCase() === phoneOrUsername.trim().toLowerCase() ||
-          u.displayName.trim().toLowerCase() === phoneOrUsername.trim().toLowerCase()
-      );
-      if (!target) {
-        return { ok: false, error: 'No user found matching that phone or username.' };
-      }
-      if (newPin.trim().length < 4) {
-        return { ok: false, error: 'New PIN must be at least 4 characters.' };
-      }
-      setState((prev) => ({
-        ...prev,
-        staffUsers: prev.staffUsers.map((u) =>
-          u.id === target.id
-            ? { ...u, pin: newPin.trim(), updatedAt: new Date().toISOString() }
-            : u
-        ),
-        pendingSync: enqueueSync(prev, 'USER', target.id, `Reset PIN for ${target.displayName}`),
-      }));
       return { ok: true };
     },
-    [state.isShopInitialized, state.shopProfile.shopName, state.staffUsers]
+    [verifyShopForPinReset, state.shopProfile.securityAnswer]
+  );
+
+  const resetPinWithRecovery = useCallback(
+    ({
+      phone,
+      shopName,
+      adminName,
+      answer,
+      newPin,
+      confirmPin,
+    }: {
+      phone: string;
+      shopName: string;
+      adminName: string;
+      answer: string;
+      newPin: string;
+      confirmPin: string;
+    }): { ok: boolean; error?: string } => {
+      const secCheck = verifySecurityAnswerForPinReset({
+        phone,
+        shopName,
+        adminName,
+        answer,
+      });
+      if (!secCheck.ok) {
+        return { ok: false, error: secCheck.error || 'Verification failed.' };
+      }
+
+      const cleanNew = newPin.trim();
+      const cleanConfirm = confirmPin.trim();
+      if (!/^\d{4}$/.test(cleanNew)) {
+        return { ok: false, error: 'PIN must be 4 digits only.' };
+      }
+      if (cleanNew !== cleanConfirm) {
+        return { ok: false, error: 'New PIN and Confirm New PIN do not match.' };
+      }
+
+      const adminUser =
+        state.staffUsers.find((u) => u.role === 'ADMIN') || state.staffUsers[0];
+      if (!adminUser) {
+        return { ok: false, error: 'Shop not found. Check details.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      setState((prev) => {
+        const afterUser = enqueueSync(
+          prev,
+          'USER',
+          adminUser.id,
+          `Reset PIN for ${adminUser.displayName}`
+        );
+        return {
+          ...prev,
+          staffUsers: prev.staffUsers.map((u) =>
+            u.id === adminUser.id ? { ...u, pin: cleanNew, updatedAt: nowIso } : u
+          ),
+          pendingSync: enqueueSync(
+            { ...prev, pendingSync: afterUser },
+            'SHOP',
+            'root',
+            'Updated Admin PIN via recovery'
+          ),
+        };
+      });
+      return { ok: true };
+    },
+    [verifySecurityAnswerForPinReset, state.staffUsers]
+  );
+
+  const changeAccountPin = useCallback(
+    ({
+      oldPin,
+      newPin,
+      confirmPin,
+    }: {
+      oldPin: string;
+      newPin: string;
+      confirmPin: string;
+    }): { ok: boolean; error?: string } => {
+      if (!activeUser) {
+        return { ok: false, error: 'Please log in first.' };
+      }
+      if (oldPin.trim() !== activeUser.pin) {
+        return { ok: false, error: 'Old PIN is incorrect.' };
+      }
+      const cleanNew = newPin.trim();
+      if (!/^\d{4}$/.test(cleanNew)) {
+        return { ok: false, error: 'PIN must be 4 digits only.' };
+      }
+      if (cleanNew !== confirmPin.trim()) {
+        return { ok: false, error: 'New PIN and Confirm New PIN do not match.' };
+      }
+      const nowIso = new Date().toISOString();
+      setState((prev) => {
+        const afterUser = enqueueSync(
+          prev,
+          'USER',
+          activeUser.id,
+          `Changed PIN for ${activeUser.displayName}`
+        );
+        const nextPending =
+          activeUser.role === 'ADMIN'
+            ? enqueueSync(
+                { ...prev, pendingSync: afterUser },
+                'SHOP',
+                'root',
+                'Updated Admin PIN'
+              )
+            : afterUser;
+        return {
+          ...prev,
+          staffUsers: prev.staffUsers.map((u) =>
+            u.id === activeUser.id ? { ...u, pin: cleanNew, updatedAt: nowIso } : u
+          ),
+          pendingSync: nextPending,
+        };
+      });
+      return { ok: true };
+    },
+    [activeUser]
   );
 
   const updateShopProfile = useCallback((patch: Partial<ShopProfile>) => {
@@ -778,7 +1082,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
     }
     if (cloudUser && isOnline) {
-      const remote = await pullShopFromCloud(cloudUser.uid);
+      const targetShopId =
+        state.shopProfile.shopId || (await findUserCloudShopId(cloudUser.uid)) || cloudUser.uid;
+      const remote = await pullShopFromCloud(targetShopId);
       if (remote && remote.subscription.plan !== 'TRIAL') {
         setState((prev) => ({
           ...prev,
@@ -795,7 +1101,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       ok: false,
       message: 'No existing Google Play subscription found for this account.',
     };
-  }, [state.subscription.plan, cloudUser, isOnline]);
+  }, [state.subscription.plan, state.shopProfile.shopId, cloudUser, isOnline]);
 
   const unlockForTesting = useCallback((code: string): { ok: boolean; error?: string } => {
     if (code.trim() !== '123456') {
@@ -844,16 +1150,16 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         upgradeMessage: 'Starter allows 3 Users. Upgrade to Growth.',
       };
     }
-    if (state.subscription.plan === 'GROWTH' && state.staffUsers.length >= 4) {
+    if (state.subscription.plan === 'GROWTH' && state.staffUsers.length >= 6) {
       return {
         allowed: false,
-        upgradeMessage: 'Growth allows 4 Users. Upgrade to Pro.',
+        upgradeMessage: 'Growth allows 6 Users. Upgrade to Pro.',
       };
     }
-    if (state.subscription.plan === 'PRO' && state.staffUsers.length >= 6) {
+    if (state.subscription.plan === 'PRO' && state.staffUsers.length >= 15) {
       return {
         allowed: false,
-        upgradeMessage: 'Pro plan supports up to 6 Users.',
+        upgradeMessage: 'Pro plan supports up to 15 Users.',
       };
     }
     return { allowed: true };
@@ -877,10 +1183,10 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             upgradeMessage: 'Upgrade to Pro',
           };
         }
-        if (state.subscription.plan === 'PRO' && count >= 12) {
+        if (state.subscription.plan === 'PRO' && count >= 10) {
           return {
             ok: false,
-            error: 'Pro plan supports up to 12 Tills.',
+            error: 'Pro plan supports up to 10 Tills.',
           };
         }
       }
@@ -903,6 +1209,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setState((prev) => ({
       ...prev,
       tills: prev.tills.length > 1 ? prev.tills.filter((t) => t.id !== id) : prev.tills,
+      pendingSync: enqueueSync(prev, 'SHOP', 'root', 'Removed POS till'),
     }));
   }, []);
 
@@ -1802,9 +2109,17 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setIsSyncing(true);
     const attemptSig = pendingSyncSignature;
     try {
+      const shopId = state.shopProfile.shopId || cloudUser.uid;
+      const shopCode =
+        state.shopProfile.shopCode || generateShopCode(state.shopProfile.shopName || 'Muso');
       const localPayload: RetailCloudPayload = {
-        shopProfile: state.shopProfile,
+        shopProfile: {
+          ...state.shopProfile,
+          shopId,
+          shopCode,
+        },
         subscription: state.subscription,
+        tills: state.tills,
         staffUsers: state.staffUsers,
         products: state.products,
         sales: state.sales,
@@ -1830,12 +2145,19 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           id: item.entityId,
         }));
 
-      const remotePayload = await pullShopFromCloud(cloudUser.uid);
+      const remotePayload = await pullShopFromCloud(shopId);
       const { merged, warnings } = remotePayload
         ? mergeWithConflictResolution(localPayload, remotePayload, deletions)
         : { merged: localPayload, warnings: [] };
 
-      await syncShopToCloud(cloudUser.uid, merged, deletions);
+      merged.shopProfile = {
+        ...merged.shopProfile,
+        shopId,
+        shopCode: merged.shopProfile.shopCode || shopCode,
+      };
+
+      suppressRealtimeUntilRef.current = Date.now() + 3500;
+      await syncShopToCloud(shopId, cloudUser.uid, merged, deletions);
 
       lastAutoSyncFailedSigRef.current = null;
       const now = new Date().toISOString();
@@ -1906,7 +2228,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     const timer = setTimeout(() => {
       syncNow().catch(() => {});
-    }, 3000);
+    }, 1200);
     return () => clearTimeout(timer);
   }, [
     isOnline,
@@ -1917,6 +2239,62 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     pendingSyncSignature,
     syncNow,
   ]);
+
+  // Real-time Firestore listener so changes from another phone appear automatically
+  useEffect(() => {
+    const shopId = state.shopProfile.shopId;
+    if (!isOnline || !cloudUser || !state.isShopInitialized || !shopId) {
+      return;
+    }
+    const unsub = subscribeToShopRealtime(
+      shopId,
+      async () => {
+        if (Date.now() < suppressRealtimeUntilRef.current || syncingRef.current) {
+          return;
+        }
+        syncingRef.current = true;
+        setIsSyncing(true);
+        try {
+          const remote = await pullShopFromCloud(shopId);
+          if (!remote) return;
+          const cur = stateRef.current;
+          const localPayload: RetailCloudPayload = {
+            shopProfile: cur.shopProfile,
+            subscription: cur.subscription,
+            tills: cur.tills,
+            staffUsers: cur.staffUsers,
+            products: cur.products,
+            sales: cur.sales,
+            customers: cur.customers,
+            customerTransactions: cur.customerTransactions,
+            suppliers: cur.suppliers,
+            supplierTransactions: cur.supplierTransactions,
+            purchaseOrders: cur.purchaseOrders,
+            grns: cur.grns,
+            stockwalks: cur.stockwalks,
+            shifts: cur.shifts,
+            expenses: cur.expenses,
+          };
+          const { merged } = mergeWithConflictResolution(localPayload, remote, []);
+          const nowIso = new Date().toISOString();
+          setState((prev) => ({
+            ...prev,
+            ...merged,
+            lastSyncedAt: nowIso,
+          }));
+        } catch {
+          // ignore transient background listener error
+        } finally {
+          syncingRef.current = false;
+          setIsSyncing(false);
+        }
+      },
+      () => {
+        // listener fallback handled gracefully when permissions/connectivity settle
+      }
+    );
+    return () => unsub();
+  }, [isOnline, cloudUser, state.isShopInitialized, state.shopProfile.shopId]);
 
   const signInWithGoogleCloud = useCallback(async () => {
     await signInWithPopup(auth, googleProvider);
@@ -1931,7 +2309,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!user) return { ok: false, message: 'Sign in with Google first.' };
     setIsSyncing(true);
     try {
-      const remote = await pullShopFromCloud(user.uid);
+      const targetShopId =
+        stateRef.current.shopProfile.shopId || (await findUserCloudShopId(user.uid)) || user.uid;
+      const remote = await pullShopFromCloud(targetShopId);
       if (!remote) {
         return { ok: false, message: 'No cloud backup found for this Google account.' };
       }
@@ -1970,6 +2350,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         data: {
           shopProfile: state.shopProfile,
           subscription: state.subscription,
+          tills: state.tills,
           staffUsers: state.staffUsers,
           products: state.products,
           sales: state.sales,
@@ -2049,11 +2430,22 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return { ok: false, message: 'Invalid Muso Pos backup file.' };
         }
         const empty = createEmptyWorkspace();
+        const restoredProfile: ShopProfile = { ...empty.shopProfile, ...payload.shopProfile };
+        if (!restoredProfile.shopId) {
+          restoredProfile.shopId = generateShopId(restoredProfile.shopName || 'Muso');
+        }
+        if (!restoredProfile.shopCode) {
+          restoredProfile.shopCode = generateShopCode(restoredProfile.shopName || 'Muso');
+        }
         setState({
           ...empty,
           isShopInitialized: true,
-          shopProfile: { ...empty.shopProfile, ...payload.shopProfile },
+          shopProfile: restoredProfile,
           subscription: { ...empty.subscription, ...(payload.subscription || {}) },
+          tills:
+            Array.isArray(payload.tills) && payload.tills.length > 0
+              ? payload.tills
+              : empty.tills,
           staffUsers: payload.staffUsers || [],
           products: payload.products || [],
           sales: payload.sales || [],
@@ -2088,6 +2480,18 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     []
   );
 
+  const verifyActionPin = useCallback(
+    (pin: string): boolean => {
+      const cleanPin = pin.trim();
+      if (!cleanPin) return false;
+      if (activeUser && activeUser.pin === cleanPin) return true;
+      return state.staffUsers.some(
+        (u) => u.role === 'ADMIN' && u.status === 'ACTIVE' && u.pin === cleanPin
+      );
+    },
+    [activeUser, state.staffUsers]
+  );
+
   const wipeShopData = useCallback(() => {
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(AUTO_BACKUP_KEY);
@@ -2096,8 +2500,141 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setActiveUserId('');
   }, []);
 
+  const clearAllShopData = useCallback(
+    async (pin: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!verifyActionPin(pin)) {
+        return { ok: false, error: 'Incorrect PIN. Please try again.' };
+      }
+      const nowIso = new Date().toISOString();
+      const targetShopId = state.shopProfile.shopId;
+      const resetStaff = state.staffUsers.map((u) => ({
+        ...u,
+        nextReceiptSeq: 1,
+        updatedAt: nowIso,
+      }));
+
+      try {
+        localStorage.removeItem(AUTO_BACKUP_KEY);
+      } catch {
+        // ignore
+      }
+      setHasDailyAutoBackup(false);
+
+      suppressRealtimeUntilRef.current = Date.now() + 4000;
+      setState((prev) => ({
+        ...prev,
+        staffUsers: resetStaff,
+        products: [],
+        sales: [],
+        customers: [],
+        customerTransactions: [],
+        suppliers: [],
+        supplierTransactions: [],
+        purchaseOrders: [],
+        grns: [],
+        stockwalks: [],
+        shifts: [],
+        expenses: [],
+        pendingSync: [],
+        syncLogs: [
+          {
+            id: makeId('log'),
+            timestamp: nowIso,
+            status: 'SYNCED' as const,
+            entityType: 'SHOP',
+            summary: 'Cleared All Shop Data',
+            detail: 'Deleted all sales, stock, customers, suppliers, and shifts; account kept.',
+          },
+          ...prev.syncLogs,
+        ].slice(0, 120),
+      }));
+
+      if (cloudUser && isOnline && targetShopId) {
+        try {
+          await clearShopOperationalDataInCloud(targetShopId, resetStaff);
+        } catch {
+          // Local clear already succeeded; cloud error logged via handleFirestoreError
+        }
+      }
+
+      setStatusToast('Data Cleared');
+      return { ok: true };
+    },
+    [verifyActionPin, state.shopProfile.shopId, state.staffUsers, cloudUser, isOnline]
+  );
+
+  const deactivateAccount = useCallback(
+    (pin: string): { ok: boolean; error?: string } => {
+      if (!verifyActionPin(pin)) {
+        return { ok: false, error: 'Incorrect PIN. Please try again.' };
+      }
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        isAccountDeactivated: true,
+        syncLogs: [
+          {
+            id: makeId('log'),
+            timestamp: nowIso,
+            status: 'WARNING' as const,
+            entityType: 'SHOP',
+            summary: 'Account Deactivated',
+            detail: 'Shop temporarily closed; data saved safely on device.',
+          },
+          ...prev.syncLogs,
+        ].slice(0, 120),
+      }));
+      setStatusToast(null);
+      setAuthNotice({ ok: false, text: 'Account Deactivated. Login to reactivate.' });
+      setActiveUserId('');
+      return { ok: true };
+    },
+    [verifyActionPin]
+  );
+
+  const deleteAccountPermanently = useCallback(
+    async (pin: string, confirmText: string): Promise<{ ok: boolean; error?: string }> => {
+      if (confirmText.trim() !== 'DELETE') {
+        return { ok: false, error: 'Type DELETE in capital letters to confirm.' };
+      }
+      if (!verifyActionPin(pin)) {
+        return { ok: false, error: 'Incorrect PIN. Please try again.' };
+      }
+
+      const targetShopId = state.shopProfile.shopId;
+      const targetShopCode = state.shopProfile.shopCode;
+
+      if (cloudUser && isOnline && targetShopId) {
+        try {
+          await deleteShopCompletelyFromCloud(targetShopId, targetShopCode);
+        } catch {
+          // Proceed with complete local deletion cleanly
+        }
+      }
+
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(AUTO_BACKUP_KEY);
+      } catch {
+        // ignore
+      }
+      setHasDailyAutoBackup(false);
+      setState(createEmptyWorkspace());
+      setStatusToast(null);
+      setAuthNotice({ ok: false, text: 'Account Deleted' });
+      setActiveUserId('');
+      return { ok: true };
+    },
+    [verifyActionPin, state.shopProfile.shopId, state.shopProfile.shopCode, cloudUser, isOnline]
+  );
+
   const value: RetailContextValue = {
     isShopInitialized: state.isShopInitialized,
+    isAccountDeactivated: state.isAccountDeactivated,
+    authNotice,
+    clearAuthNotice,
+    statusToast,
+    clearStatusToast,
     shopProfile: state.shopProfile,
     subscription: state.subscription,
     tills: state.tills,
@@ -2130,10 +2667,14 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     isRateModalOpen,
     isFeedbackModalOpen,
     createNewShop,
+    joinExistingShop,
     loginWithPhoneAndPin,
     loginWithPinOnly,
     logoutUser,
+    verifyShopForPinReset,
+    verifySecurityAnswerForPinReset,
     resetPinWithRecovery,
+    changeAccountPin,
     updateShopProfile,
     upgradePlanDemo,
     restorePurchase,
@@ -2181,6 +2722,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     createBackupNow,
     restoreFromBackupJson,
     wipeShopData,
+    clearAllShopData,
+    deactivateAccount,
+    deleteAccountPermanently,
   };
 
   return <RetailContext.Provider value={value}>{children}</RetailContext.Provider>;

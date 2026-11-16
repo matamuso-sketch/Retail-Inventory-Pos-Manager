@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
 import { BillingCycle, PLAN_CATALOG, PlanTier } from '../../types/retail';
+import { MusoPosMark } from '../branding/MusoPosLogo';
 
 interface PaywallModalProps {
   isOpen: boolean;
@@ -26,6 +27,7 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
   onClose,
 }) => {
   const {
+    shopProfile,
     subscription,
     upgradePlanDemo,
     restorePurchase,
@@ -108,28 +110,36 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
   return (
     <div className={containerClass} onClick={blockingMode ? undefined : handleClose}>
       <div className={cardClass} onClick={(e) => e.stopPropagation()}>
-        {/* Top Headline */}
+        {/* Top Logo + Headline */}
         <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-300 bg-amber-950/60 border border-amber-700/60 px-2.5 py-0.5 rounded-lg">
-              {blockingMode ? (
-                <Lock className="w-3.5 h-3.5" />
-              ) : (
-                <Crown className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {blockingMode
-                  ? '30-Day Free Trial Ended · POS, Products & Sales Locked'
-                  : 'Upgrade Muso Pos'}
-              </span>
+          <div className="flex items-start gap-3">
+            <div className="shrink-0 mt-0.5">
+              <MusoPosMark
+                size={44}
+                customLogoUrl={shopProfile.logoDataUrl || undefined}
+              />
             </div>
-            <h2 className="text-[19px] sm:text-[22px] font-extrabold text-white leading-tight">
-              Your Free Month Is Over. Don&apos;t Stop Selling.
-            </h2>
-            <p className="text-[12px] sm:text-[13px] text-neutral-300 leading-relaxed">
-              You made sales, tracked stock and printed receipts for 30 days FREE. Keep your
-              shop running - your data is safe, just choose a plan to continue.
-            </p>
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-300 bg-amber-950/60 border border-amber-700/60 px-2.5 py-0.5 rounded-lg">
+                {blockingMode ? (
+                  <Lock className="w-3.5 h-3.5" />
+                ) : (
+                  <Crown className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {blockingMode
+                    ? '30-Day Free Trial Ended · POS, Products & Sales Locked'
+                    : 'Muso Pos · Upgrade Plan'}
+                </span>
+              </div>
+              <h2 className="text-[18px] sm:text-[22px] font-extrabold text-white leading-tight">
+                Your Free Month Is Over. Don&apos;t Stop Selling.
+              </h2>
+              <p className="text-[12px] sm:text-[13px] text-neutral-300 leading-relaxed">
+                You made sales, tracked stock and printed receipts for 30 days FREE. Keep your
+                shop running - your data is safe, just choose a plan to continue.
+              </p>
+            </div>
           </div>
           {!blockingMode && (
             <button
@@ -166,13 +176,13 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
                   : 'text-neutral-400 hover:text-white'
               }`}
             >
-              Yearly ($50 / $100 / $200)
+              Yearly ($50 / $100 / $200) · Save 2 Months
             </button>
           </div>
-          <span className="text-[11px] font-semibold text-emerald-400">
+          <span className="text-[11px] font-bold text-emerald-400">
             {billingCycle === 'YEARLY'
-              ? 'Save 2 months free on Yearly billing'
-              : 'Flexible monthly Google Play billing'}
+              ? 'Save 2 Months FREE with Yearly billing'
+              : 'Switch to Yearly to Save 2 Months'}
           </span>
         </div>
 

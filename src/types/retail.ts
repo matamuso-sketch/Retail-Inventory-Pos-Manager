@@ -117,12 +117,17 @@ export interface TillRegister {
 }
 
 export interface ShopProfile {
+  shopId: string;
+  shopCode: string;
   shopName: string;
+  adminName?: string;
   phone: string;
   address: string;
   email: string;
   logoDataUrl: string;
   receiptFooterNote: string;
+  securityQuestion?: string;
+  securityAnswer?: string;
   currencyRates: Record<CurrencyCode, number>;
   autoBackupDaily: boolean;
   lastAutoBackupAt: string;
@@ -438,12 +443,12 @@ export const PLAN_CATALOG: PlanDefinition[] = [
     monthlyProductId: 'muso_pos_growth_monthly',
     yearlyProductId: 'muso_pos_growth_yearly',
     badge: 'MOST POPULAR',
-    maxTills: 5,
-    maxUsers: 4,
+    maxTills: 4,
+    maxUsers: 6,
     maxProducts: 2000,
     features: [
-      '5 Tills',
-      '4 Users',
+      '4 Tills',
+      '6 Users',
       '2000 Products',
       'Orders + GRV + Backup',
       'Reconciliation per Cashier',
@@ -457,11 +462,11 @@ export const PLAN_CATALOG: PlanDefinition[] = [
     priceYearlyUsd: 200,
     monthlyProductId: 'muso_pos_pro_monthly',
     yearlyProductId: 'muso_pos_pro_yearly',
-    maxTills: 12,
-    maxUsers: 6,
+    maxTills: 10,
+    maxUsers: 15,
     maxProducts: null,
     features: [
-      '12 Tills & 6 Users',
+      '10 Tills & 15 Users',
       'Multi-Shop',
       'All Reports + Stock Valuation',
       'Priority WhatsApp Support: +263719109755',

@@ -10,14 +10,25 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedOwner(ownerUid) {
-      return isSignedIn() &&
-        request.auth.token.email_verified == true &&
-        request.auth.uid == ownerUid;
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
     }
 
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isShopOwner(shopId) {
+      return exists(/databases/$(database)/documents/shops/$(shopId)) &&
+        get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isShopMember(shopId) {
+      return exists(/databases/$(database)/documents/shops/$(shopId)/members/$(request.auth.uid));
+    }
+
+    function canAccessShop(shopId) {
+      return isVerifiedUser() && (isShopOwner(shopId) || isShopMember(shopId));
     }
 
     function isAllowedSubCol(subCol) {
@@ -33,28 +44,107 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
-    match /shops/{ownerUid} {
-      allow get: if isValidId(ownerUid) && isVerifiedOwner(ownerUid);
-      allow list: if isSignedIn() && request.auth.token.email_verified == true && resource.data.ownerUid == request.auth.uid;
-      allow create, update: if isValidId(ownerUid) && isVerifiedOwner(ownerUid) &&
-        request.resource.data.ownerUid == ownerUid &&
+    match /shopInvites/{shopCode} {
+      allow get: if isValidId(shopCode) && isVerifiedUser();
+      allow list: if false;
+      allow create: if isValidId(shopCode) && isVerifiedUser() &&
+        request.resource.data.keys().hasAll(['shopId', 'shopCode', 'shopName', 'ownerUid', 'adminPinHash', 'updatedAt']) &&
+        request.resource.data.keys().hasOnly(['shopId', 'shopCode', 'shopName', 'ownerUid', 'adminPinHash', 'updatedAt']) &&
+        isValidId(request.resource.data.shopId) &&
+        request.resource.data.shopCode == shopCode &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.shopName is string &&
+        request.resource.data.shopName.size() >= 1 &&
+        request.resource.data.shopName.size() <= 140 &&
+        request.resource.data.adminPinHash is string &&
+        request.resource.data.adminPinHash.size() >= 4 &&
+        request.resource.data.adminPinHash.size() <= 128 &&
+        request.resource.data.updatedAt is string &&
+        request.resource.data.updatedAt.size() <= 64;
+      allow update: if isValidId(shopCode) && isVerifiedUser() &&
+        resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.keys().hasAll(['shopId', 'shopCode', 'shopName', 'ownerUid', 'adminPinHash', 'updatedAt']) &&
+        request.resource.data.keys().hasOnly(['shopId', 'shopCode', 'shopName', 'ownerUid', 'adminPinHash', 'updatedAt']) &&
+        request.resource.data.ownerUid == resource.data.ownerUid &&
+        request.resource.data.shopId == resource.data.shopId &&
+        request.resource.data.shopCode == shopCode &&
+        request.resource.data.shopName is string &&
+        request.resource.data.shopName.size() >= 1 &&
+        request.resource.data.shopName.size() <= 140 &&
+        request.resource.data.adminPinHash is string &&
+        request.resource.data.adminPinHash.size() >= 4 &&
+        request.resource.data.adminPinHash.size() <= 128 &&
+        request.resource.data.updatedAt is string &&
+        request.resource.data.updatedAt.size() <= 64;
+      allow delete: if isValidId(shopCode) && isVerifiedUser() &&
+        resource.data.ownerUid == request.auth.uid;
+    }
+
+    match /shops/{shopId} {
+      allow get: if isValidId(shopId) && isVerifiedUser() &&
+        (resource.data.ownerUid == request.auth.uid || isShopMember(shopId));
+      allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(shopId) && isVerifiedUser() &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.shopId == shopId &&
+        request.resource.data.shopCode is string &&
+        request.resource.data.shopCode.size() >= 1 &&
+        request.resource.data.shopCode.size() <= 32 &&
         request.resource.data.shopName is string &&
         request.resource.data.shopName.size() >= 1 &&
         request.resource.data.shopName.size() <= 140;
-      allow delete: if isValidId(ownerUid) && isVerifiedOwner(ownerUid);
+      allow update: if isValidId(shopId) && isVerifiedUser() &&
+        (resource.data.ownerUid == request.auth.uid || isShopMember(shopId)) &&
+        request.resource.data.ownerUid == resource.data.ownerUid &&
+        request.resource.data.shopId == shopId &&
+        request.resource.data.shopCode is string &&
+        request.resource.data.shopCode.size() >= 1 &&
+        request.resource.data.shopCode.size() <= 32 &&
+        request.resource.data.shopName is string &&
+        request.resource.data.shopName.size() >= 1 &&
+        request.resource.data.shopName.size() <= 140;
+      allow delete: if isValidId(shopId) && isVerifiedUser() &&
+        resource.data.ownerUid == request.auth.uid;
+
+      match /members/{memberUid} {
+        allow get: if isValidId(shopId) && isValidId(memberUid) && isVerifiedUser() &&
+          (memberUid == request.auth.uid || isShopOwner(shopId));
+        allow list: if isValidId(shopId) && isVerifiedUser() && isShopOwner(shopId);
+        allow create, update: if isValidId(shopId) && isValidId(memberUid) && isVerifiedUser() &&
+          memberUid == request.auth.uid &&
+          request.resource.data.keys().hasAll(['id', 'shopId', 'shopCode', 'ownerUid', 'pinProof', 'joinedAt']) &&
+          request.resource.data.keys().hasOnly(['id', 'shopId', 'shopCode', 'ownerUid', 'pinProof', 'joinedAt']) &&
+          request.resource.data.id == memberUid &&
+          request.resource.data.shopId == shopId &&
+          isValidId(request.resource.data.shopCode) &&
+          request.resource.data.pinProof is string &&
+          request.resource.data.pinProof.size() >= 4 &&
+          request.resource.data.pinProof.size() <= 128 &&
+          request.resource.data.joinedAt is string &&
+          request.resource.data.joinedAt.size() <= 64 &&
+          (
+            isShopOwner(shopId) ||
+            (
+              exists(/databases/$(database)/documents/shopInvites/$(request.resource.data.shopCode)) &&
+              get(/databases/$(database)/documents/shopInvites/$(request.resource.data.shopCode)).data.shopId == shopId &&
+              get(/databases/$(database)/documents/shopInvites/$(request.resource.data.shopCode)).data.adminPinHash == request.resource.data.pinProof
+            )
+          );
+        allow delete: if isValidId(shopId) && isValidId(memberUid) && isVerifiedUser() &&
+          (memberUid == request.auth.uid || isShopOwner(shopId));
+      }
 
       match /{subCol}/{docId} {
-        allow get: if isValidId(ownerUid) && isValidId(docId) && isVerifiedOwner(ownerUid) &&
-          isAllowedSubCol(subCol);
-        allow list: if isValidId(ownerUid) && isVerifiedOwner(ownerUid) &&
-          isAllowedSubCol(subCol);
-        allow create, update: if isValidId(ownerUid) && isValidId(docId) && isVerifiedOwner(ownerUid) &&
-          isAllowedSubCol(subCol) &&
-          request.resource.data.ownerUid == ownerUid &&
+        allow get: if isValidId(shopId) && isValidId(docId) && isAllowedSubCol(subCol) &&
+          canAccessShop(shopId);
+        allow list: if isValidId(shopId) && isAllowedSubCol(subCol) &&
+          canAccessShop(shopId);
+        allow create, update: if isValidId(shopId) && isValidId(docId) && isAllowedSubCol(subCol) &&
+          canAccessShop(shopId) &&
           isValidId(request.resource.data.id) &&
           request.resource.data.id == docId;
-        allow delete: if isValidId(ownerUid) && isValidId(docId) && isVerifiedOwner(ownerUid) &&
-          isAllowedSubCol(subCol);
+        allow delete: if isValidId(shopId) && isValidId(docId) && isAllowedSubCol(subCol) &&
+          canAccessShop(shopId);
       }
     }
   }

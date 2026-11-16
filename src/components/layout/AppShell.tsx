@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  CheckCircle2,
   ClipboardCheck,
   Clock,
   Crown,
@@ -39,8 +40,11 @@ export const AppShell: React.FC<AppShellProps> = ({
     activeUser,
     activePermissions,
     isOnline,
+    isSyncing,
     pendingSync,
     isTrialExpired,
+    statusToast,
+    clearStatusToast,
     logoutUser,
     openPaywall,
     openRateModal,
@@ -49,7 +53,23 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
 
   const pendingCount = pendingSync.length;
-  const isSyncedGreen = isOnline && pendingCount === 0;
+  const syncVisual = !isOnline
+    ? {
+        badgeClass: 'bg-rose-950/60 border-rose-700/70 text-rose-300',
+        dotClass: 'bg-rose-500',
+        label: pendingCount > 0 ? `Offline (${pendingCount})` : 'Offline',
+      }
+    : isSyncing || pendingCount > 0
+    ? {
+        badgeClass: 'bg-amber-950/60 border-amber-700/70 text-amber-300',
+        dotClass: 'bg-amber-400 animate-pulse',
+        label: pendingCount > 0 ? `Syncing (${pendingCount})` : 'Syncing',
+      }
+    : {
+        badgeClass: 'bg-emerald-950/60 border-emerald-700/70 text-emerald-300',
+        dotClass: 'bg-emerald-400',
+        label: 'Synced',
+      };
 
   const moreItems: Array<{
     tab: AppTab;
@@ -94,31 +114,15 @@ export const AppShell: React.FC<AppShellProps> = ({
         </button>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {/* Online/Offline Status */}
+          {/* Online/Sync/Offline Status: Green=Synced, Yellow=Syncing, Red=Offline */}
           <button
             type="button"
             onClick={() => handleNav('SYNC')}
-            className={`h-8 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              isSyncedGreen
-                ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-300'
-                : 'bg-amber-950/50 border-amber-700/60 text-amber-300'
-            }`}
+            className={`h-8 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${syncVisual.badgeClass}`}
             title="View Sync Status & Log"
           >
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                isSyncedGreen ? 'bg-emerald-400' : 'bg-amber-400'
-              }`}
-            />
-            <span>
-              {isOnline
-                ? pendingCount > 0
-                  ? `${pendingCount} sync`
-                  : 'Online'
-                : pendingCount > 0
-                ? `Offline (${pendingCount})`
-                : 'Offline'}
-            </span>
+            <span className={`w-2 h-2 rounded-full shrink-0 ${syncVisual.dotClass}`} />
+            <span>{syncVisual.label}</span>
           </button>
 
           <PWAInstallButton compact />
@@ -140,6 +144,21 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-5xl mx-auto px-2.5 sm:px-4 py-2.5 sm:py-4 pb-20">
+        {statusToast && (
+          <div className="mb-3 px-3 py-2.5 rounded-xl bg-emerald-950/70 border border-emerald-700 text-emerald-200 text-[13px] font-bold flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>{statusToast}</span>
+            </div>
+            <button
+              type="button"
+              onClick={clearStatusToast}
+              className="text-[12px] text-emerald-300 hover:text-white cursor-pointer px-1.5"
+            >
+              OK
+            </button>
+          </div>
+        )}
         {children}
       </main>
 

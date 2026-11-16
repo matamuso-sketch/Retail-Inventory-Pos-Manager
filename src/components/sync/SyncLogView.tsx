@@ -10,6 +10,7 @@ import { useRetail } from '../../context/RetailContext';
 
 export const SyncLogView: React.FC = () => {
   const {
+    shopProfile,
     isOnline,
     isSyncing,
     pendingSync,
@@ -32,7 +33,7 @@ export const SyncLogView: React.FC = () => {
         <div>
           <h1 className="text-[18px] font-bold text-white">Offline &amp; Cloud Sync</h1>
           <p className="text-[12px] text-neutral-400">
-            All data saves locally first and auto-syncs when online
+            All data saves locally first and auto-syncs across devices
           </p>
         </div>
 
@@ -61,32 +62,47 @@ export const SyncLogView: React.FC = () => {
 
       {/* Status Card */}
       <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 space-y-2.5 text-[12px]">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-bold text-white">
             <span
-              className={`w-2.5 h-2.5 rounded-full ${
-                isOnline && pendingSync.length === 0 ? 'bg-emerald-400' : 'bg-amber-400'
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                !isOnline
+                  ? 'bg-rose-500'
+                  : isSyncing || pendingSync.length > 0
+                  ? 'bg-amber-400 animate-pulse'
+                  : 'bg-emerald-400'
               }`}
             />
             <span>
-              {isOnline
-                ? pendingSync.length === 0
-                  ? 'Online · All Synced'
-                  : `Online · ${pendingSync.length} items waiting to sync`
-                : `Offline · ${pendingSync.length} items waiting to sync`}
+              {!isOnline
+                ? `Offline · ${pendingSync.length} items queued locally`
+                : isSyncing
+                ? 'Syncing with Cloud...'
+                : pendingSync.length > 0
+                ? `Syncing · ${pendingSync.length} items waiting`
+                : 'Online · Synced'}
             </span>
           </div>
           {lastSyncedAt && (
-            <span className="text-[11px] text-neutral-400">
+            <span className="text-[11px] text-neutral-400 shrink-0">
               Last: {new Date(lastSyncedAt).toLocaleTimeString()}
             </span>
           )}
         </div>
 
+        {shopProfile.shopCode && (
+          <div className="flex items-center justify-between gap-2 pt-1 border-t border-neutral-800 text-[12px]">
+            <span className="text-neutral-400">Multi-Device Shop Code:</span>
+            <span className="font-mono font-extrabold text-emerald-400 tracking-wider">
+              {shopProfile.shopCode}
+            </span>
+          </div>
+        )}
+
         <div className="flex items-center justify-between gap-2 pt-1 border-t border-neutral-800">
-          <div className="flex items-center gap-1.5 text-neutral-300">
-            <Cloud className="w-4 h-4 text-sky-400" />
-            <span>
+          <div className="flex items-center gap-1.5 text-neutral-300 min-w-0">
+            <Cloud className="w-4 h-4 text-sky-400 shrink-0" />
+            <span className="truncate">
               {cloudUser ? `Google Backup: ${cloudUser.email}` : 'Cloud Backup Not Connected'}
             </span>
           </div>
@@ -95,7 +111,7 @@ export const SyncLogView: React.FC = () => {
               type="button"
               disabled={!isOnline}
               onClick={() => signInWithGoogleCloud()}
-              className="px-2.5 py-1 bg-white text-neutral-950 rounded-lg font-bold cursor-pointer disabled:opacity-50"
+              className="px-2.5 py-1 bg-white text-neutral-950 rounded-lg font-bold cursor-pointer disabled:opacity-50 shrink-0"
             >
               Connect Google
             </button>
