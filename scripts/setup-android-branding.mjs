@@ -32,7 +32,7 @@ if (fs.existsSync(manifestPath)) {
   fs.writeFileSync(manifestPath, manifest, 'utf8');
 }
 
-// 2. Ensure values/strings.xml keeps app name as "Retail POS"
+// 2. Ensure values/strings.xml keeps app name as "Muso POS"
 const valuesDir = path.join(resDir, 'values');
 ensureDir(valuesDir);
 
@@ -40,10 +40,10 @@ const stringsPath = path.join(valuesDir, 'strings.xml');
 if (fs.existsSync(stringsPath)) {
   let stringsXml = fs.readFileSync(stringsPath, 'utf8');
   stringsXml = stringsXml
-    .replace(/<string name="app_name">[^<]*<\/string>/, '<string name="app_name">Retail POS</string>')
+    .replace(/<string name="app_name">[^<]*<\/string>/, '<string name="app_name">Muso POS</string>')
     .replace(
       /<string name="title_activity_main">[^<]*<\/string>/,
-      '<string name="title_activity_main">Retail POS</string>'
+      '<string name="title_activity_main">Muso POS</string>'
     );
   fs.writeFileSync(stringsPath, stringsXml, 'utf8');
 }
@@ -165,4 +165,4 @@ const v31StylesXml = isSplashThemeParent
 `;
 fs.writeFileSync(path.join(valuesV31Dir, 'styles.xml'), v31StylesXml, 'utf8');
 
-console.log('Android branding verified: Retail POS | #00A651 | launcher, roundIcon, adaptive icon, splash.');
+console.log('Android branding verified: Muso POS | #00A651 | launcher, roundIcon, adaptive icon, splash.');

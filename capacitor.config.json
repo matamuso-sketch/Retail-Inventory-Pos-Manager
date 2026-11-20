@@ -1,6 +1,6 @@
 {
   "appId": "com.matamuso.retailpos",
-  "appName": "Retail POS",
+  "appName": "Muso POS",
   "webDir": "dist",
   "backgroundColor": "#00A651",
   "plugins": {
