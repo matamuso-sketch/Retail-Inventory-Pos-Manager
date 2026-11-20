@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ClipboardCheck,
   Clock,
+  FileSpreadsheet,
   FileText,
   Lock,
   Package,
@@ -74,7 +75,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       icon: Users,
       allowed: activePermissions.canManageCustomers || activePermissions.canManageSuppliers,
     },
-    { tab: 'STOCKWALK', label: 'Stockwalk', icon: ClipboardCheck, allowed: activePermissions.canDoStockwalk },
+    { tab: 'STOCKTAKE', label: 'Stocktake', icon: ClipboardCheck, allowed: activePermissions.canDoStockwalk },
+    { tab: 'STOCKWALK', label: 'Stockwalk', icon: FileSpreadsheet, allowed: activePermissions.canViewReports },
     { tab: 'REPORTS', label: 'Reports', icon: FileText, allowed: activePermissions.canViewReports },
     { tab: 'SHIFTS', label: 'Shifts', icon: Clock, allowed: activePermissions.canManageShifts },
     { tab: 'SETTINGS', label: 'Settings', icon: Settings, allowed: activePermissions.canManageSettings },
@@ -154,10 +156,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       {/* Compact Quick Actions */}
       <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-2.5 space-y-2">
         <span className="text-[12px] font-bold text-neutral-300 block">Quick Actions</span>
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
           {quickActions
             .filter((a) => a.allowed)
-            .slice(0, 9)
             .map((action) => {
               const Icon = action.icon;
               return (

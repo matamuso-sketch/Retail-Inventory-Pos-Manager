@@ -97,9 +97,11 @@ export function buildSaleReceiptPdf(sale: Sale, shopProfile: ShopProfile): jsPDF
 
   doc.setFont('helvetica', 'normal');
   sale.items.forEach((item) => {
-    const nameLines = doc.splitTextToSize(item.productName, 38);
+    const label = item.promoName ? `${item.productName} (PROMO)` : item.productName;
+    const nameLines = doc.splitTextToSize(label, 38);
     doc.text(nameLines, 5, y);
-    doc.text(`${item.qtyUnits}x ${formatUsd(item.unitPrice)}`, 52, y, { align: 'right' });
+    const qtyLabel = `${item.displayQty ?? item.qtyUnits}${item.unitName ? ` ${item.unitName}` : 'x'} ${formatUsd(item.unitPrice)}`;
+    doc.text(qtyLabel, 54, y, { align: 'right' });
     doc.text(formatUsd(item.lineTotal), 75, y, { align: 'right' });
     y += Math.max(4, nameLines.length * 3.4);
   });
@@ -162,7 +164,14 @@ export function buildSaleReceiptPdf(sale: Sale, shopProfile: ShopProfile): jsPDF
 
   doc.setFont('helvetica', 'bold');
   doc.text(`Served by: ${sale.cashierName}`, centerX, y, { align: 'center' });
-  y += 4.5;
+  y += 4;
+
+  if (sale.discountApprovedBy) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.text(`Discount Approved By: ${sale.discountApprovedBy}`, centerX, y, { align: 'center' });
+    y += 4;
+  }
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7);

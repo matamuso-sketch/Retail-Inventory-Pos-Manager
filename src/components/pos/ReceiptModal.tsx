@@ -68,9 +68,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   <div className="min-w-0">
                     <span className="font-semibold text-neutral-900 block truncate">
                       {item.productName}
+                      {item.promoName ? ` (${item.promoName})` : ''}
                     </span>
                     <span className="text-[11px] font-mono text-neutral-500">
-                      {item.qtyUnits} x {formatUsd(item.unitPrice)}
+                      {item.displayQty ?? item.qtyUnits} {item.unitName || 'u'} ·{' '}
+                      {item.qtyUnits} base @ {formatUsd(item.unitPrice)}
+                      {item.lineDiscountUsd && item.lineDiscountUsd > 0
+                        ? ` (-${formatUsd(item.lineDiscountUsd)})`
+                        : ''}
                     </span>
                   </div>
                   <span className="font-mono font-bold text-neutral-900 shrink-0">
@@ -119,6 +124,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <p className="font-mono font-bold text-neutral-800">
                 Served by: {sale.cashierName}
               </p>
+              {sale.discountApprovedBy && (
+                <p className="font-mono text-[10px] font-semibold text-amber-800">
+                  Discount Approved By: {sale.discountApprovedBy}
+                </p>
+              )}
               <p className="text-[10px] text-neutral-400">Muso Pos</p>
             </div>
           </div>

@@ -115,6 +115,10 @@
       "schema": { "$ref": "#/entities/ShopRecord" },
       "description": "Stockwalk physical inventory audit reports."
     },
+    "/shops/{shopId}/stockAdjustments/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Manual stock adjustments, damage, and shrinkage records."
+    },
     "/shops/{shopId}/shifts/{docId}": {
       "schema": { "$ref": "#/entities/ShopRecord" },
       "description": "Cashier shifts and Z-Read records."
@@ -122,6 +126,26 @@
     "/shops/{shopId}/expenses/{docId}": {
       "schema": { "$ref": "#/entities/ShopRecord" },
       "description": "Shop expense records."
+    },
+    "/shops/{shopId}/expenseCodes/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Shop expense code master records."
+    },
+    "/shops/{shopId}/departments/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Shop departments and nested sub-departments."
+    },
+    "/shops/{shopId}/promotions/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Shop promotions with approval workflow."
+    },
+    "/shops/{shopId}/quotations/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Customer quotations that convert into sales."
+    },
+    "/shops/{shopId}/heldSales/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Sales held for manual discount approval."
     }
   }
 }

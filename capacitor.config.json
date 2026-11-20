@@ -1,0 +1,13 @@
+{
+  "appId": "com.matamuso.retailpos",
+  "appName": "Retail POS",
+  "webDir": "dist",
+  "backgroundColor": "#00A651",
+  "plugins": {
+    "SplashScreen": {
+      "backgroundColor": "#00A651",
+      "launchAutoHide": true,
+      "showSpinner": false
+    }
+  }
+}

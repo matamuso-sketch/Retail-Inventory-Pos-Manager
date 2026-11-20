@@ -4,15 +4,28 @@ import {
   CurrencyCode,
   Customer,
   CustomerTransaction,
+  DEFAULT_CATEGORIES,
+  Department,
+  ExpenseApprovalStatus,
+  ExpenseCode,
+  ExpensePaymentMethod,
   ExpenseRecord,
   GrnLine,
   GrnRecord,
+  HeldDiscountSale,
   PaymentMethod,
   PendingSyncItem,
   PlanTier,
   Product,
+  ProductSellingUnit,
+  Promotion,
+  PromotionStatus,
+  PromotionType,
   PurchaseOrder,
   PurchaseOrderLine,
+  Quotation,
+  QuotationLineItem,
+  QuotationStatus,
   ROLE_DEFINITIONS,
   RolePermissions,
   Sale,
@@ -21,6 +34,7 @@ import {
   ShiftSession,
   ShopProfile,
   StaffUser,
+  StockAdjustment,
   StockwalkLine,
   StockwalkReport,
   SubscriptionState,
@@ -28,9 +42,10 @@ import {
   SupplierTransaction,
   SyncLogEntry,
   TillRegister,
+  UomUnitType,
   UserRole,
 } from '../types/retail';
-import { computeUnitCost, round2 } from '../utils/packUtils';
+import { computeUnitCost, isDecimalUom, round2, roundQtyForUom } from '../utils/packUtils';
 import {
   formatReceiptNumber,
   getUserInitials,
@@ -73,6 +88,7 @@ interface WorkspacePersistedState {
   subscription: SubscriptionState;
   tills: TillRegister[];
   staffUsers: StaffUser[];
+  departments: Department[];
   products: Product[];
   sales: Sale[];
   customers: Customer[];
@@ -82,11 +98,84 @@ interface WorkspacePersistedState {
   purchaseOrders: PurchaseOrder[];
   grns: GrnRecord[];
   stockwalks: StockwalkReport[];
+  stockAdjustments: StockAdjustment[];
+  promotions: Promotion[];
+  quotations: Quotation[];
+  heldSales: HeldDiscountSale[];
   shifts: ShiftSession[];
   expenses: ExpenseRecord[];
+  expenseCodes: ExpenseCode[];
   pendingSync: PendingSyncItem[];
   syncLogs: SyncLogEntry[];
   lastSyncedAt: string;
+}
+
+function slugifyDept(name: string): string {
+  return (
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'dept'
+  );
+}
+
+function buildInitialDepartments(products: Product[] = []): Department[] {
+  const now = new Date().toISOString();
+  const map = new Map<string, Department>();
+
+  const ensureDept = (rawName: string) => {
+    const clean = rawName.trim() || 'Other';
+    const key = clean.toLowerCase();
+    let existing = map.get(key);
+    if (!existing) {
+      existing = {
+        id: `dept-${slugifyDept(clean)}`,
+        name: clean,
+        subDepartments: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      map.set(key, existing);
+    }
+    return existing;
+  };
+
+  DEFAULT_CATEGORIES.forEach((c) => ensureDept(c));
+  products.forEach((p) => {
+    const dept = ensureDept(p.category || 'Other');
+    const sub = (p.subCategory || '').trim();
+    if (
+      sub &&
+      !dept.subDepartments.some((s) => s.name.toLowerCase() === sub.toLowerCase())
+    ) {
+      dept.subDepartments.push({
+        id: `sub-${slugifyDept(dept.name)}-${slugifyDept(sub)}`,
+        name: sub,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  });
+
+  return Array.from(map.values());
+}
+
+function buildInitialExpenseCodes(): ExpenseCode[] {
+  const now = new Date().toISOString();
+  const seeds = [
+    { id: 'expc-rent-001', code: 'RENT-001', name: 'Rent', category: 'Rent & Utilities' },
+    { id: 'expc-elec-001', code: 'ELEC-001', name: 'Electricity', category: 'Rent & Utilities' },
+    { id: 'expc-sal-001', code: 'SAL-001', name: 'Salaries', category: 'Salaries & Wages' },
+    { id: 'expc-trn-001', code: 'TRN-001', name: 'Transport', category: 'Transport & Fuel' },
+    { id: 'expc-air-001', code: 'AIR-001', name: 'Airtime', category: 'Airtime & Internet' },
+    { id: 'expc-exp-001', code: 'EXP-001', name: 'General Expense', category: 'Operations' },
+  ];
+  return seeds.map((s) => ({
+    ...s,
+    createdAt: now,
+    updatedAt: now,
+  }));
 }
 
 function createEmptyWorkspace(): WorkspacePersistedState {
@@ -110,6 +199,12 @@ function createEmptyWorkspace(): WorkspacePersistedState {
       currencyRates: { USD: 1, ZiG: 27.5, ZAR: 18.5, BWP: 13.6 },
       autoBackupDaily: true,
       lastAutoBackupAt: '',
+      expenseApprovalLimitUsd: 100,
+      openingCapitalUsd: 0,
+      openingCashUsd: 0,
+      openingBankUsd: 0,
+      openingMobileMoneyUsd: 0,
+      drawingsUsd: 0,
     },
     subscription: {
       plan: 'TRIAL',
@@ -128,6 +223,7 @@ function createEmptyWorkspace(): WorkspacePersistedState {
       },
     ],
     staffUsers: [],
+    departments: buildInitialDepartments(),
     products: [],
     sales: [],
     customers: [],
@@ -137,8 +233,13 @@ function createEmptyWorkspace(): WorkspacePersistedState {
     purchaseOrders: [],
     grns: [],
     stockwalks: [],
+    stockAdjustments: [],
+    promotions: [],
+    quotations: [],
+    heldSales: [],
     shifts: [],
     expenses: [],
+    expenseCodes: buildInitialExpenseCodes(),
     pendingSync: [],
     syncLogs: [],
     lastSyncedAt: '',
@@ -160,6 +261,10 @@ function loadSavedWorkspace(): WorkspacePersistedState {
         mergedProfile.shopCode = generateShopCode(mergedProfile.shopName || 'Muso');
       }
     }
+    const savedProducts = Array.isArray(parsed.products) ? parsed.products : [];
+    const savedDepts = Array.isArray(parsed.departments)
+      ? parsed.departments
+      : buildInitialDepartments(savedProducts);
     return {
       ...empty,
       ...parsed,
@@ -167,7 +272,8 @@ function loadSavedWorkspace(): WorkspacePersistedState {
       subscription: { ...empty.subscription, ...(parsed.subscription || {}) },
       tills: Array.isArray(parsed.tills) && parsed.tills.length > 0 ? parsed.tills : empty.tills,
       staffUsers: Array.isArray(parsed.staffUsers) ? parsed.staffUsers : [],
-      products: Array.isArray(parsed.products) ? parsed.products : [],
+      departments: savedDepts,
+      products: savedProducts,
       sales: Array.isArray(parsed.sales) ? parsed.sales : [],
       customers: Array.isArray(parsed.customers) ? parsed.customers : [],
       customerTransactions: Array.isArray(parsed.customerTransactions)
@@ -180,8 +286,16 @@ function loadSavedWorkspace(): WorkspacePersistedState {
       purchaseOrders: Array.isArray(parsed.purchaseOrders) ? parsed.purchaseOrders : [],
       grns: Array.isArray(parsed.grns) ? parsed.grns : [],
       stockwalks: Array.isArray(parsed.stockwalks) ? parsed.stockwalks : [],
+      stockAdjustments: Array.isArray(parsed.stockAdjustments) ? parsed.stockAdjustments : [],
+      promotions: Array.isArray(parsed.promotions) ? parsed.promotions : [],
+      quotations: Array.isArray(parsed.quotations) ? parsed.quotations : [],
+      heldSales: Array.isArray(parsed.heldSales) ? parsed.heldSales : [],
       shifts: Array.isArray(parsed.shifts) ? parsed.shifts : [],
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+      expenseCodes:
+        Array.isArray(parsed.expenseCodes) && parsed.expenseCodes.length > 0
+          ? parsed.expenseCodes
+          : empty.expenseCodes,
       pendingSync: Array.isArray(parsed.pendingSync) ? parsed.pendingSync : [],
       syncLogs: Array.isArray(parsed.syncLogs) ? parsed.syncLogs : [],
     };
@@ -199,12 +313,17 @@ interface NewProductInput {
   sku?: string;
   barcode?: string;
   category: string;
+  departmentId?: string;
+  subCategory?: string;
+  subDepartmentId?: string;
   packSize: number;
   packCost: number;
   sellingPrice: number;
   stockUnits: number;
   reorderLevel?: number;
   supplierId?: string;
+  baseUnit?: UomUnitType;
+  sellingUnits?: ProductSellingUnit[];
 }
 
 interface RetailContextValue {
@@ -222,6 +341,7 @@ interface RetailContextValue {
   staffUsers: StaffUser[];
   activeUser: StaffUser | null;
   activePermissions: RolePermissions;
+  departments: Department[];
   products: Product[];
   sales: Sale[];
   customers: Customer[];
@@ -231,9 +351,14 @@ interface RetailContextValue {
   purchaseOrders: PurchaseOrder[];
   grns: GrnRecord[];
   stockwalks: StockwalkReport[];
+  stockAdjustments: StockAdjustment[];
+  promotions: Promotion[];
+  quotations: Quotation[];
+  heldSales: HeldDiscountSale[];
   shifts: ShiftSession[];
   activeShift: ShiftSession | null;
   expenses: ExpenseRecord[];
+  expenseCodes: ExpenseCode[];
   pendingSync: PendingSyncItem[];
   syncLogs: SyncLogEntry[];
   isOnline: boolean;
@@ -315,6 +440,9 @@ interface RetailContextValue {
     phoneOrUsername: string;
     pin: string;
     role: UserRole;
+    canApprovePromotions?: boolean;
+    canAddExpenses?: boolean;
+    canApproveExpenses?: boolean;
   }) => { ok: boolean; error?: string; upgradeMessage?: string };
   updateStaffUser: (userId: string, patch: Partial<StaffUser>) => void;
   deleteStaffUser: (userId: string) => void;
@@ -325,7 +453,7 @@ interface RetailContextValue {
   deleteProduct: (id: string) => void;
   importProductsBatch: (rows: NewProductInput[]) => number;
 
-  // Sales / POS
+  // Sales / POS & Discount Approval
   recordSale: (params: {
     items: SaleLineItem[];
     discountUsd: number;
@@ -333,7 +461,63 @@ interface RetailContextValue {
     customerId?: string;
     creditChargedUsd?: number;
     depositUsedUsd?: number;
+    discountApprovedBy?: string;
+    discountApprovedById?: string;
   }) => Sale;
+  verifyApproverPin: (pin: string) => { ok: boolean; approver?: StaffUser; error?: string };
+  holdSaleForDiscountApproval: (params: {
+    customerId: string;
+    customerName: string;
+    items: SaleLineItem[];
+    subtotalUsd: number;
+    cartDiscountUsd: number;
+    totalDiscountUsd: number;
+    totalUsd: number;
+    tenders: SaleTender[];
+    creditChargedUsd: number;
+    depositUsedUsd: number;
+  }) => HeldDiscountSale;
+  approveHeldSaleWithPin: (params: {
+    heldSaleId: string;
+    approverPin: string;
+  }) => { ok: boolean; sale?: Sale; error?: string };
+  rejectHeldSale: (heldSaleId: string) => void;
+
+  // Promotions
+  createPromotion: (params: {
+    name: string;
+    productIds: string[];
+    departmentFilter?: string;
+    subDepartmentFilter?: string;
+    type: PromotionType;
+    discountValue: number;
+    buyQty?: number;
+    getQty?: number;
+    dateFrom: string;
+    dateTo: string;
+  }) => Promotion;
+  approvePromotion: (promoId: string) => { ok: boolean; error?: string };
+  rejectPromotion: (promoId: string, reason?: string) => { ok: boolean; error?: string };
+  deletePromotion: (promoId: string) => void;
+
+  // Quotations
+  createQuotation: (params: {
+    customerId: string;
+    customerName: string;
+    customerPhone?: string;
+    date: string;
+    validUntil: string;
+    referenceNumber?: string;
+    items: QuotationLineItem[];
+    notes?: string;
+  }) => Quotation;
+  updateQuotationStatus: (quotationId: string, status: QuotationStatus) => void;
+  convertQuotationToSale: (params: {
+    quotationId: string;
+    method: PaymentMethod;
+    currency: CurrencyCode;
+    reference?: string;
+  }) => { ok: boolean; sale?: Sale; error?: string };
 
   // Customers & Suppliers
   addCustomer: (input: {
@@ -361,6 +545,7 @@ interface RetailContextValue {
     notes?: string;
   }) => Supplier;
   updateSupplier: (id: string, patch: Partial<Supplier>) => void;
+  deleteSupplier: (supplierId: string) => { ok: boolean; unlinkedCount: number };
   recordSupplierPayment: (params: {
     supplierId: string;
     amountUsd: number;
@@ -370,16 +555,35 @@ interface RetailContextValue {
     type?: 'DEBT_PAYMENT' | 'ADJUSTMENT';
   }) => void;
 
+  // Departments & Sub-Departments
+  addDepartment: (name: string) => { ok: boolean; department?: Department; error?: string };
+  updateDepartment: (departmentId: string, newName: string) => { ok: boolean; error?: string };
+  deleteDepartment: (departmentId: string) => { ok: boolean; error?: string };
+  addSubDepartment: (departmentId: string, name: string) => { ok: boolean; error?: string };
+  updateSubDepartment: (
+    departmentId: string,
+    subDepartmentId: string,
+    newName: string
+  ) => { ok: boolean; error?: string };
+  deleteSubDepartment: (
+    departmentId: string,
+    subDepartmentId: string
+  ) => { ok: boolean; error?: string };
+
   // Purchase Orders & GRV
   createPurchaseOrder: (params: {
+    invoiceNumber?: string;
+    referenceNumber?: string;
+    status?: 'DRAFT' | 'SENT' | 'PENDING';
     supplierId: string;
     supplierName: string;
     items: PurchaseOrderLine[];
     notes?: string;
   }) => PurchaseOrder;
-  updatePurchaseOrderStatus: (poId: string, status: PurchaseOrder['status']) => void;
+  updatePurchaseOrderStatus: (poId: string, status: 'DRAFT' | 'SENT' | 'PENDING') => void;
   createGrn: (params: {
     poId?: string;
+    invoiceNumber?: string;
     supplierId?: string;
     supplierName: string;
     paymentType: 'CASH' | 'CREDIT' | 'PARTIAL';
@@ -388,23 +592,59 @@ interface RetailContextValue {
     items: GrnLine[];
   }) => GrnRecord;
 
-  // Stockwalk
+  // Stockwalk & Stock Adjustments
   saveStockwalkReport: (params: {
     title: string;
     lines: StockwalkLine[];
     applyToInventory: boolean;
   }) => StockwalkReport;
+  addStockAdjustment: (params: {
+    productId: string;
+    qtyDeltaUnits: number;
+    reason: string;
+  }) => StockAdjustment | null;
 
-  // Shifts & Expenses
+  // Shifts, Expenses & Expense Codes
   openShift: (openingFloatUsd: number) => ShiftSession;
   closeShift: (shiftId: string, closingCountedUsd: number) => void;
+  addExpenseCode: (params: {
+    code: string;
+    name: string;
+    category?: string;
+  }) => { ok: boolean; expenseCode?: ExpenseCode; error?: string };
+  updateExpenseCode: (
+    id: string,
+    params: { code: string; name: string; category?: string }
+  ) => { ok: boolean; error?: string };
+  deleteExpenseCode: (id: string) => { ok: boolean; error?: string };
   addExpense: (params: {
-    title: string;
+    expenseCodeId?: string;
+    expenseCode?: string;
+    expenseName?: string;
+    title?: string;
     category: string;
+    date?: string;
     amountUsd: number;
-    paymentMethod: PaymentMethod;
+    paymentMethod: ExpensePaymentMethod;
+    isPaid?: boolean;
+    supplierOrPayee?: string;
+    referenceNumber?: string;
     note?: string;
-  }) => ExpenseRecord;
+    attachmentDataUrl?: string;
+  }) => { ok: boolean; expense?: ExpenseRecord; error?: string };
+  approveExpense: (
+    expenseId: string,
+    approverPin?: string
+  ) => { ok: boolean; error?: string };
+  rejectExpense: (
+    expenseId: string,
+    reason?: string,
+    approverPin?: string
+  ) => { ok: boolean; error?: string };
+  markExpensePaid: (
+    expenseId: string,
+    paymentMethod: ExpensePaymentMethod
+  ) => void;
 
   // Offline Sync & Backups
   syncNow: () => Promise<{ ok: boolean; message: string }>;
@@ -528,6 +768,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         shopProfile: state.shopProfile,
         subscription: state.subscription,
         staffUsers: state.staffUsers,
+        departments: state.departments,
         products: state.products,
         sales: state.sales,
         customers: state.customers,
@@ -537,6 +778,10 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         purchaseOrders: state.purchaseOrders,
         grns: state.grns,
         stockwalks: state.stockwalks,
+        stockAdjustments: state.stockAdjustments,
+        promotions: state.promotions,
+        quotations: state.quotations,
+        heldSales: state.heldSales,
         shifts: state.shifts,
         expenses: state.expenses,
       },
@@ -581,7 +826,22 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const activePermissions = useMemo<RolePermissions>(() => {
     if (!activeUser) return ROLE_DEFINITIONS.CASHIER;
-    return ROLE_DEFINITIONS[activeUser.role] || ROLE_DEFINITIONS.CASHIER;
+    const base = ROLE_DEFINITIONS[activeUser.role] || ROLE_DEFINITIONS.CASHIER;
+    return {
+      ...base,
+      canApprovePromotions:
+        activeUser.canApprovePromotions !== undefined
+          ? activeUser.canApprovePromotions
+          : base.canApprovePromotions,
+      canAddExpenses:
+        activeUser.canAddExpenses !== undefined
+          ? activeUser.canAddExpenses
+          : base.canAddExpenses,
+      canApproveExpenses:
+        activeUser.canApproveExpenses !== undefined
+          ? activeUser.canApproveExpenses
+          : base.canApproveExpenses,
+    };
   }, [activeUser]);
 
   const activeShift = useMemo(
@@ -1297,11 +1557,17 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       phoneOrUsername,
       pin,
       role,
+      canApprovePromotions,
+      canAddExpenses,
+      canApproveExpenses,
     }: {
       displayName: string;
       phoneOrUsername: string;
       pin: string;
       role: UserRole;
+      canApprovePromotions?: boolean;
+      canAddExpenses?: boolean;
+      canApproveExpenses?: boolean;
     }): { ok: boolean; error?: string; upgradeMessage?: string } => {
       const limitCheck = checkUserLimit();
       if (!limitCheck.allowed) {
@@ -1318,6 +1584,18 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         phoneOrUsername: phoneOrUsername.trim(),
         pin: pin.trim(),
         role,
+        canApprovePromotions:
+          canApprovePromotions !== undefined
+            ? canApprovePromotions
+            : ROLE_DEFINITIONS[role].canApprovePromotions,
+        canAddExpenses:
+          canAddExpenses !== undefined
+            ? canAddExpenses
+            : ROLE_DEFINITIONS[role].canAddExpenses,
+        canApproveExpenses:
+          canApproveExpenses !== undefined
+            ? canApproveExpenses
+            : ROLE_DEFINITIONS[role].canApproveExpenses,
         status: 'ACTIVE',
         initials: getUserInitials(displayName),
         nextReceiptSeq: 1,
@@ -1363,6 +1641,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const addProduct = useCallback(
     (input: NewProductInput): Product => {
       const now = new Date().toISOString();
+      const baseUnit: UomUnitType = input.baseUnit || 'Units';
       const packSize = Math.max(1, Math.floor(Number(input.packSize) || 1));
       const packCost = Math.max(0, Number(input.packCost) || 0);
       const unitCost = computeUnitCost(packCost, packSize);
@@ -1374,13 +1653,18 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
         barcode: input.barcode?.trim() || '',
         category: input.category.trim() || 'Other',
+        departmentId: input.departmentId || '',
+        subCategory: input.subCategory?.trim() || '',
+        subDepartmentId: input.subDepartmentId || '',
         packSize,
         packCost: round2(packCost),
         unitCost,
         sellingPrice: round2(Math.max(0, Number(input.sellingPrice) || 0)),
-        stockUnits: Math.max(0, Math.floor(Number(input.stockUnits) || 0)),
-        reorderLevel: Math.max(0, Math.floor(Number(input.reorderLevel ?? 5) || 0)),
+        stockUnits: roundQtyForUom(Number(input.stockUnits) || 0, baseUnit),
+        reorderLevel: Math.max(0, Number(input.reorderLevel ?? 5) || 0),
         supplierId: input.supplierId || '',
+        baseUnit,
+        sellingUnits: Array.isArray(input.sellingUnits) ? input.sellingUnits : [],
         createdAt: now,
         updatedAt: now,
         updatedBy: activeUser?.displayName || 'Admin',
@@ -1397,25 +1681,72 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const updateProduct = useCallback(
     (id: string, patch: Partial<Product>) => {
-      setState((prev) => ({
-        ...prev,
-        products: prev.products.map((p) => {
-          if (p.id !== id) return p;
-          const packSize = Math.max(1, Math.floor(Number(patch.packSize ?? p.packSize) || 1));
-          const packCost = Math.max(0, Number(patch.packCost ?? p.packCost) || 0);
-          return {
-            ...p,
-            ...patch,
-            packSize,
-            packCost: round2(packCost),
-            unitCost: computeUnitCost(packCost, packSize),
-            sellingPrice: round2(Number(patch.sellingPrice ?? p.sellingPrice) || 0),
-            updatedAt: new Date().toISOString(),
-            updatedBy: activeUser?.displayName || 'Admin',
+      setState((prev) => {
+        const now = new Date().toISOString();
+        const existing = prev.products.find((p) => p.id === id);
+        if (!existing) return prev;
+
+        const baseUnit: UomUnitType = patch.baseUnit ?? existing.baseUnit ?? 'Units';
+        const packSize = Math.max(1, Math.floor(Number(patch.packSize ?? existing.packSize) || 1));
+        const packCost = Math.max(0, Number(patch.packCost ?? existing.packCost) || 0);
+        const unitCost = computeUnitCost(packCost, packSize);
+        const nextStockUnits =
+          patch.stockUnits !== undefined
+            ? roundQtyForUom(Number(patch.stockUnits) || 0, baseUnit)
+            : existing.stockUnits;
+        const stockDelta = roundQtyForUom(nextStockUnits - existing.stockUnits, baseUnit);
+
+        let nextAdjustments = prev.stockAdjustments;
+        let nextSync = enqueueSync(prev, 'PRODUCT', id, 'Updated product');
+
+        if (patch.stockUnits !== undefined && nextStockUnits !== existing.stockUnits) {
+          const signedDelta =
+            Math.round((nextStockUnits - existing.stockUnits + Number.EPSILON) * 1000) / 1000;
+          const adj: StockAdjustment = {
+            id: makeId('adj'),
+            productId: existing.id,
+            productName: String(patch.name ?? existing.name),
+            category: String(patch.category ?? existing.category) || 'Other',
+            subCategory: String(patch.subCategory ?? existing.subCategory ?? ''),
+            qtyDeltaUnits: signedDelta,
+            unitCost,
+            valueUsd: round2(signedDelta * unitCost),
+            reason: 'Manual stock edit',
+            recordedBy: activeUser?.displayName || 'Admin',
+            createdAt: now,
           };
-        }),
-        pendingSync: enqueueSync(prev, 'PRODUCT', id, 'Updated product'),
-      }));
+          nextAdjustments = [adj, ...prev.stockAdjustments];
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'STOCK_ADJUSTMENT',
+            adj.id,
+            `Stock adjustment (${signedDelta > 0 ? `+${signedDelta}` : signedDelta}) on ${adj.productName}`
+          );
+        }
+
+        void stockDelta;
+
+        return {
+          ...prev,
+          products: prev.products.map((p) => {
+            if (p.id !== id) return p;
+            return {
+              ...p,
+              ...patch,
+              baseUnit,
+              packSize,
+              packCost: round2(packCost),
+              unitCost,
+              sellingPrice: round2(Number(patch.sellingPrice ?? p.sellingPrice) || 0),
+              stockUnits: nextStockUnits,
+              updatedAt: now,
+              updatedBy: activeUser?.displayName || 'Admin',
+            };
+          }),
+          stockAdjustments: nextAdjustments,
+          pendingSync: nextSync,
+        };
+      });
     },
     [activeUser]
   );
@@ -1434,6 +1765,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const created: Product[] = rows
         .filter((r) => r.name.trim().length > 0)
         .map((r, idx) => {
+          const baseUnit: UomUnitType = r.baseUnit || 'Units';
           const packSize = Math.max(1, Math.floor(Number(r.packSize) || 1));
           const packCost = Math.max(0, Number(r.packCost) || 0);
           return {
@@ -1442,13 +1774,18 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             sku: r.sku?.trim() || `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
             barcode: r.barcode?.trim() || '',
             category: r.category?.trim() || 'Other',
+            departmentId: r.departmentId || '',
+            subCategory: r.subCategory?.trim() || '',
+            subDepartmentId: r.subDepartmentId || '',
             packSize,
             packCost: round2(packCost),
             unitCost: computeUnitCost(packCost, packSize),
             sellingPrice: round2(Math.max(0, Number(r.sellingPrice) || 0)),
-            stockUnits: Math.max(0, Math.floor(Number(r.stockUnits) || 0)),
-            reorderLevel: Math.max(0, Math.floor(Number(r.reorderLevel ?? 5) || 0)),
+            stockUnits: roundQtyForUom(Number(r.stockUnits) || 0, baseUnit),
+            reorderLevel: Math.max(0, Number(r.reorderLevel ?? 5) || 0),
             supplierId: r.supplierId || '',
+            baseUnit,
+            sellingUnits: Array.isArray(r.sellingUnits) ? r.sellingUnits : [],
             createdAt: now,
             updatedAt: now,
             updatedBy: activeUser?.displayName || 'Admin',
@@ -1470,7 +1807,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [activeUser]
   );
 
-  // Sales / POS
+  // Sales / POS & Discount Approval
   const recordSale = useCallback(
     ({
       items,
@@ -1479,6 +1816,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       customerId = '',
       creditChargedUsd = 0,
       depositUsedUsd = 0,
+      discountApprovedBy,
+      discountApprovedById,
     }: {
       items: SaleLineItem[];
       discountUsd: number;
@@ -1486,6 +1825,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       customerId?: string;
       creditChargedUsd?: number;
       depositUsedUsd?: number;
+      discountApprovedBy?: string;
+      discountApprovedById?: string;
     }): Sale => {
       const now = new Date().toISOString();
       const user = activeUser || state.staffUsers[0];
@@ -1528,12 +1869,14 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         depositUsedUsd: round2(depositUsedUsd),
         changeUsd,
         profitUsd,
+        discountApprovedBy: discountApprovedBy || undefined,
+        discountApprovedById: discountApprovedById || undefined,
         shiftId: activeShift?.id || '',
         createdAt: now,
       };
 
       setState((prev) => {
-        // Deduct product stock in units
+        // Deduct product stock in base units (preserving decimal precision when base unit is KG/Litres/Metres)
         const qtyByProd = new Map<string, number>();
         items.forEach((it) => {
           qtyByProd.set(it.productId, (qtyByProd.get(it.productId) || 0) + it.qtyUnits);
@@ -1543,7 +1886,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           if (!soldQty) return p;
           return {
             ...p,
-            stockUnits: Math.max(0, p.stockUnits - soldQty),
+            stockUnits: roundQtyForUom(Math.max(0, p.stockUnits - soldQty), p.baseUnit),
             updatedAt: now,
             updatedBy: user?.displayName || 'POS',
           };
@@ -1621,6 +1964,464 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return sale;
     },
     [activeUser, state.staffUsers, state.sales, state.customers, activeShift]
+  );
+
+  const verifyApproverPin = useCallback(
+    (pin: string): { ok: boolean; approver?: StaffUser; error?: string } => {
+      const cleanPin = pin.trim();
+      if (!/^\d{4}$/.test(cleanPin)) {
+        return { ok: false, error: 'Enter a valid 4-digit Approver PIN.' };
+      }
+      const matches = stateRef.current.staffUsers.filter(
+        (u) => u.status === 'ACTIVE' && u.pin === cleanPin
+      );
+      if (matches.length === 0) {
+        return { ok: false, error: 'Invalid PIN. Check Approver PIN.' };
+      }
+      const authorized = matches.find((u) => {
+        const canApprove =
+          u.canApprovePromotions !== undefined
+            ? u.canApprovePromotions
+            : ROLE_DEFINITIONS[u.role]?.canApprovePromotions;
+        return Boolean(canApprove);
+      });
+      if (!authorized) {
+        return {
+          ok: false,
+          error: 'User lacks "Approve Promotions / Discounts" permission.',
+        };
+      }
+      return { ok: true, approver: authorized };
+    },
+    []
+  );
+
+  const holdSaleForDiscountApproval = useCallback(
+    ({
+      customerId,
+      customerName,
+      items,
+      subtotalUsd,
+      cartDiscountUsd,
+      totalDiscountUsd,
+      totalUsd,
+      tenders,
+      creditChargedUsd,
+      depositUsedUsd,
+    }: {
+      customerId: string;
+      customerName: string;
+      items: SaleLineItem[];
+      subtotalUsd: number;
+      cartDiscountUsd: number;
+      totalDiscountUsd: number;
+      totalUsd: number;
+      tenders: SaleTender[];
+      creditChargedUsd: number;
+      depositUsedUsd: number;
+    }): HeldDiscountSale => {
+      const now = new Date().toISOString();
+      const held: HeldDiscountSale = {
+        id: makeId('hold'),
+        status: 'WAITING_DISCOUNT_APPROVAL',
+        cashierId: activeUser?.id || 'cashier',
+        cashierName: activeUser?.displayName || 'Cashier',
+        customerId,
+        customerName,
+        items,
+        subtotalUsd: round2(subtotalUsd),
+        cartDiscountUsd: round2(cartDiscountUsd),
+        totalDiscountUsd: round2(totalDiscountUsd),
+        totalUsd: round2(totalUsd),
+        tenders,
+        creditChargedUsd: round2(creditChargedUsd),
+        depositUsedUsd: round2(depositUsedUsd),
+        createdAt: now,
+        updatedAt: now,
+      };
+      setState((prev) => ({
+        ...prev,
+        heldSales: [held, ...prev.heldSales],
+        pendingSync: enqueueSync(
+          prev,
+          'HELD_SALE',
+          held.id,
+          `Sale on hold for discount approval ($${held.totalDiscountUsd.toFixed(2)})`
+        ),
+      }));
+      return held;
+    },
+    [activeUser]
+  );
+
+  const approveHeldSaleWithPin = useCallback(
+    ({
+      heldSaleId,
+      approverPin,
+    }: {
+      heldSaleId: string;
+      approverPin: string;
+    }): { ok: boolean; sale?: Sale; error?: string } => {
+      const held = stateRef.current.heldSales.find((h) => h.id === heldSaleId);
+      if (!held) {
+        return { ok: false, error: 'Held sale no longer exists.' };
+      }
+      const authRes = verifyApproverPin(approverPin);
+      if (!authRes.ok || !authRes.approver) {
+        return { ok: false, error: authRes.error || 'Approver verification failed.' };
+      }
+
+      const sale = recordSale({
+        items: held.items,
+        discountUsd: held.cartDiscountUsd,
+        tenders: held.tenders,
+        customerId: held.customerId,
+        creditChargedUsd: held.creditChargedUsd,
+        depositUsedUsd: held.depositUsedUsd,
+        discountApprovedBy: authRes.approver.displayName,
+        discountApprovedById: authRes.approver.id,
+      });
+
+      setState((prev) => ({
+        ...prev,
+        heldSales: prev.heldSales.filter((h) => h.id !== heldSaleId),
+        pendingSync: enqueueSync(
+          prev,
+          'HELD_SALE',
+          heldSaleId,
+          `Discount approved by ${authRes.approver!.displayName}`,
+          'DELETE'
+        ),
+      }));
+      return { ok: true, sale };
+    },
+    [verifyApproverPin, recordSale]
+  );
+
+  const rejectHeldSale = useCallback((heldSaleId: string) => {
+    setState((prev) => ({
+      ...prev,
+      heldSales: prev.heldSales.filter((h) => h.id !== heldSaleId),
+      pendingSync: enqueueSync(
+        prev,
+        'HELD_SALE',
+        heldSaleId,
+        'Rejected held discount sale',
+        'DELETE'
+      ),
+    }));
+  }, []);
+
+  // Promotions
+  const createPromotion = useCallback(
+    ({
+      name,
+      productIds,
+      departmentFilter,
+      subDepartmentFilter,
+      type,
+      discountValue,
+      buyQty,
+      getQty,
+      dateFrom,
+      dateTo,
+    }: {
+      name: string;
+      productIds: string[];
+      departmentFilter?: string;
+      subDepartmentFilter?: string;
+      type: PromotionType;
+      discountValue: number;
+      buyQty?: number;
+      getQty?: number;
+      dateFrom: string;
+      dateTo: string;
+    }): Promotion => {
+      const now = new Date().toISOString();
+      const promo: Promotion = {
+        id: makeId('promo'),
+        name: name.trim(),
+        productIds,
+        departmentFilter: departmentFilter || 'ALL',
+        subDepartmentFilter: subDepartmentFilter || 'ALL',
+        type,
+        discountValue: round2(Math.max(0, Number(discountValue) || 0)),
+        buyQty: type === 'BUY_X_GET_Y' ? Math.max(1, Math.floor(Number(buyQty) || 1)) : undefined,
+        getQty: type === 'BUY_X_GET_Y' ? Math.max(1, Math.floor(Number(getQty) || 1)) : undefined,
+        dateFrom,
+        dateTo,
+        status: 'PENDING',
+        createdByUserId: activeUser?.id || 'staff',
+        createdByName: activeUser?.displayName || 'Staff',
+        createdAt: now,
+        updatedAt: now,
+      };
+      setState((prev) => ({
+        ...prev,
+        promotions: [promo, ...prev.promotions],
+        pendingSync: enqueueSync(prev, 'PROMOTION', promo.id, `Created promo ${promo.name}`),
+      }));
+      return promo;
+    },
+    [activeUser]
+  );
+
+  const approvePromotion = useCallback(
+    (promoId: string): { ok: boolean; error?: string } => {
+      if (!activeUser) return { ok: false, error: 'Login required.' };
+      if (!activePermissions.canApprovePromotions) {
+        return {
+          ok: false,
+          error: 'Permission denied. Only users with "Approve Promotions / Discounts" can approve.',
+        };
+      }
+      const promo = stateRef.current.promotions.find((p) => p.id === promoId);
+      if (!promo) return { ok: false, error: 'Promotion not found.' };
+      if (promo.createdByUserId === activeUser.id && activeUser.role !== 'ADMIN') {
+        return {
+          ok: false,
+          error: 'Staff cannot approve their own promotion. Another Manager or Admin must approve.',
+        };
+      }
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        promotions: prev.promotions.map((p) =>
+          p.id === promoId
+            ? {
+                ...p,
+                status: 'APPROVED' as PromotionStatus,
+                approvedByUserId: activeUser.id,
+                approvedByName: activeUser.displayName,
+                approvedAt: now,
+                updatedAt: now,
+              }
+            : p
+        ),
+        pendingSync: enqueueSync(
+          prev,
+          'PROMOTION',
+          promoId,
+          `Approved promo by ${activeUser.displayName}`
+        ),
+      }));
+      return { ok: true };
+    },
+    [activeUser, activePermissions.canApprovePromotions]
+  );
+
+  const rejectPromotion = useCallback(
+    (promoId: string, reason = ''): { ok: boolean; error?: string } => {
+      if (!activeUser) return { ok: false, error: 'Login required.' };
+      if (!activePermissions.canApprovePromotions) {
+        return {
+          ok: false,
+          error: 'Permission denied. Only users with "Approve Promotions / Discounts" can reject.',
+        };
+      }
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        promotions: prev.promotions.map((p) =>
+          p.id === promoId
+            ? {
+                ...p,
+                status: 'REJECTED' as PromotionStatus,
+                approvedByUserId: activeUser.id,
+                approvedByName: activeUser.displayName,
+                rejectionReason: reason.trim(),
+                approvedAt: now,
+                updatedAt: now,
+              }
+            : p
+        ),
+        pendingSync: enqueueSync(
+          prev,
+          'PROMOTION',
+          promoId,
+          `Rejected promo by ${activeUser.displayName}`
+        ),
+      }));
+      return { ok: true };
+    },
+    [activeUser, activePermissions.canApprovePromotions]
+  );
+
+  const deletePromotion = useCallback((promoId: string) => {
+    setState((prev) => ({
+      ...prev,
+      promotions: prev.promotions.filter((p) => p.id !== promoId),
+      pendingSync: enqueueSync(prev, 'PROMOTION', promoId, 'Deleted promotion', 'DELETE'),
+    }));
+  }, []);
+
+  // Quotations (NEVER touch stock or customer balances until Converted to Sale)
+  const createQuotation = useCallback(
+    ({
+      customerId,
+      customerName,
+      customerPhone = '',
+      date,
+      validUntil,
+      referenceNumber = '',
+      items,
+      notes = '',
+    }: {
+      customerId: string;
+      customerName: string;
+      customerPhone?: string;
+      date: string;
+      validUntil: string;
+      referenceNumber?: string;
+      items: QuotationLineItem[];
+      notes?: string;
+    }): Quotation => {
+      const now = new Date().toISOString();
+      const seq = stateRef.current.quotations.length + 1;
+      const quotationNumber = `QTN-${String(seq).padStart(4, '0')}`;
+      const subtotalUsd = round2(
+        items.reduce((s, it) => s + it.qty * it.unitPrice, 0)
+      );
+      const discountTotalUsd = round2(
+        items.reduce((s, it) => s + (Number(it.discountUsd) || 0), 0)
+      );
+      const totalUsd = round2(items.reduce((s, it) => s + it.lineTotal, 0));
+
+      const quotation: Quotation = {
+        id: makeId('qtn'),
+        quotationNumber,
+        referenceNumber: referenceNumber.trim() || `REF-${quotationNumber}`,
+        customerId,
+        customerName: customerName.trim(),
+        customerPhone: customerPhone.trim(),
+        date,
+        validUntil,
+        status: 'DRAFT',
+        items,
+        subtotalUsd,
+        discountTotalUsd,
+        totalUsd,
+        notes: notes.trim(),
+        createdBy: activeUser?.displayName || 'Staff',
+        createdAt: now,
+        updatedAt: now,
+      };
+      setState((prev) => ({
+        ...prev,
+        quotations: [quotation, ...prev.quotations],
+        pendingSync: enqueueSync(prev, 'QUOTATION', quotation.id, `Created ${quotationNumber}`),
+      }));
+      return quotation;
+    },
+    [activeUser]
+  );
+
+  const updateQuotationStatus = useCallback(
+    (quotationId: string, status: QuotationStatus) => {
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        quotations: prev.quotations.map((q) => {
+          if (q.id !== quotationId || q.status === 'CONVERTED') return q;
+          return { ...q, status, updatedAt: now };
+        }),
+        pendingSync: enqueueSync(prev, 'QUOTATION', quotationId, `Quotation -> ${status}`),
+      }));
+    },
+    []
+  );
+
+  const convertQuotationToSale = useCallback(
+    ({
+      quotationId,
+      method,
+      currency,
+      reference = '',
+    }: {
+      quotationId: string;
+      method: PaymentMethod;
+      currency: CurrencyCode;
+      reference?: string;
+    }): { ok: boolean; sale?: Sale; error?: string } => {
+      const quotation = stateRef.current.quotations.find((q) => q.id === quotationId);
+      if (!quotation) return { ok: false, error: 'Quotation not found.' };
+      if (quotation.status === 'CONVERTED') {
+        return { ok: false, error: 'Quotation is already converted to a sale.' };
+      }
+      if (quotation.status === 'REJECTED') {
+        return { ok: false, error: 'Rejected quotations cannot be converted.' };
+      }
+      if (quotation.items.length === 0) {
+        return { ok: false, error: 'Quotation has no product lines.' };
+      }
+
+      const prodMap = new Map(stateRef.current.products.map((p) => [p.id, p]));
+      const saleItems: SaleLineItem[] = quotation.items.map((it) => {
+        const prod = prodMap.get(it.productId);
+        const lineTotal = round2(it.lineTotal);
+        const lineCost = round2(it.qtyUnits * it.unitCost);
+        const effectivePerBaseUnit =
+          it.qtyUnits > 0 ? round2(lineTotal / it.qtyUnits) : round2(it.unitPrice);
+        return {
+          productId: it.productId,
+          productName: it.productName,
+          packSize: prod?.packSize || 1,
+          qtyUnits: it.qtyUnits,
+          unitName: it.unitName,
+          conversionFactor: it.conversionFactor,
+          displayQty: it.qty,
+          unitPrice: effectivePerBaseUnit,
+          unitCost: it.unitCost,
+          lineDiscountUsd: round2(it.discountUsd || 0),
+          lineTotal,
+          lineProfit: round2(lineTotal - lineCost),
+        };
+      });
+
+      const totalUsd = round2(saleItems.reduce((s, it) => s + it.lineTotal, 0));
+      const rates = stateRef.current.shopProfile.currencyRates;
+      const rate = Math.max(0.0001, Number(rates[currency]) || 1);
+      const isCredit = method === 'Credit';
+      const tenders: SaleTender[] = isCredit
+        ? []
+        : [
+            {
+              method,
+              currency,
+              amount: round2(totalUsd * rate),
+              amountUsd: totalUsd,
+              reference: reference || quotation.quotationNumber,
+            },
+          ];
+
+      const sale = recordSale({
+        items: saleItems,
+        discountUsd: 0,
+        tenders,
+        customerId: quotation.customerId,
+        creditChargedUsd: isCredit ? totalUsd : 0,
+        depositUsedUsd: 0,
+      });
+
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        quotations: prev.quotations.map((q) =>
+          q.id === quotationId
+            ? { ...q, status: 'CONVERTED', convertedSaleId: sale.id, updatedAt: now }
+            : q
+        ),
+        pendingSync: enqueueSync(
+          prev,
+          'QUOTATION',
+          quotationId,
+          `Converted ${quotation.quotationNumber} to Sale ${sale.receiptNumber}`
+        ),
+      }));
+
+      return { ok: true, sale };
+    },
+    [recordSale]
   );
 
   // Customers & Suppliers
@@ -1758,6 +2559,377 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }));
   }, []);
 
+  const deleteSupplier = useCallback(
+    (supplierId: string): { ok: boolean; unlinkedCount: number } => {
+      const now = new Date().toISOString();
+      const cur = stateRef.current;
+      const target = cur.suppliers.find((s) => s.id === supplierId);
+      if (!target) return { ok: false, unlinkedCount: 0 };
+
+      const linkedProducts = cur.products.filter((p) => p.supplierId === supplierId);
+      const unlinkedCount = linkedProducts.length;
+
+      setState((prev) => {
+        let nextSync = enqueueSync(
+          prev,
+          'SUPPLIER',
+          supplierId,
+          `Deleted supplier ${target.name}`,
+          'DELETE'
+        );
+        const nextProducts = prev.products.map((p) => {
+          if (p.supplierId !== supplierId) return p;
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'PRODUCT',
+            p.id,
+            `Set ${p.name} supplier to No Supplier`
+          );
+          return {
+            ...p,
+            supplierId: '',
+            updatedAt: now,
+            updatedBy: activeUser?.displayName || 'Admin',
+          };
+        });
+        return {
+          ...prev,
+          suppliers: prev.suppliers.filter((s) => s.id !== supplierId),
+          products: nextProducts,
+          pendingSync: nextSync,
+        };
+      });
+
+      if (unlinkedCount > 0) {
+        setStatusToast(
+          `Supplier "${target.name}" deleted. ${unlinkedCount} product(s) kept and set to "No Supplier".`
+        );
+      } else {
+        setStatusToast(`Supplier "${target.name}" deleted.`);
+      }
+      return { ok: true, unlinkedCount };
+    },
+    [activeUser]
+  );
+
+  const addDepartment = useCallback(
+    (name: string): { ok: boolean; department?: Department; error?: string } => {
+      const clean = name.trim();
+      if (!clean) return { ok: false, error: 'Enter a Department name.' };
+      const cur = stateRef.current;
+      if (cur.departments.some((d) => d.name.trim().toLowerCase() === clean.toLowerCase())) {
+        return { ok: false, error: `Department "${clean}" already exists.` };
+      }
+      const now = new Date().toISOString();
+      const dept: Department = {
+        id: makeId('dept'),
+        name: clean,
+        subDepartments: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      setState((prev) => ({
+        ...prev,
+        departments: [...prev.departments, dept],
+        pendingSync: enqueueSync(prev, 'DEPARTMENT', dept.id, `Added department ${clean}`),
+      }));
+      return { ok: true, department: dept };
+    },
+    []
+  );
+
+  const updateDepartment = useCallback(
+    (departmentId: string, newName: string): { ok: boolean; error?: string } => {
+      const clean = newName.trim();
+      if (!clean) return { ok: false, error: 'Department name cannot be empty.' };
+      const cur = stateRef.current;
+      const target = cur.departments.find((d) => d.id === departmentId);
+      if (!target) return { ok: false, error: 'Department not found.' };
+      if (
+        cur.departments.some(
+          (d) =>
+            d.id !== departmentId && d.name.trim().toLowerCase() === clean.toLowerCase()
+        )
+      ) {
+        return { ok: false, error: `Another department named "${clean}" already exists.` };
+      }
+      const oldNameLower = target.name.trim().toLowerCase();
+      const now = new Date().toISOString();
+
+      setState((prev) => {
+        let nextSync = enqueueSync(
+          prev,
+          'DEPARTMENT',
+          departmentId,
+          `Renamed department ${target.name} -> ${clean}`
+        );
+        const nextProducts = prev.products.map((p) => {
+          const matches =
+            p.departmentId === departmentId ||
+            (p.category || '').trim().toLowerCase() === oldNameLower;
+          if (!matches) return p;
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'PRODUCT',
+            p.id,
+            `Updated department on ${p.name}`
+          );
+          return {
+            ...p,
+            departmentId,
+            category: clean,
+            updatedAt: now,
+          };
+        });
+        const nextAdjustments = prev.stockAdjustments.map((adj) =>
+          (adj.category || '').trim().toLowerCase() === oldNameLower
+            ? { ...adj, category: clean }
+            : adj
+        );
+        const nextStockwalks = prev.stockwalks.map((sw) => ({
+          ...sw,
+          items: sw.items.map((it) =>
+            (it.category || '').trim().toLowerCase() === oldNameLower
+              ? { ...it, category: clean }
+              : it
+          ),
+        }));
+        return {
+          ...prev,
+          departments: prev.departments.map((d) =>
+            d.id === departmentId ? { ...d, name: clean, updatedAt: now } : d
+          ),
+          products: nextProducts,
+          stockAdjustments: nextAdjustments,
+          stockwalks: nextStockwalks,
+          pendingSync: nextSync,
+        };
+      });
+      return { ok: true };
+    },
+    []
+  );
+
+  const deleteDepartment = useCallback(
+    (departmentId: string): { ok: boolean; error?: string } => {
+      const cur = stateRef.current;
+      const target = cur.departments.find((d) => d.id === departmentId);
+      if (!target) return { ok: false, error: 'Department not found.' };
+      const targetLower = target.name.trim().toLowerCase();
+      const usedCount = cur.products.filter(
+        (p) =>
+          p.departmentId === departmentId ||
+          (p.category || '').trim().toLowerCase() === targetLower
+      ).length;
+      if (usedCount > 0) {
+        return {
+          ok: false,
+          error: `Cannot delete "${target.name}" because ${usedCount} product(s) are assigned to it. Move or delete those products first.`,
+        };
+      }
+      setState((prev) => ({
+        ...prev,
+        departments: prev.departments.filter((d) => d.id !== departmentId),
+        pendingSync: enqueueSync(
+          prev,
+          'DEPARTMENT',
+          departmentId,
+          `Deleted department ${target.name}`,
+          'DELETE'
+        ),
+      }));
+      return { ok: true };
+    },
+    []
+  );
+
+  const addSubDepartment = useCallback(
+    (departmentId: string, name: string): { ok: boolean; error?: string } => {
+      const clean = name.trim();
+      if (!clean) return { ok: false, error: 'Enter a Sub-Department name.' };
+      const cur = stateRef.current;
+      const dept = cur.departments.find((d) => d.id === departmentId);
+      if (!dept) return { ok: false, error: 'Department not found.' };
+      if (
+        dept.subDepartments.some(
+          (s) => s.name.trim().toLowerCase() === clean.toLowerCase()
+        )
+      ) {
+        return {
+          ok: false,
+          error: `Sub-Department "${clean}" already exists in ${dept.name}.`,
+        };
+      }
+      const now = new Date().toISOString();
+      const sub = {
+        id: makeId('sub'),
+        name: clean,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setState((prev) => ({
+        ...prev,
+        departments: prev.departments.map((d) =>
+          d.id === departmentId
+            ? { ...d, subDepartments: [...d.subDepartments, sub], updatedAt: now }
+            : d
+        ),
+        pendingSync: enqueueSync(
+          prev,
+          'DEPARTMENT',
+          departmentId,
+          `Added sub-department ${clean} to ${dept.name}`
+        ),
+      }));
+      return { ok: true };
+    },
+    []
+  );
+
+  const updateSubDepartment = useCallback(
+    (
+      departmentId: string,
+      subDepartmentId: string,
+      newName: string
+    ): { ok: boolean; error?: string } => {
+      const clean = newName.trim();
+      if (!clean) return { ok: false, error: 'Sub-Department name cannot be empty.' };
+      const cur = stateRef.current;
+      const dept = cur.departments.find((d) => d.id === departmentId);
+      if (!dept) return { ok: false, error: 'Department not found.' };
+      const sub = dept.subDepartments.find((s) => s.id === subDepartmentId);
+      if (!sub) return { ok: false, error: 'Sub-Department not found.' };
+      if (
+        dept.subDepartments.some(
+          (s) =>
+            s.id !== subDepartmentId && s.name.trim().toLowerCase() === clean.toLowerCase()
+        )
+      ) {
+        return { ok: false, error: `"${clean}" already exists in ${dept.name}.` };
+      }
+
+      const deptLower = dept.name.trim().toLowerCase();
+      const oldSubLower = sub.name.trim().toLowerCase();
+      const now = new Date().toISOString();
+
+      setState((prev) => {
+        let nextSync = enqueueSync(
+          prev,
+          'DEPARTMENT',
+          departmentId,
+          `Renamed sub-department ${sub.name} -> ${clean}`
+        );
+        const nextProducts = prev.products.map((p) => {
+          const inDept =
+            p.departmentId === departmentId ||
+            (p.category || '').trim().toLowerCase() === deptLower;
+          const matchesSub =
+            p.subDepartmentId === subDepartmentId ||
+            (p.subCategory || '').trim().toLowerCase() === oldSubLower;
+          if (!inDept || !matchesSub) return p;
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'PRODUCT',
+            p.id,
+            `Updated sub-department on ${p.name}`
+          );
+          return {
+            ...p,
+            departmentId,
+            subDepartmentId,
+            subCategory: clean,
+            updatedAt: now,
+          };
+        });
+        const nextAdjustments = prev.stockAdjustments.map((adj) =>
+          (adj.category || '').trim().toLowerCase() === deptLower &&
+          (adj.subCategory || '').trim().toLowerCase() === oldSubLower
+            ? { ...adj, subCategory: clean }
+            : adj
+        );
+        const nextStockwalks = prev.stockwalks.map((sw) => ({
+          ...sw,
+          items: sw.items.map((it) =>
+            (it.category || '').trim().toLowerCase() === deptLower &&
+            (it.subCategory || '').trim().toLowerCase() === oldSubLower
+              ? { ...it, subCategory: clean }
+              : it
+          ),
+        }));
+        return {
+          ...prev,
+          departments: prev.departments.map((d) =>
+            d.id === departmentId
+              ? {
+                  ...d,
+                  updatedAt: now,
+                  subDepartments: d.subDepartments.map((s) =>
+                    s.id === subDepartmentId ? { ...s, name: clean, updatedAt: now } : s
+                  ),
+                }
+              : d
+          ),
+          products: nextProducts,
+          stockAdjustments: nextAdjustments,
+          stockwalks: nextStockwalks,
+          pendingSync: nextSync,
+        };
+      });
+      return { ok: true };
+    },
+    []
+  );
+
+  const deleteSubDepartment = useCallback(
+    (departmentId: string, subDepartmentId: string): { ok: boolean; error?: string } => {
+      const cur = stateRef.current;
+      const dept = cur.departments.find((d) => d.id === departmentId);
+      if (!dept) return { ok: false, error: 'Department not found.' };
+      const sub = dept.subDepartments.find((s) => s.id === subDepartmentId);
+      if (!sub) return { ok: false, error: 'Sub-Department not found.' };
+      const deptLower = dept.name.trim().toLowerCase();
+      const subLower = sub.name.trim().toLowerCase();
+      const usedCount = cur.products.filter((p) => {
+        const inDept =
+          p.departmentId === departmentId ||
+          (p.category || '').trim().toLowerCase() === deptLower;
+        const matchesSub =
+          p.subDepartmentId === subDepartmentId ||
+          (p.subCategory || '').trim().toLowerCase() === subLower;
+        return inDept && matchesSub;
+      }).length;
+
+      if (usedCount > 0) {
+        return {
+          ok: false,
+          error: `Cannot delete "${sub.name}" because ${usedCount} product(s) are assigned to it. Move or delete those products first.`,
+        };
+      }
+
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        departments: prev.departments.map((d) =>
+          d.id === departmentId
+            ? {
+                ...d,
+                updatedAt: now,
+                subDepartments: d.subDepartments.filter((s) => s.id !== subDepartmentId),
+              }
+            : d
+        ),
+        pendingSync: enqueueSync(
+          prev,
+          'DEPARTMENT',
+          departmentId,
+          `Removed sub-department ${sub.name} from ${dept.name}`
+        ),
+      }));
+      return { ok: true };
+    },
+    []
+  );
+
   const recordSupplierPayment = useCallback(
     ({
       supplierId,
@@ -1799,26 +2971,40 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Purchase Orders & GRV
   const createPurchaseOrder = useCallback(
     ({
+      invoiceNumber = '',
+      referenceNumber = '',
+      status = 'PENDING',
       supplierId,
       supplierName,
       items,
       notes = '',
     }: {
+      invoiceNumber?: string;
+      referenceNumber?: string;
+      status?: 'DRAFT' | 'SENT' | 'PENDING';
       supplierId: string;
       supplierName: string;
       items: PurchaseOrderLine[];
       notes?: string;
     }): PurchaseOrder => {
+      const cleanInv = invoiceNumber.trim();
+      const cleanRef = referenceNumber.trim();
+
       const now = new Date().toISOString();
       const totalCostUsd = round2(
         items.reduce((s, it) => s + it.qtyPacks * it.packCost, 0)
       );
+      const safeStatus: 'DRAFT' | 'SENT' | 'PENDING' =
+        status === 'DRAFT' || status === 'SENT' ? status : 'PENDING';
+
       const po: PurchaseOrder = {
         id: makeId('po'),
         poNumber: `PO-${String(state.purchaseOrders.length + 1).padStart(4, '0')}`,
+        invoiceNumber: cleanInv,
+        referenceNumber: cleanRef,
         supplierId,
         supplierName,
-        status: 'ORDERED',
+        status: safeStatus,
         items,
         totalCostUsd,
         notes: notes.trim(),
@@ -1837,12 +3023,18 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const updatePurchaseOrderStatus = useCallback(
-    (poId: string, status: PurchaseOrder['status']) => {
+    (poId: string, status: 'DRAFT' | 'SENT' | 'PENDING') => {
+      if (status !== 'DRAFT' && status !== 'SENT' && status !== 'PENDING') {
+        return;
+      }
       setState((prev) => ({
         ...prev,
-        purchaseOrders: prev.purchaseOrders.map((po) =>
-          po.id === poId ? { ...po, status, updatedAt: new Date().toISOString() } : po
-        ),
+        purchaseOrders: prev.purchaseOrders.map((po) => {
+          if (po.id !== poId) return po;
+          // Only GRV can change an already-receiving/closed PO
+          if (po.status === 'RECEIVED' || po.status === 'PARTIAL') return po;
+          return { ...po, status, updatedAt: new Date().toISOString() };
+        }),
         pendingSync: enqueueSync(prev, 'PO', poId, `PO status -> ${status}`),
       }));
     },
@@ -1852,6 +3044,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const createGrn = useCallback(
     ({
       poId = '',
+      invoiceNumber = '',
       supplierId = '',
       supplierName,
       paymentType,
@@ -1860,6 +3053,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       items,
     }: {
       poId?: string;
+      invoiceNumber?: string;
       supplierId?: string;
       supplierName: string;
       paymentType: 'CASH' | 'CREDIT' | 'PARTIAL';
@@ -1867,6 +3061,19 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       paidUsd: number;
       items: GrnLine[];
     }): GrnRecord => {
+      const cleanInvoiceNumber = (invoiceNumber || '').trim();
+      if (!cleanInvoiceNumber) {
+        throw new Error('Invoice Number required to post GRV');
+      }
+
+      // Refuse GRV if any line has Negative Gross Profit (Selling Price < Cost Price)
+      for (const line of items) {
+        const lineSelling = round2(Number(line.sellingPrice) || 0);
+        if (lineSelling < line.unitCost || (line.unitCost > 0 && lineSelling <= 0)) {
+          throw new Error('Gross Profit is Negative');
+        }
+      }
+
       const now = new Date().toISOString();
       const totalCostUsd = round2(items.reduce((s, it) => s + it.lineTotalUsd, 0));
       const safePaid =
@@ -1881,6 +3088,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         id: makeId('grn'),
         grnNumber: `GRV-${String(state.grns.length + 1).padStart(4, '0')}`,
         poId: poId || '',
+        invoiceNumber: cleanInvoiceNumber,
         supplierId: supplierId || '',
         supplierName: supplierName.trim() || 'Direct Supplier',
         paymentType,
@@ -1894,37 +3102,87 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
 
       setState((prev) => {
-        // Increase stock in UNITS and refresh packCost / unitCost
-        const addedByProduct = new Map<string, { units: number; packCost: number; packSize: number }>();
+        // Increase stock in UNITS, refresh packCost/unitCost, and update Product's Selling Price to New Selling Price
+        const addedByProduct = new Map<
+          string,
+          { units: number; packCost: number; packSize: number; sellingPrice?: number }
+        >();
         items.forEach((it) => {
           const prevAdd = addedByProduct.get(it.productId);
           addedByProduct.set(it.productId, {
             units: (prevAdd?.units || 0) + it.qtyUnits,
             packCost: it.packCost,
             packSize: it.packSize,
+            sellingPrice: it.sellingPrice,
           });
         });
+
+        let nextSync = enqueueSync(prev, 'GRN', grn.id, `Received ${grn.grnNumber}`);
 
         const nextProducts = prev.products.map((p) => {
           const add = addedByProduct.get(p.id);
           if (!add) return p;
           const packSize = add.packSize || p.packSize;
           const packCost = add.packCost > 0 ? add.packCost : p.packCost;
+          const nextSellingPrice =
+            add.sellingPrice !== undefined && add.sellingPrice >= 0
+              ? round2(add.sellingPrice)
+              : p.sellingPrice;
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'PRODUCT',
+            p.id,
+            `GRV updated stock & selling price for ${p.name}`
+          );
           return {
             ...p,
             packSize,
             packCost: round2(packCost),
             unitCost: computeUnitCost(packCost, packSize),
-            stockUnits: p.stockUnits + add.units,
+            sellingPrice: nextSellingPrice,
+            stockUnits: roundQtyForUom(p.stockUnits + add.units, p.baseUnit),
             updatedAt: now,
             updatedBy: activeUser?.displayName || 'GRV',
           };
         });
 
+        // Update PO receivedUnits and close ONLY when fully received; otherwise keep PARTIAL
         const nextPos = poId
-          ? prev.purchaseOrders.map((po) =>
-              po.id === poId ? { ...po, status: 'RECEIVED' as const, updatedAt: now } : po
-            )
+          ? prev.purchaseOrders.map((po) => {
+              if (po.id !== poId) return po;
+              const remainingPool = new Map<string, number>();
+              addedByProduct.forEach((val, prodId) => remainingPool.set(prodId, val.units));
+
+              const updatedItems = po.items.map((line) => {
+                const already = line.receivedUnits || 0;
+                const avail = remainingPool.get(line.productId) || 0;
+                const need = Math.max(0, line.qtyUnits - already);
+                const apply = avail > need && need > 0 ? need : avail;
+                remainingPool.set(line.productId, Math.max(0, avail - apply));
+                return {
+                  ...line,
+                  receivedUnits: already + apply,
+                };
+              });
+
+              const fullyReceived =
+                updatedItems.length > 0 &&
+                updatedItems.every((it) => (it.receivedUnits || 0) >= it.qtyUnits);
+
+              const nextStatus: PurchaseOrder['status'] = fullyReceived ? 'RECEIVED' : 'PARTIAL';
+              nextSync = enqueueSync(
+                { ...prev, pendingSync: nextSync },
+                'PO',
+                po.id,
+                `PO ${po.poNumber} -> ${nextStatus}`
+              );
+              return {
+                ...po,
+                items: updatedItems,
+                status: nextStatus,
+                updatedAt: now,
+              };
+            })
           : prev.purchaseOrders;
 
         const newSuppTxs: SupplierTransaction[] = [];
@@ -1949,7 +3207,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           purchaseOrders: nextPos,
           grns: [grn, ...prev.grns],
           supplierTransactions: [...newSuppTxs, ...prev.supplierTransactions],
-          pendingSync: enqueueSync(prev, 'GRN', grn.id, `Received ${grn.grnNumber}`),
+          pendingSync: nextSync,
         };
       });
 
@@ -1972,7 +3230,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const now = new Date().toISOString();
       const report: StockwalkReport = {
         id: makeId('sw'),
-        title: title.trim() || `Stockwalk ${new Date().toLocaleDateString()}`,
+        title: title.trim() || `Stocktake ${new Date().toLocaleDateString()}`,
         createdBy: activeUser?.displayName || 'Staff',
         createdAt: now,
         items: lines,
@@ -1980,6 +3238,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         totalCountedUnits: lines.reduce((s, l) => s + l.countedUnits, 0),
         totalVarianceUnits: lines.reduce((s, l) => s + l.varianceUnits, 0),
         totalVarianceValueUsd: round2(lines.reduce((s, l) => s + l.varianceValueUsd, 0)),
+        appliedToInventory: applyToInventory,
       };
 
       setState((prev) => {
@@ -1991,7 +3250,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     ...p,
                     stockUnits: countByProd.get(p.id)!,
                     updatedAt: now,
-                    updatedBy: activeUser?.displayName || 'Stockwalk',
+                    updatedBy: activeUser?.displayName || 'Stocktake',
                   }
                 : p
             )
@@ -2006,6 +3265,83 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
 
       return report;
+    },
+    [activeUser]
+  );
+
+  const addStockAdjustment = useCallback(
+    ({
+      productId,
+      qtyDeltaUnits,
+      reason,
+    }: {
+      productId: string;
+      qtyDeltaUnits: number;
+      reason: string;
+    }): StockAdjustment | null => {
+      const target = stateRef.current.products.find((p) => p.id === productId);
+      const rawNum = Number(qtyDeltaUnits) || 0;
+      const rawDelta =
+        target && isDecimalUom(target.baseUnit)
+          ? Math.round(rawNum * 1000) / 1000
+          : Math.trunc(rawNum);
+      if (!target || rawDelta === 0) return null;
+
+      const nextStock = isDecimalUom(target.baseUnit)
+        ? roundQtyForUom(Math.max(0, target.stockUnits + rawDelta), target.baseUnit)
+        : Math.max(0, target.stockUnits + rawDelta);
+      const actualDelta = isDecimalUom(target.baseUnit)
+        ? Math.round((nextStock - target.stockUnits) * 1000) / 1000
+        : nextStock - target.stockUnits;
+      if (actualDelta === 0) return null;
+
+      const now = new Date().toISOString();
+      const adj: StockAdjustment = {
+        id: makeId('adj'),
+        productId: target.id,
+        productName: target.name,
+        category: target.category || 'Other',
+        subCategory: target.subCategory || '',
+        qtyDeltaUnits: actualDelta,
+        unitCost: target.unitCost,
+        valueUsd: round2(actualDelta * target.unitCost),
+        reason: reason.trim() || (actualDelta > 0 ? 'Stock In Adjustment' : 'Shrinkage / Damage'),
+        recordedBy: activeUser?.displayName || 'Staff',
+        createdAt: now,
+      };
+
+      setState((prev) => {
+        const nextProducts = prev.products.map((p) =>
+          p.id === target.id
+            ? {
+                ...p,
+                stockUnits: Math.max(0, p.stockUnits + actualDelta),
+                updatedAt: now,
+                updatedBy: activeUser?.displayName || 'Staff',
+              }
+            : p
+        );
+        const q1 = enqueueSync(
+          prev,
+          'STOCK_ADJUSTMENT',
+          adj.id,
+          `${actualDelta > 0 ? '+' : ''}${actualDelta}u ${adj.productName}`
+        );
+        const q2 = enqueueSync(
+          { ...prev, pendingSync: q1 },
+          'PRODUCT',
+          target.id,
+          `Adjusted stock for ${target.name}`
+        );
+        return {
+          ...prev,
+          products: nextProducts,
+          stockAdjustments: [adj, ...prev.stockAdjustments],
+          pendingSync: q2,
+        };
+      });
+
+      return adj;
     },
     [activeUser]
   );
@@ -2055,38 +3391,381 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }));
   }, []);
 
-  const addExpense = useCallback(
+  const addExpenseCode = useCallback(
     ({
-      title,
-      category,
-      amountUsd,
-      paymentMethod,
-      note = '',
+      code,
+      name,
+      category = 'Operations',
     }: {
-      title: string;
-      category: string;
-      amountUsd: number;
-      paymentMethod: PaymentMethod;
-      note?: string;
-    }): ExpenseRecord => {
-      const exp: ExpenseRecord = {
-        id: makeId('exp'),
-        title: title.trim(),
+      code: string;
+      name: string;
+      category?: string;
+    }): { ok: boolean; expenseCode?: ExpenseCode; error?: string } => {
+      const cleanCode = code.trim().toUpperCase();
+      const cleanName = name.trim();
+      if (!cleanCode || !cleanName) {
+        return { ok: false, error: 'Expense Code and Expense Name are required.' };
+      }
+      const existing = stateRef.current.expenseCodes;
+      if (existing.some((c) => c.code.trim().toUpperCase() === cleanCode)) {
+        return { ok: false, error: `Expense Code "${cleanCode}" already exists.` };
+      }
+      if (existing.some((c) => c.name.trim().toLowerCase() === cleanName.toLowerCase())) {
+        return { ok: false, error: `Expense Name "${cleanName}" already exists.` };
+      }
+      const now = new Date().toISOString();
+      const item: ExpenseCode = {
+        id: makeId('expc'),
+        code: cleanCode,
+        name: cleanName,
         category: category.trim() || 'Operations',
-        amountUsd: round2(amountUsd),
-        paymentMethod,
-        note: note.trim(),
-        recordedBy: activeUser?.displayName || 'Staff',
-        createdAt: new Date().toISOString(),
+        createdAt: now,
+        updatedAt: now,
       };
       setState((prev) => ({
         ...prev,
-        expenses: [exp, ...prev.expenses],
-        pendingSync: enqueueSync(prev, 'EXPENSE', exp.id, `Expense: ${exp.title}`),
+        expenseCodes: [...prev.expenseCodes, item],
+        pendingSync: enqueueSync(
+          prev,
+          'EXPENSE_CODE',
+          item.id,
+          `Added Expense Code ${item.code}`
+        ),
       }));
-      return exp;
+      return { ok: true, expenseCode: item };
     },
-    [activeUser]
+    []
+  );
+
+  const updateExpenseCode = useCallback(
+    (
+      id: string,
+      { code, name, category = 'Operations' }: { code: string; name: string; category?: string }
+    ): { ok: boolean; error?: string } => {
+      const cleanCode = code.trim().toUpperCase();
+      const cleanName = name.trim();
+      if (!cleanCode || !cleanName) {
+        return { ok: false, error: 'Expense Code and Expense Name are required.' };
+      }
+      const existing = stateRef.current.expenseCodes;
+      const target = existing.find((c) => c.id === id);
+      if (!target) return { ok: false, error: 'Expense Code not found.' };
+      if (existing.some((c) => c.id !== id && c.code.trim().toUpperCase() === cleanCode)) {
+        return { ok: false, error: `Expense Code "${cleanCode}" already exists.` };
+      }
+      if (
+        existing.some(
+          (c) => c.id !== id && c.name.trim().toLowerCase() === cleanName.toLowerCase()
+        )
+      ) {
+        return { ok: false, error: `Expense Name "${cleanName}" already exists.` };
+      }
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        expenseCodes: prev.expenseCodes.map((c) =>
+          c.id === id
+            ? {
+                ...c,
+                code: cleanCode,
+                name: cleanName,
+                category: category.trim() || c.category,
+                updatedAt: now,
+              }
+            : c
+        ),
+        expenses: prev.expenses.map((ex) =>
+          ex.expenseCodeId === id ||
+          (ex.expenseCode || '').trim().toUpperCase() === target.code.trim().toUpperCase()
+            ? {
+                ...ex,
+                expenseCodeId: id,
+                expenseCode: cleanCode,
+                expenseName: cleanName,
+                title: cleanName,
+                updatedAt: now,
+              }
+            : ex
+        ),
+        pendingSync: enqueueSync(prev, 'EXPENSE_CODE', id, `Updated Expense Code ${cleanCode}`),
+      }));
+      return { ok: true };
+    },
+    []
+  );
+
+  const deleteExpenseCode = useCallback((id: string): { ok: boolean; error?: string } => {
+    const target = stateRef.current.expenseCodes.find((c) => c.id === id);
+    if (!target) return { ok: false, error: 'Expense Code not found.' };
+    const usedCount = stateRef.current.expenses.filter(
+      (ex) =>
+        ex.expenseCodeId === id ||
+        (ex.expenseCode || '').trim().toUpperCase() === target.code.trim().toUpperCase()
+    ).length;
+    if (usedCount > 0) {
+      return {
+        ok: false,
+        error: `Cannot delete "${target.code} — ${target.name}" because it has ${usedCount} recorded expense(s).`,
+      };
+    }
+    setState((prev) => ({
+      ...prev,
+      expenseCodes: prev.expenseCodes.filter((c) => c.id !== id),
+      pendingSync: enqueueSync(
+        prev,
+        'EXPENSE_CODE',
+        id,
+        `Deleted Expense Code ${target.code}`,
+        'DELETE'
+      ),
+    }));
+    return { ok: true };
+  }, []);
+
+  const addExpense = useCallback(
+    ({
+      expenseCodeId,
+      expenseCode,
+      expenseName,
+      title,
+      category,
+      date,
+      amountUsd,
+      paymentMethod,
+      isPaid = true,
+      supplierOrPayee = '',
+      referenceNumber = '',
+      note = '',
+      attachmentDataUrl = '',
+    }: {
+      expenseCodeId?: string;
+      expenseCode?: string;
+      expenseName?: string;
+      title?: string;
+      category: string;
+      date?: string;
+      amountUsd: number;
+      paymentMethod: ExpensePaymentMethod;
+      isPaid?: boolean;
+      supplierOrPayee?: string;
+      referenceNumber?: string;
+      note?: string;
+      attachmentDataUrl?: string;
+    }): { ok: boolean; expense?: ExpenseRecord; error?: string } => {
+      if (!activePermissions.canAddExpenses) {
+        return {
+          ok: false,
+          error: 'Permission denied. Only users with "Add Expenses" permission can add expenses.',
+        };
+      }
+      const cleanAmt = round2(Number(amountUsd) || 0);
+      if (cleanAmt <= 0) {
+        return { ok: false, error: 'Amount must be greater than $0.00.' };
+      }
+
+      const resolvedName = (expenseName || title || '').trim();
+      const resolvedCode = (expenseCode || 'EXP-MISC').trim().toUpperCase();
+      if (!resolvedName || !resolvedCode) {
+        return { ok: false, error: 'Expense Code and Expense Name are required.' };
+      }
+
+      const now = new Date().toISOString();
+      const limit = Number(stateRef.current.shopProfile.expenseApprovalLimitUsd ?? 100);
+      const overLimit = limit > 0 && cleanAmt > limit;
+      const autoApprove = !overLimit || activePermissions.canApproveExpenses;
+      const approvalStatus: ExpenseApprovalStatus = autoApprove ? 'APPROVED' : 'PENDING';
+
+      // Ensure matched or new code exists in master expenseCodes if custom entered
+      let linkedCodeId = expenseCodeId;
+      let newMasterCode: ExpenseCode | null = null;
+      const existingByCode = stateRef.current.expenseCodes.find(
+        (c) => c.code.trim().toUpperCase() === resolvedCode
+      );
+      if (existingByCode) {
+        linkedCodeId = existingByCode.id;
+      } else if (expenseCode) {
+        newMasterCode = {
+          id: makeId('expc'),
+          code: resolvedCode,
+          name: resolvedName,
+          category: category.trim() || 'Operations',
+          createdAt: now,
+          updatedAt: now,
+        };
+        linkedCodeId = newMasterCode.id;
+      }
+
+      const exp: ExpenseRecord = {
+        id: makeId('exp'),
+        expenseCodeId: linkedCodeId,
+        expenseCode: resolvedCode,
+        expenseName: resolvedName,
+        title: resolvedName,
+        category: category.trim() || 'Operations',
+        date: date || now.slice(0, 10),
+        amountUsd: cleanAmt,
+        paymentMethod,
+        isPaid,
+        supplierOrPayee: supplierOrPayee.trim(),
+        referenceNumber: referenceNumber.trim(),
+        note: note.trim(),
+        attachmentDataUrl: attachmentDataUrl || '',
+        approvalStatus,
+        approvedBy: autoApprove && overLimit ? activeUser?.displayName || 'Approver' : undefined,
+        approvedById: autoApprove && overLimit ? activeUser?.id : undefined,
+        approvedAt: autoApprove && overLimit ? now : undefined,
+        recordedBy: activeUser?.displayName || 'Staff',
+        recordedById: activeUser?.id,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setState((prev) => {
+        let nextSync: PendingSyncItem[] = enqueueSync(
+          prev,
+          'EXPENSE',
+          exp.id,
+          `Expense ${resolvedCode}: ${exp.title}`
+        );
+        if (newMasterCode) {
+          const codeSyncItem: PendingSyncItem = {
+            id: makeId('sync'),
+            entityType: 'EXPENSE_CODE',
+            entityId: newMasterCode.id,
+            action: 'UPSERT',
+            summary: `Added Expense Code ${newMasterCode.code}`,
+            updatedAt: now,
+          };
+          nextSync = [codeSyncItem, ...nextSync].slice(0, 300);
+        }
+        return {
+          ...prev,
+          expenseCodes: newMasterCode
+            ? [...prev.expenseCodes, newMasterCode]
+            : prev.expenseCodes,
+          expenses: [exp, ...prev.expenses],
+          pendingSync: nextSync,
+        };
+      });
+
+      return { ok: true, expense: exp };
+    },
+    [activeUser, activePermissions.canAddExpenses, activePermissions.canApproveExpenses]
+  );
+
+  const verifyExpenseApprover = useCallback(
+    (approverPin?: string): { ok: boolean; approver?: StaffUser; error?: string } => {
+      if (approverPin && approverPin.trim()) {
+        const matched = stateRef.current.staffUsers.find((u) => {
+          if (u.status !== 'ACTIVE' || u.pin !== approverPin.trim()) return false;
+          const canApprove =
+            u.canApproveExpenses !== undefined
+              ? u.canApproveExpenses
+              : ROLE_DEFINITIONS[u.role]?.canApproveExpenses;
+          return Boolean(canApprove);
+        });
+        if (!matched) {
+          return {
+            ok: false,
+            error: 'Invalid PIN or user lacks "Approve Expenses" permission.',
+          };
+        }
+        return { ok: true, approver: matched };
+      }
+      if (!activeUser || !activePermissions.canApproveExpenses) {
+        return {
+          ok: false,
+          error: 'Only a user with "Approve Expenses" permission can approve.',
+        };
+      }
+      return { ok: true, approver: activeUser };
+    },
+    [activeUser, activePermissions.canApproveExpenses]
+  );
+
+  const approveExpense = useCallback(
+    (expenseId: string, approverPin?: string): { ok: boolean; error?: string } => {
+      const check = verifyExpenseApprover(approverPin);
+      if (!check.ok || !check.approver) {
+        return { ok: false, error: check.error || 'Approval denied.' };
+      }
+      const approver = check.approver;
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        expenses: prev.expenses.map((ex) =>
+          ex.id === expenseId
+            ? {
+                ...ex,
+                approvalStatus: 'APPROVED',
+                approvedBy: approver.displayName,
+                approvedById: approver.id,
+                approvedAt: now,
+                updatedAt: now,
+              }
+            : ex
+        ),
+        pendingSync: enqueueSync(
+          prev,
+          'EXPENSE',
+          expenseId,
+          `Approved expense by ${approver.displayName}`
+        ),
+      }));
+      return { ok: true };
+    },
+    [verifyExpenseApprover]
+  );
+
+  const rejectExpense = useCallback(
+    (expenseId: string, reason = '', approverPin?: string): { ok: boolean; error?: string } => {
+      const check = verifyExpenseApprover(approverPin);
+      if (!check.ok || !check.approver) {
+        return { ok: false, error: check.error || 'Rejection denied.' };
+      }
+      const approver = check.approver;
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        expenses: prev.expenses.map((ex) =>
+          ex.id === expenseId
+            ? {
+                ...ex,
+                approvalStatus: 'REJECTED',
+                approvedBy: approver.displayName,
+                approvedById: approver.id,
+                rejectionReason: reason.trim(),
+                approvedAt: now,
+                updatedAt: now,
+              }
+            : ex
+        ),
+        pendingSync: enqueueSync(
+          prev,
+          'EXPENSE',
+          expenseId,
+          `Rejected expense by ${approver.displayName}`
+        ),
+      }));
+      return { ok: true };
+    },
+    [verifyExpenseApprover]
+  );
+
+  const markExpensePaid = useCallback(
+    (expenseId: string, paymentMethod: ExpensePaymentMethod) => {
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        expenses: prev.expenses.map((ex) =>
+          ex.id === expenseId
+            ? { ...ex, isPaid: true, paymentMethod, updatedAt: now }
+            : ex
+        ),
+        pendingSync: enqueueSync(prev, 'EXPENSE', expenseId, 'Marked expense as Paid'),
+      }));
+    },
+    []
   );
 
   const pendingSyncSignature = useMemo(
@@ -2121,6 +3800,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         subscription: state.subscription,
         tills: state.tills,
         staffUsers: state.staffUsers,
+        departments: state.departments,
         products: state.products,
         sales: state.sales,
         customers: state.customers,
@@ -2130,18 +3810,45 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         purchaseOrders: state.purchaseOrders,
         grns: state.grns,
         stockwalks: state.stockwalks,
+        stockAdjustments: state.stockAdjustments,
+        promotions: state.promotions,
+        quotations: state.quotations,
+        heldSales: state.heldSales,
         shifts: state.shifts,
         expenses: state.expenses,
+        expenseCodes: state.expenseCodes,
       };
 
       const deletions: CloudDeletion[] = state.pendingSync
         .filter(
           (item) =>
             item.action === 'DELETE' &&
-            (item.entityType === 'PRODUCT' || item.entityType === 'USER')
+            (item.entityType === 'PRODUCT' ||
+              item.entityType === 'USER' ||
+              item.entityType === 'SUPPLIER' ||
+              item.entityType === 'DEPARTMENT' ||
+              item.entityType === 'PROMOTION' ||
+              item.entityType === 'QUOTATION' ||
+              item.entityType === 'HELD_SALE' ||
+              item.entityType === 'EXPENSE_CODE')
         )
         .map((item) => ({
-          col: item.entityType === 'PRODUCT' ? 'products' : 'staff',
+          col:
+            item.entityType === 'PRODUCT'
+              ? 'products'
+              : item.entityType === 'USER'
+              ? 'staff'
+              : item.entityType === 'SUPPLIER'
+              ? 'suppliers'
+              : item.entityType === 'DEPARTMENT'
+              ? 'departments'
+              : item.entityType === 'PROMOTION'
+              ? 'promotions'
+              : item.entityType === 'QUOTATION'
+              ? 'quotations'
+              : item.entityType === 'EXPENSE_CODE'
+              ? 'expenseCodes'
+              : 'heldSales',
           id: item.entityId,
         }));
 
@@ -2243,7 +3950,13 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Real-time Firestore listener so changes from another phone appear automatically
   useEffect(() => {
     const shopId = state.shopProfile.shopId;
-    if (!isOnline || !cloudUser || !state.isShopInitialized || !shopId) {
+    if (
+      !isOnline ||
+      !cloudUser ||
+      !state.isShopInitialized ||
+      !shopId ||
+      !state.lastSyncedAt
+    ) {
       return;
     }
     const unsub = subscribeToShopRealtime(
@@ -2263,6 +3976,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             subscription: cur.subscription,
             tills: cur.tills,
             staffUsers: cur.staffUsers,
+            departments: cur.departments,
             products: cur.products,
             sales: cur.sales,
             customers: cur.customers,
@@ -2272,8 +3986,13 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             purchaseOrders: cur.purchaseOrders,
             grns: cur.grns,
             stockwalks: cur.stockwalks,
+            stockAdjustments: cur.stockAdjustments,
+            promotions: cur.promotions,
+            quotations: cur.quotations,
+            heldSales: cur.heldSales,
             shifts: cur.shifts,
             expenses: cur.expenses,
+            expenseCodes: cur.expenseCodes,
           };
           const { merged } = mergeWithConflictResolution(localPayload, remote, []);
           const nowIso = new Date().toISOString();
@@ -2294,7 +4013,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     );
     return () => unsub();
-  }, [isOnline, cloudUser, state.isShopInitialized, state.shopProfile.shopId]);
+  }, [isOnline, cloudUser, state.isShopInitialized, state.shopProfile.shopId, state.lastSyncedAt]);
 
   const signInWithGoogleCloud = useCallback(async () => {
     await signInWithPopup(auth, googleProvider);
@@ -2318,6 +4037,17 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setState((prev) => ({
         ...prev,
         ...remote,
+        promotions: Array.isArray(remote.promotions) ? remote.promotions : [],
+        quotations: Array.isArray(remote.quotations) ? remote.quotations : [],
+        heldSales: Array.isArray(remote.heldSales) ? remote.heldSales : [],
+        expenseCodes:
+          Array.isArray(remote.expenseCodes) && remote.expenseCodes.length > 0
+            ? remote.expenseCodes
+            : buildInitialExpenseCodes(),
+        departments:
+          Array.isArray(remote.departments) && remote.departments.length > 0
+            ? remote.departments
+            : buildInitialDepartments(remote.products || []),
         isShopInitialized: true,
         pendingSync: [],
         lastSyncedAt: new Date().toISOString(),
@@ -2352,6 +4082,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           subscription: state.subscription,
           tills: state.tills,
           staffUsers: state.staffUsers,
+          departments: state.departments,
           products: state.products,
           sales: state.sales,
           customers: state.customers,
@@ -2361,8 +4092,13 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           purchaseOrders: state.purchaseOrders,
           grns: state.grns,
           stockwalks: state.stockwalks,
+          stockAdjustments: state.stockAdjustments,
+          promotions: state.promotions,
+          quotations: state.quotations,
+          heldSales: state.heldSales,
           shifts: state.shifts,
           expenses: state.expenses,
+          expenseCodes: state.expenseCodes,
         },
       },
       null,
@@ -2447,6 +4183,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               ? payload.tills
               : empty.tills,
           staffUsers: payload.staffUsers || [],
+          departments: Array.isArray(payload.departments)
+            ? payload.departments
+            : buildInitialDepartments(payload.products || []),
           products: payload.products || [],
           sales: payload.sales || [],
           customers: payload.customers || [],
@@ -2456,8 +4195,16 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           purchaseOrders: payload.purchaseOrders || [],
           grns: payload.grns || [],
           stockwalks: payload.stockwalks || [],
+          stockAdjustments: payload.stockAdjustments || [],
+          promotions: payload.promotions || [],
+          quotations: payload.quotations || [],
+          heldSales: payload.heldSales || [],
           shifts: payload.shifts || [],
           expenses: payload.expenses || [],
+          expenseCodes:
+            Array.isArray(payload.expenseCodes) && payload.expenseCodes.length > 0
+              ? payload.expenseCodes
+              : empty.expenseCodes,
           pendingSync: [],
           syncLogs: [
             {
@@ -2533,6 +4280,10 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         purchaseOrders: [],
         grns: [],
         stockwalks: [],
+        stockAdjustments: [],
+        promotions: [],
+        quotations: [],
+        heldSales: [],
         shifts: [],
         expenses: [],
         pendingSync: [],
@@ -2643,6 +4394,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     staffUsers: state.staffUsers,
     activeUser,
     activePermissions,
+    departments: state.departments,
     products: state.products,
     sales: state.sales,
     customers: state.customers,
@@ -2652,9 +4404,14 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     purchaseOrders: state.purchaseOrders,
     grns: state.grns,
     stockwalks: state.stockwalks,
+    stockAdjustments: state.stockAdjustments,
+    promotions: state.promotions,
+    quotations: state.quotations,
+    heldSales: state.heldSales,
     shifts: state.shifts,
     activeShift,
     expenses: state.expenses,
+    expenseCodes: state.expenseCodes,
     pendingSync: state.pendingSync,
     syncLogs: state.syncLogs,
     isOnline,
@@ -2701,19 +4458,44 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     deleteProduct,
     importProductsBatch,
     recordSale,
+    verifyApproverPin,
+    holdSaleForDiscountApproval,
+    approveHeldSaleWithPin,
+    rejectHeldSale,
+    createPromotion,
+    approvePromotion,
+    rejectPromotion,
+    deletePromotion,
+    createQuotation,
+    updateQuotationStatus,
+    convertQuotationToSale,
     addCustomer,
     updateCustomer,
     recordCustomerPayment,
     addSupplier,
     updateSupplier,
+    deleteSupplier,
     recordSupplierPayment,
+    addDepartment,
+    updateDepartment,
+    deleteDepartment,
+    addSubDepartment,
+    updateSubDepartment,
+    deleteSubDepartment,
     createPurchaseOrder,
     updatePurchaseOrderStatus,
     createGrn,
     saveStockwalkReport,
+    addStockAdjustment,
     openShift,
     closeShift,
+    addExpenseCode,
+    updateExpenseCode,
+    deleteExpenseCode,
     addExpense,
+    approveExpense,
+    rejectExpense,
+    markExpensePaid,
     syncNow,
     signInWithGoogleCloud,
     signOutCloud,

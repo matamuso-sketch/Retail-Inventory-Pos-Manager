@@ -28,14 +28,20 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import {
   Customer,
   CustomerTransaction,
+  Department,
+  ExpenseCode,
   ExpenseRecord,
   GrnRecord,
+  HeldDiscountSale,
   Product,
+  Promotion,
   PurchaseOrder,
+  Quotation,
   Sale,
   ShiftSession,
   ShopProfile,
   StaffUser,
+  StockAdjustment,
   StockwalkReport,
   SubscriptionState,
   Supplier,
@@ -216,6 +222,7 @@ export interface RetailCloudPayload {
   subscription: SubscriptionState;
   tills: TillRegister[];
   staffUsers: StaffUser[];
+  departments?: Department[];
   products: Product[];
   sales: Sale[];
   customers: Customer[];
@@ -225,8 +232,13 @@ export interface RetailCloudPayload {
   purchaseOrders: PurchaseOrder[];
   grns: GrnRecord[];
   stockwalks: StockwalkReport[];
+  stockAdjustments?: StockAdjustment[];
+  promotions?: Promotion[];
+  quotations?: Quotation[];
+  heldSales?: HeldDiscountSale[];
   shifts: ShiftSession[];
   expenses: ExpenseRecord[];
+  expenseCodes?: ExpenseCode[];
 }
 
 export interface MergeResult {
@@ -235,7 +247,15 @@ export interface MergeResult {
 }
 
 export interface CloudDeletion {
-  col: 'products' | 'staff';
+  col:
+    | 'products'
+    | 'staff'
+    | 'suppliers'
+    | 'departments'
+    | 'promotions'
+    | 'quotations'
+    | 'heldSales'
+    | 'expenseCodes';
   id: string;
 }
 
@@ -250,6 +270,12 @@ export function mergeWithConflictResolution(
   );
   const deletedStaffIds = new Set(
     deletions.filter((d) => d.col === 'staff').flatMap((d) => [d.id, sanitizeId(d.id)])
+  );
+  const deletedSupplierIds = new Set(
+    deletions.filter((d) => d.col === 'suppliers').flatMap((d) => [d.id, sanitizeId(d.id)])
+  );
+  const deletedDepartmentIds = new Set(
+    deletions.filter((d) => d.col === 'departments').flatMap((d) => [d.id, sanitizeId(d.id)])
   );
 
   // Latest edit wins by updatedAt timestamp for products
@@ -338,6 +364,40 @@ export function mergeWithConflictResolution(
     return Array.from(map.values());
   };
 
+  const deptMap = new Map<string, Department>();
+  (remote.departments || []).forEach((d) => {
+    if (!deletedDepartmentIds.has(d.id) && !deletedDepartmentIds.has(sanitizeId(d.id))) {
+      deptMap.set(d.id, d);
+    }
+  });
+  (local.departments || []).forEach((ld) => {
+    if (deletedDepartmentIds.has(ld.id) || deletedDepartmentIds.has(sanitizeId(ld.id))) return;
+    const rd = deptMap.get(ld.id);
+    if (!rd) {
+      deptMap.set(ld.id, ld);
+      return;
+    }
+    const lt = new Date(ld.updatedAt).getTime() || 0;
+    const rt = new Date(rd.updatedAt).getTime() || 0;
+    if (lt >= rt) {
+      deptMap.set(ld.id, ld);
+    }
+  });
+
+  const deletedPromoIds = new Set(
+    deletions.filter((d) => d.col === 'promotions').flatMap((d) => [d.id, sanitizeId(d.id)])
+  );
+  const deletedQuotationIds = new Set(
+    deletions.filter((d) => d.col === 'quotations').flatMap((d) => [d.id, sanitizeId(d.id)])
+  );
+  const deletedHeldSaleIds = new Set(
+    deletions.filter((d) => d.col === 'heldSales').flatMap((d) => [d.id, sanitizeId(d.id)])
+  );
+
+  const deletedExpenseCodeIds = new Set(
+    deletions.filter((d) => d.col === 'expenseCodes').flatMap((d) => [d.id, sanitizeId(d.id)])
+  );
+
   const merged: RetailCloudPayload = {
     shopProfile: local.shopProfile.shopName ? local.shopProfile : remote.shopProfile,
     subscription:
@@ -346,19 +406,28 @@ export function mergeWithConflictResolution(
         : remote.subscription,
     tills: mergeById(local.tills || [], remote.tills || []),
     staffUsers: mergeById(local.staffUsers, remote.staffUsers, deletedStaffIds),
+    departments: Array.from(deptMap.values()),
     products: Array.from(prodMap.values()),
     sales: Array.from(saleMap.values()).sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     ),
     customers: mergeById(local.customers, remote.customers),
     customerTransactions: mergeById(local.customerTransactions, remote.customerTransactions),
-    suppliers: mergeById(local.suppliers, remote.suppliers),
+    suppliers: mergeById(local.suppliers, remote.suppliers, deletedSupplierIds),
     supplierTransactions: mergeById(local.supplierTransactions, remote.supplierTransactions),
     purchaseOrders: mergeById(local.purchaseOrders, remote.purchaseOrders),
     grns: mergeById(local.grns, remote.grns),
     stockwalks: mergeById(local.stockwalks, remote.stockwalks),
+    stockAdjustments: mergeById(
+      local.stockAdjustments || [],
+      remote.stockAdjustments || []
+    ),
+    promotions: mergeById(local.promotions || [], remote.promotions || [], deletedPromoIds),
+    quotations: mergeById(local.quotations || [], remote.quotations || [], deletedQuotationIds),
+    heldSales: mergeById(local.heldSales || [], remote.heldSales || [], deletedHeldSaleIds),
     shifts: mergeById(local.shifts, remote.shifts),
     expenses: mergeById(local.expenses, remote.expenses),
+    expenseCodes: mergeById(local.expenseCodes || [], remote.expenseCodes || [], deletedExpenseCodeIds),
   };
 
   return { merged, warnings };
@@ -411,6 +480,12 @@ export async function syncShopToCloud(
         currencyRates: payload.shopProfile.currencyRates,
         autoBackupDaily: Boolean(payload.shopProfile.autoBackupDaily),
         lastAutoBackupAt: payload.shopProfile.lastAutoBackupAt || '',
+        expenseApprovalLimitUsd: Number(payload.shopProfile.expenseApprovalLimitUsd ?? 100),
+        openingCapitalUsd: Number(payload.shopProfile.openingCapitalUsd ?? 0),
+        openingCashUsd: Number(payload.shopProfile.openingCashUsd ?? 0),
+        openingBankUsd: Number(payload.shopProfile.openingBankUsd ?? 0),
+        openingMobileMoneyUsd: Number(payload.shopProfile.openingMobileMoneyUsd ?? 0),
+        drawingsUsd: Number(payload.shopProfile.drawingsUsd ?? 0),
         subscription: payload.subscription,
         tills: (payload.tills || []).slice(0, 20),
         updatedAt: nowIso,
@@ -471,6 +546,7 @@ export async function syncShopToCloud(
     };
 
     pushCollection('staff', payload.staffUsers);
+    pushCollection('departments', payload.departments || []);
     pushCollection('products', payload.products);
     pushCollection('sales', payload.sales);
     pushCollection('customers', payload.customers);
@@ -480,8 +556,13 @@ export async function syncShopToCloud(
     pushCollection('purchaseOrders', payload.purchaseOrders);
     pushCollection('grns', payload.grns);
     pushCollection('stockwalks', payload.stockwalks);
+    pushCollection('stockAdjustments', payload.stockAdjustments || []);
+    pushCollection('promotions', payload.promotions || []);
+    pushCollection('quotations', payload.quotations || []);
+    pushCollection('heldSales', payload.heldSales || []);
     pushCollection('shifts', payload.shifts);
     pushCollection('expenses', payload.expenses);
+    pushCollection('expenseCodes', payload.expenseCodes || []);
 
     deletions.forEach((d) => {
       ops.push({
@@ -536,6 +617,7 @@ export async function pullShopFromCloud(
 
     const [
       staffSnap,
+      deptSnap,
       prodSnap,
       salesSnap,
       custSnap,
@@ -545,10 +627,16 @@ export async function pullShopFromCloud(
       poSnap,
       grnSnap,
       swSnap,
+      adjSnap,
+      promoSnap,
+      qtnSnap,
+      heldSnap,
       shiftSnap,
       expSnap,
+      expCodeSnap,
     ] = await Promise.all([
       getDocs(collection(db, 'shops', safeShopId, 'staff')),
+      getDocs(collection(db, 'shops', safeShopId, 'departments')),
       getDocs(collection(db, 'shops', safeShopId, 'products')),
       getDocs(collection(db, 'shops', safeShopId, 'sales')),
       getDocs(collection(db, 'shops', safeShopId, 'customers')),
@@ -558,8 +646,13 @@ export async function pullShopFromCloud(
       getDocs(collection(db, 'shops', safeShopId, 'purchaseOrders')),
       getDocs(collection(db, 'shops', safeShopId, 'grns')),
       getDocs(collection(db, 'shops', safeShopId, 'stockwalks')),
+      getDocs(collection(db, 'shops', safeShopId, 'stockAdjustments')),
+      getDocs(collection(db, 'shops', safeShopId, 'promotions')),
+      getDocs(collection(db, 'shops', safeShopId, 'quotations')),
+      getDocs(collection(db, 'shops', safeShopId, 'heldSales')),
       getDocs(collection(db, 'shops', safeShopId, 'shifts')),
       getDocs(collection(db, 'shops', safeShopId, 'expenses')),
+      getDocs(collection(db, 'shops', safeShopId, 'expenseCodes')),
     ]);
 
     const now = new Date();
@@ -581,6 +674,12 @@ export async function pullShopFromCloud(
         currencyRates: rootData.currencyRates || { USD: 1, ZiG: 27.5, ZAR: 18.5, BWP: 13.6 },
         autoBackupDaily: Boolean(rootData.autoBackupDaily),
         lastAutoBackupAt: rootData.lastAutoBackupAt || '',
+        expenseApprovalLimitUsd: Number(rootData.expenseApprovalLimitUsd ?? 100),
+        openingCapitalUsd: Number(rootData.openingCapitalUsd ?? 0),
+        openingCashUsd: Number(rootData.openingCashUsd ?? 0),
+        openingBankUsd: Number(rootData.openingBankUsd ?? 0),
+        openingMobileMoneyUsd: Number(rootData.openingMobileMoneyUsd ?? 0),
+        drawingsUsd: Number(rootData.drawingsUsd ?? 0),
       },
       subscription: rootData.subscription || {
         plan: 'TRIAL',
@@ -594,6 +693,7 @@ export async function pullShopFromCloud(
           ? (rootData.tills as TillRegister[])
           : [{ id: 'till-1', name: 'Till 1', createdAt: now.toISOString() }],
       staffUsers: staffSnap.docs.map((d) => d.data() as StaffUser),
+      departments: deptSnap.docs.map((d) => d.data() as Department),
       products: prodSnap.docs.map((d) => d.data() as Product),
       sales: salesSnap.docs.map((d) => d.data() as Sale),
       customers: custSnap.docs.map((d) => d.data() as Customer),
@@ -603,8 +703,13 @@ export async function pullShopFromCloud(
       purchaseOrders: poSnap.docs.map((d) => d.data() as PurchaseOrder),
       grns: grnSnap.docs.map((d) => d.data() as GrnRecord),
       stockwalks: swSnap.docs.map((d) => d.data() as StockwalkReport),
+      stockAdjustments: adjSnap.docs.map((d) => d.data() as StockAdjustment),
+      promotions: promoSnap.docs.map((d) => d.data() as Promotion),
+      quotations: qtnSnap.docs.map((d) => d.data() as Quotation),
+      heldSales: heldSnap.docs.map((d) => d.data() as HeldDiscountSale),
       shifts: shiftSnap.docs.map((d) => d.data() as ShiftSession),
       expenses: expSnap.docs.map((d) => d.data() as ExpenseRecord),
+      expenseCodes: expCodeSnap.docs.map((d) => d.data() as ExpenseCode),
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, rootPath);
@@ -708,6 +813,7 @@ export function subscribeToShopRealtime(
         if (onListenerError) onListenerError(error);
       }
     ),
+    watchCol('departments'),
     watchCol('products'),
     watchCol('sales'),
     watchCol('customers'),
@@ -715,7 +821,13 @@ export function subscribeToShopRealtime(
     watchCol('staff'),
     watchCol('purchaseOrders'),
     watchCol('grns'),
+    watchCol('stockAdjustments'),
+    watchCol('promotions'),
+    watchCol('quotations'),
+    watchCol('heldSales'),
     watchCol('shifts'),
+    watchCol('expenses'),
+    watchCol('expenseCodes'),
   ];
 
   return () => {
@@ -734,6 +846,10 @@ const OPERATIONAL_SUBCOLLECTIONS = [
   'purchaseOrders',
   'grns',
   'stockwalks',
+  'stockAdjustments',
+  'promotions',
+  'quotations',
+  'heldSales',
   'shifts',
   'expenses',
 ] as const;
@@ -794,7 +910,13 @@ export async function deleteShopCompletelyFromCloud(
     const isOwner = shopSnap.exists() && shopSnap.data().ownerUid === user.uid;
 
     if (isOwner) {
-      const allCols = [...OPERATIONAL_SUBCOLLECTIONS, 'staff', 'members'] as const;
+      const allCols = [
+        ...OPERATIONAL_SUBCOLLECTIONS,
+        'expenseCodes',
+        'departments',
+        'staff',
+        'members',
+      ] as const;
       const snaps = await Promise.all(
         allCols.map((sub) => getDocs(collection(db, 'shops', safeShopId, sub)))
       );

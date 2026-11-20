@@ -16,7 +16,7 @@ jobs:
       - name: Install and Build
         run: |
           npm install --legacy-peer-deps
-          npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
+          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/assets --no-save --legacy-peer-deps
           npm run build
           rm -f capacitor.config.ts capacitor.config.js capacitor.config.mjs capacitor.config.cjs capacitor.config.json
           rm -rf android
@@ -24,10 +24,20 @@ jobs:
           {
             "appId": "com.matamuso.retailpos",
             "appName": "Retail POS",
-            "webDir": "dist"
+            "webDir": "dist",
+            "backgroundColor": "#00A651",
+            "plugins": {
+              "SplashScreen": {
+                "backgroundColor": "#00A651",
+                "launchAutoHide": true,
+                "showSpinner": false
+              }
+            }
           }
           EOF
           npx cap add android
+          npx capacitor-assets generate --android --iconBackgroundColor '#00A651' --splashBackgroundColor '#00A651'
+          node scripts/setup-android-branding.mjs
           npx cap sync android
       - name: Fix duplicate Kotlin
         run: |

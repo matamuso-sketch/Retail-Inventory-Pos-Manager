@@ -1,37 +1,38 @@
-import React, { useMemo, useState } from 'react';
-import { BarChart3, Plus, Receipt } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Receipt } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
-import { PaymentMethod, Sale } from '../../types/retail';
+import { Sale } from '../../types/retail';
 import { formatUsd, round2 } from '../../utils/packUtils';
-import { computeSupplierDebtSummaries } from '../../utils/supplierDebt';
+import { ExpenseCodesView } from '../expenses/ExpenseCodesView';
+import { ExpensesView } from '../expenses/ExpensesView';
 import { ReceiptModal } from '../pos/ReceiptModal';
+import { BalanceSheetView } from './BalanceSheetView';
+import { BalancesReportView } from './BalancesReportView';
+import { PnlReportView } from './PnlReportView';
 
-export const ReportsHub: React.FC = () => {
-  const {
-    sales,
-    products,
-    customers,
-    suppliers,
-    grns,
-    supplierTransactions,
-    expenses,
-    staffUsers,
-    shopProfile,
-    addExpense,
-  } = useRetail();
+export type ReportsHubTab =
+  | 'RECONCILIATION'
+  | 'BALANCES'
+  | 'PNL'
+  | 'BALANCE'
+  | 'EXPENSES'
+  | 'EXPENSE_CODES';
 
-  const [tab, setTab] = useState<'RECONCILIATION' | 'PNL' | 'BALANCE' | 'EXPENSES'>(
-    'RECONCILIATION'
-  );
+interface ReportsHubProps {
+  initialTab?: ReportsHubTab;
+}
+
+export const ReportsHub: React.FC<ReportsHubProps> = ({ initialTab = 'RECONCILIATION' }) => {
+  const { sales, staffUsers, shopProfile } = useRetail();
+
+  const [tab, setTab] = useState<ReportsHubTab>(initialTab);
   const [filterUserId, setFilterUserId] = useState('ALL');
   const [filterDate, setFilterDate] = useState('');
   const [selectedSale, setSelectedSale] = useState<Sale | null>(null);
 
-  // Expense form
-  const [expTitle, setExpTitle] = useState('');
-  const [expCategory, setExpCategory] = useState('Rent & Utilities');
-  const [expAmount, setExpAmount] = useState('');
-  const [expMethod, setExpMethod] = useState<PaymentMethod>('Cash');
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
 
   const filteredSales = useMemo(() => {
     return sales.filter((s) => {
@@ -65,70 +66,51 @@ export const ReportsHub: React.FC = () => {
     return Array.from(map.values());
   }, [filteredSales]);
 
-  // P&L calculations
-  const totalSalesRevenue = round2(sales.reduce((s, x) => s + x.totalUsd, 0));
-  const totalGrossProfit = round2(sales.reduce((s, x) => s + x.profitUsd, 0));
-  const totalCogs = round2(totalSalesRevenue - totalGrossProfit);
-  const totalExpenses = round2(expenses.reduce((s, e) => s + e.amountUsd, 0));
-  const netProfit = round2(totalGrossProfit - totalExpenses);
-
-  // Balance Sheet calculations
-  const stockAssetValue = round2(
-    products.reduce((s, p) => s + p.stockUnits * p.unitCost, 0)
-  );
-  const customerReceivables = round2(
-    customers.reduce((s, c) => s + c.balanceOwedUsd, 0)
-  );
-  const supplierPayables = round2(
-    computeSupplierDebtSummaries(suppliers, grns, supplierTransactions).reduce(
-      (s, x) => s + x.outstandingDebtUsd,
-      0
-    )
-  );
-
-  const handleAddExpense = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!expTitle.trim() || !Number(expAmount)) return;
-    addExpense({
-      title: expTitle.trim(),
-      category: expCategory,
-      amountUsd: Number(expAmount),
-      paymentMethod: expMethod,
-    });
-    setExpTitle('');
-    setExpAmount('');
-  };
-
   return (
     <div className="space-y-3">
-      <div>
+      <div className="print:hidden">
         <h1 className="text-[18px] font-bold text-white">Reports &amp; Reconciliation</h1>
         <p className="text-[12px] text-neutral-400">
-          Receipt reconciliation by User &amp; Prefix, Trading P&amp;L, Balance Sheet, Expenses
+          Receipts, Balances, Profit &amp; Loss, Balance Sheet, Expenses
         </p>
       </div>
 
-      <div className="grid grid-cols-4 gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800">
+      <div className="print:hidden grid grid-cols-2 sm:grid-cols-5 gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800">
         {(
           [
             ['RECONCILIATION', 'Receipts'],
-            ['PNL', 'P & L'],
-            ['BALANCE', 'Balance'],
+            ['BALANCES', 'Balances'],
+            ['PNL', 'Profit & Loss'],
+            ['BALANCE', 'Balance Sheet'],
             ['EXPENSES', 'Expenses'],
           ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setTab(key)}
-            className={`min-h-[36px] rounded-lg text-[11px] font-bold cursor-pointer ${
-              tab === key ? 'bg-emerald-600 text-white' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+        ).map(([key, label]) => {
+          const isActive =
+            tab === key || (key === 'EXPENSES' && tab === 'EXPENSE_CODES');
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTab(key)}
+              className={`min-h-[36px] rounded-lg text-[11px] font-bold cursor-pointer ${
+                isActive ? 'bg-emerald-600 text-white' : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })}
       </div>
+
+      {tab === 'BALANCES' && <BalancesReportView embedded />}
+      {tab === 'PNL' && <PnlReportView embedded />}
+      {tab === 'BALANCE' && <BalanceSheetView embedded />}
+      {tab === 'EXPENSES' && (
+        <ExpensesView embedded onOpenCodesPage={() => setTab('EXPENSE_CODES')} />
+      )}
+      {tab === 'EXPENSE_CODES' && (
+        <ExpenseCodesView embedded onBackToExpenses={() => setTab('EXPENSES')} />
+      )}
 
       {/* RECONCILIATION BY USER, DATE, RECEIPT PREFIX */}
       {tab === 'RECONCILIATION' && (
@@ -207,144 +189,6 @@ export const ReportsHub: React.FC = () => {
               ))
             )}
           </div>
-        </div>
-      )}
-
-      {/* TRADING P&L */}
-      {tab === 'PNL' && (
-        <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-2.5 text-[13px]">
-          <div className="flex items-center gap-2 font-bold text-white">
-            <BarChart3 className="w-4 h-4 text-emerald-400" />
-            <span>Trading Profit &amp; Loss Summary</span>
-          </div>
-          <div className="space-y-2 border-t border-neutral-800 pt-2.5 font-mono">
-            <div className="flex justify-between">
-              <span className="text-neutral-400 font-sans">Sales Revenue</span>
-              <span className="text-white font-bold">{formatUsd(totalSalesRevenue)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-neutral-400 font-sans">Cost of Goods Sold</span>
-              <span className="text-neutral-300">-{formatUsd(totalCogs)}</span>
-            </div>
-            <div className="flex justify-between border-t border-neutral-800 pt-1.5">
-              <span className="text-neutral-300 font-sans font-semibold">Gross Profit</span>
-              <span className="text-emerald-400 font-bold">{formatUsd(totalGrossProfit)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-neutral-400 font-sans">Operating Expenses</span>
-              <span className="text-rose-400">-{formatUsd(totalExpenses)}</span>
-            </div>
-            <div className="flex justify-between border-t border-neutral-800 pt-2 text-[15px]">
-              <span className="text-white font-sans font-extrabold">Net Profit</span>
-              <span className={netProfit >= 0 ? 'text-emerald-400 font-extrabold' : 'text-rose-400 font-extrabold'}>
-                {formatUsd(netProfit)}
-              </span>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* BALANCE SHEET */}
-      {tab === 'BALANCE' && (
-        <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-2.5 text-[13px] font-mono">
-          <h2 className="font-sans font-bold text-white">Shop Financial Position</h2>
-          <div className="flex justify-between">
-            <span className="text-neutral-400 font-sans">Inventory Stock Value (Cost)</span>
-            <span className="text-white font-bold">{formatUsd(stockAssetValue)}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-neutral-400 font-sans">Customer Receivables (Owed)</span>
-            <span className="text-emerald-400 font-bold">{formatUsd(customerReceivables)}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-neutral-400 font-sans">Supplier Payables (Debt)</span>
-            <span className="text-amber-400 font-bold">-{formatUsd(supplierPayables)}</span>
-          </div>
-          <div className="flex justify-between border-t border-neutral-800 pt-2 text-[15px]">
-            <span className="text-white font-sans font-extrabold">Net Working Assets</span>
-            <span className="text-emerald-400 font-extrabold">
-              {formatUsd(stockAssetValue + customerReceivables - supplierPayables)}
-            </span>
-          </div>
-        </div>
-      )}
-
-      {/* EXPENSES */}
-      {tab === 'EXPENSES' && (
-        <div className="space-y-3">
-          <form
-            onSubmit={handleAddExpense}
-            className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 space-y-2.5 text-[13px]"
-          >
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-              <input
-                type="text"
-                required
-                value={expTitle}
-                onChange={(e) => setExpTitle(e.target.value)}
-                placeholder="Expense title (e.g. ZESA / Rent)"
-                className="sm:col-span-2 min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white"
-              />
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                required
-                value={expAmount}
-                onChange={(e) => setExpAmount(e.target.value)}
-                placeholder="Amount USD"
-                className="min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono"
-              />
-              <select
-                value={expMethod}
-                onChange={(e) => setExpMethod(e.target.value as PaymentMethod)}
-                className="min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2 text-white"
-              >
-                <option value="Cash">Cash</option>
-                <option value="EcoCash">EcoCash</option>
-                <option value="Bank Transfer">Bank</option>
-              </select>
-            </div>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={expCategory}
-                onChange={(e) => setExpCategory(e.target.value)}
-                placeholder="Category"
-                className="flex-1 min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white text-[12px]"
-              />
-              <button
-                type="submit"
-                className="min-h-[38px] px-4 bg-emerald-600 text-white rounded-xl text-[12px] font-bold flex items-center gap-1 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Expense</span>
-              </button>
-            </div>
-          </form>
-
-          {expenses.length === 0 ? (
-            <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 text-center text-[12px] text-neutral-400">
-              0 expenses recorded yet.
-            </div>
-          ) : (
-            expenses.map((e) => (
-              <div
-                key={e.id}
-                className="bg-neutral-900 border border-neutral-800 rounded-xl p-3 flex items-center justify-between text-[12px]"
-              >
-                <div>
-                  <div className="font-bold text-white">{e.title}</div>
-                  <div className="text-neutral-400">
-                    {e.category} · {e.paymentMethod} · {e.recordedBy}
-                  </div>
-                </div>
-                <span className="font-mono font-bold text-rose-400">
-                  -{formatUsd(e.amountUsd)}
-                </span>
-              </div>
-            ))
-          )}
         </div>
       )}
 

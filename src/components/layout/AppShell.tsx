@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import {
   CheckCircle2,
-  ClipboardCheck,
   Clock,
   Crown,
+  FileCheck2,
   FileText,
   Home,
   LayoutGrid,
@@ -15,6 +15,7 @@ import {
   Settings,
   ShoppingCart,
   Star,
+  Tag,
   Truck,
   Users,
   X,
@@ -79,9 +80,18 @@ export const AppShell: React.FC<AppShellProps> = ({
   }> = [
     { tab: 'ORDERS', label: 'Purchase Orders', icon: Truck, allowed: activePermissions.canManageOrders },
     { tab: 'GRV', label: 'Receive GRV', icon: PackageCheck, allowed: activePermissions.canManageGrv },
-    { tab: 'STOCKWALK', label: 'Stockwalk', icon: ClipboardCheck, allowed: activePermissions.canDoStockwalk },
+    { tab: 'PROMOTIONS', label: 'Promotions', icon: Tag, allowed: true },
+    {
+      tab: 'QUOTATIONS',
+      label: 'Quotations',
+      icon: FileCheck2,
+      allowed:
+        activePermissions.canSellPos ||
+        activePermissions.canManageCustomers ||
+        activePermissions.canViewReports,
+    },
     { tab: 'SHIFTS', label: 'Shifts / Z-Read', icon: Clock, allowed: activePermissions.canManageShifts },
-    { tab: 'REPORTS', label: 'Reports & P&L', icon: FileText, allowed: activePermissions.canViewReports },
+    { tab: 'REPORTS', label: 'Reports Hub', icon: FileText, allowed: activePermissions.canViewReports },
     { tab: 'SYNC', label: 'Sync Log', icon: RefreshCw, allowed: true },
     { tab: 'SETTINGS', label: 'Settings & Plans', icon: Settings, allowed: activePermissions.canManageSettings },
   ];
@@ -92,9 +102,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-neutral-950 text-neutral-100 flex flex-col">
+    <div className="min-h-screen bg-neutral-950 print:bg-white text-neutral-100 print:text-black flex flex-col">
       {/* Compact 56px Top Header - fits cleanly on 360px phones without cutting off */}
-      <header className="sticky top-0 z-30 h-14 bg-neutral-950/95 backdrop-blur-xs border-b border-neutral-800 px-3 flex items-center justify-between gap-2">
+      <header className="print:hidden sticky top-0 z-30 h-14 bg-neutral-950/95 backdrop-blur-xs border-b border-neutral-800 px-3 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => handleNav('DASHBOARD')}
@@ -163,12 +173,12 @@ export const AppShell: React.FC<AppShellProps> = ({
       </main>
 
       {/* Footer strictly "Muso Pos" */}
-      <footer className="pb-16 pt-2 text-center border-t border-neutral-900 bg-neutral-950">
+      <footer className="print:hidden pb-16 pt-2 text-center border-t border-neutral-900 bg-neutral-950">
         <span className="text-[12px] font-semibold text-neutral-500">Muso Pos</span>
       </footer>
 
       {/* Compact 5-item Bottom Navigation Bar fitting cleanly at 360px */}
-      <nav className="fixed bottom-0 inset-x-0 z-30 h-14 bg-neutral-950/95 backdrop-blur-xs border-t border-neutral-800 grid grid-cols-5 pb-safe">
+      <nav className="print:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-neutral-950/95 backdrop-blur-xs border-t border-neutral-800 grid grid-cols-5 pb-safe">
         <button
           type="button"
           onClick={() => handleNav('DASHBOARD')}
@@ -223,9 +233,16 @@ export const AppShell: React.FC<AppShellProps> = ({
           onClick={() => setMenuOpen((o) => !o)}
           className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold cursor-pointer ${
             menuOpen ||
-            ['ORDERS', 'GRV', 'STOCKWALK', 'SHIFTS', 'REPORTS', 'SYNC', 'SETTINGS'].includes(
-              activeTab
-            )
+            [
+              'ORDERS',
+              'GRV',
+              'PROMOTIONS',
+              'QUOTATIONS',
+              'SHIFTS',
+              'REPORTS',
+              'SYNC',
+              'SETTINGS',
+            ].includes(activeTab)
               ? 'text-emerald-400'
               : 'text-neutral-400'
           }`}

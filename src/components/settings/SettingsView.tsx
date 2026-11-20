@@ -8,6 +8,7 @@ import {
   DatabaseBackup,
   Download,
   Edit2,
+  FolderTree,
   Info,
   KeyRound,
   MessageCircle,
@@ -36,16 +37,27 @@ import {
 } from '../../types/retail';
 import { getTrialDaysLeft } from '../../utils/packUtils';
 import { MusoPosMark } from '../branding/MusoPosLogo';
+import { DepartmentsManager } from './DepartmentsManager';
 import { LogoCropModal } from './LogoCropModal';
 
-type SettingsSection = 'PROFILE' | 'ACCOUNT' | 'USERS' | 'BACKUP' | 'PLANS';
+type SettingsSection =
+  | 'PROFILE'
+  | 'DEPARTMENTS'
+  | 'ACCOUNT'
+  | 'USERS'
+  | 'BACKUP'
+  | 'PLANS';
 type DangerModalMode = null | 'CLEAR_DATA' | 'DEACTIVATE' | 'DELETE_STEP_1' | 'DELETE_STEP_2';
 
 interface SettingsViewProps {
   onNavigate?: (tab: AppTab) => void;
+  onOpenExpenseCodes?: () => void;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  onNavigate,
+  onOpenExpenseCodes,
+}) => {
   const {
     shopProfile,
     subscription,
@@ -102,6 +114,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
   const [uPhone, setUPhone] = useState('');
   const [uPin, setUPin] = useState('');
   const [uRole, setURole] = useState<UserRole>('CASHIER');
+  const [uCanApprovePromos, setUCanApprovePromos] = useState(false);
+  const [uCanAddExpenses, setUCanAddExpenses] = useState(true);
+  const [uCanApproveExpenses, setUCanApproveExpenses] = useState(false);
 
   // Restore input
   const restoreInputRef = useRef<HTMLInputElement>(null);
@@ -400,6 +415,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
         draft.receiptFooterNote.trim() || 'Thank you for shopping with us!',
       currencyRates: nextRates,
       autoBackupDaily: draft.autoBackupDaily,
+      expenseApprovalLimitUsd: Math.max(0, Number(draft.expenseApprovalLimitUsd ?? 100) || 0),
+      openingCapitalUsd: Number(draft.openingCapitalUsd ?? 0) || 0,
+      openingCashUsd: Number(draft.openingCashUsd ?? 0) || 0,
+      openingBankUsd: Number(draft.openingBankUsd ?? 0) || 0,
+      openingMobileMoneyUsd: Number(draft.openingMobileMoneyUsd ?? 0) || 0,
+      drawingsUsd: Math.max(0, Number(draft.drawingsUsd ?? 0) || 0),
     });
     notify('Shop Profile & Receipt settings saved.');
   };
@@ -424,12 +445,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
       notify('Enter Name, Phone/Username, and a 4-digit PIN.');
       return;
     }
+    const effectivePromoApprove = uRole === 'ADMIN' ? true : uCanApprovePromos;
+    const effectiveAddExpenses = uRole === 'ADMIN' ? true : uCanAddExpenses;
+    const effectiveApproveExpenses = uRole === 'ADMIN' ? true : uCanApproveExpenses;
     if (editingUser) {
       updateStaffUser(editingUser.id, {
         displayName: uName.trim(),
         phoneOrUsername: uPhone.trim(),
         pin: uPin.trim(),
         role: uRole,
+        canApprovePromotions: effectivePromoApprove,
+        canAddExpenses: effectiveAddExpenses,
+        canApproveExpenses: effectiveApproveExpenses,
       });
       notify(`Updated ${uName.trim()}.`);
     } else {
@@ -438,6 +465,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
         phoneOrUsername: uPhone.trim(),
         pin: uPin.trim(),
         role: uRole,
+        canApprovePromotions: effectivePromoApprove,
+        canAddExpenses: effectiveAddExpenses,
+        canApproveExpenses: effectiveApproveExpenses,
       });
       if (!res.ok) {
         notify(res.upgradeMessage || res.error || 'User limit reached.', true);
@@ -450,6 +480,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
     setUName('');
     setUPhone('');
     setUPin('');
+    setUCanApprovePromos(false);
+    setUCanAddExpenses(true);
+    setUCanApproveExpenses(false);
   };
 
   const handleAddTill = (e: React.FormEvent) => {
@@ -488,13 +521,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
         </p>
       </div>
 
-      {/* 5 Compact Tabs fitting cleanly on 360px */}
-      <div className="grid grid-cols-5 gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800">
+      {/* 6 Compact Tabs fitting cleanly on 360px */}
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800">
         {(
           [
             ['PROFILE', 'Shop', Store],
+            ['DEPARTMENTS', 'Depts', FolderTree],
             ['ACCOUNT', 'Account', KeyRound],
-            ['USERS', 'Users', Users],
+            ['USERS', 'Users & Roles', Users],
             ['BACKUP', 'Backup', DatabaseBackup],
             ['PLANS', 'Plans', Crown],
           ] as const
@@ -503,7 +537,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
             key={key}
             type="button"
             onClick={() => setSection(key)}
-            className={`min-h-[42px] px-0.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-bold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 cursor-pointer ${
+            className={`min-h-[42px] px-1 py-1 rounded-lg text-[11px] font-bold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 cursor-pointer ${
               section === key ? 'bg-emerald-600 text-white' : 'text-neutral-400 hover:text-white'
             }`}
           >
@@ -766,6 +800,131 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
                   className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono"
                 />
               </div>
+
+              <div className="sm:col-span-2 pt-2 border-t border-neutral-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-bold text-emerald-400">
+                    Accounting &amp; Expense Approval Settings
+                  </span>
+                  {(onOpenExpenseCodes || onNavigate) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenExpenseCodes ? onOpenExpenseCodes() : onNavigate?.('REPORTS')
+                      }
+                      className="text-[11px] font-bold text-emerald-300 hover:text-white cursor-pointer"
+                    >
+                      Manage Expense Codes &rarr;
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
+                      Expense Approval Limit ($)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={draft.expenseApprovalLimitUsd ?? 100}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          expenseApprovalLimitUsd: Number(e.target.value) || 0,
+                        }))
+                      }
+                      className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
+                      Opening Capital ($)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={draft.openingCapitalUsd ?? 0}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          openingCapitalUsd: Number(e.target.value) || 0,
+                        }))
+                      }
+                      className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
+                      Owner Drawings ($)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={draft.drawingsUsd ?? 0}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          drawingsUsd: Number(e.target.value) || 0,
+                        }))
+                      }
+                      className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
+                      Opening Cash ($)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={draft.openingCashUsd ?? 0}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          openingCashUsd: Number(e.target.value) || 0,
+                        }))
+                      }
+                      className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
+                      Opening Bank ($)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={draft.openingBankUsd ?? 0}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          openingBankUsd: Number(e.target.value) || 0,
+                        }))
+                      }
+                      className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
+                      Opening Mobile Money ($)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={draft.openingMobileMoneyUsd ?? 0}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          openingMobileMoneyUsd: Number(e.target.value) || 0,
+                        }))
+                      }
+                      className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
 
             <button
@@ -817,6 +976,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
           </div>
         </div>
       )}
+
+      {/* DEPARTMENTS & SUB-DEPARTMENTS */}
+      {section === 'DEPARTMENTS' && <DepartmentsManager />}
 
       {/* ACCOUNT & CHANGE PIN */}
       {section === 'ACCOUNT' && (
@@ -937,6 +1099,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
                 setUPhone('');
                 setUPin('');
                 setURole('CASHIER');
+                setUCanApprovePromos(ROLE_DEFINITIONS.CASHIER.canApprovePromotions);
+                setUCanAddExpenses(ROLE_DEFINITIONS.CASHIER.canAddExpenses);
+                setUCanApproveExpenses(ROLE_DEFINITIONS.CASHIER.canApproveExpenses);
                 setShowUserForm((v) => !v);
               }}
               className="h-8 px-3 bg-emerald-600 text-white rounded-lg font-bold flex items-center gap-1 cursor-pointer"
@@ -980,7 +1145,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
                 />
                 <select
                   value={uRole}
-                  onChange={(e) => setURole(e.target.value as UserRole)}
+                  onChange={(e) => {
+                    const nextRole = e.target.value as UserRole;
+                    setURole(nextRole);
+                    setUCanApprovePromos(ROLE_DEFINITIONS[nextRole].canApprovePromotions);
+                    setUCanAddExpenses(ROLE_DEFINITIONS[nextRole].canAddExpenses);
+                    setUCanApproveExpenses(ROLE_DEFINITIONS[nextRole].canApproveExpenses);
+                  }}
                   className="min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2 text-white"
                 >
                   <option value="ADMIN">Admin</option>
@@ -988,6 +1159,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
                   <option value="CASHIER">Cashier</option>
                   <option value="STOCK_CLERK">Stock Clerk</option>
                 </select>
+              </div>
+              <label className="flex items-center justify-between bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 cursor-pointer">
+                <div>
+                  <div className="font-bold text-white">Approve Promotions / Discounts</div>
+                  <div className="text-[11px] text-neutral-400">
+                    Allows this user to approve or reject Promotions &amp; POS Discount Holds via PIN
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={uRole === 'ADMIN' ? true : uCanApprovePromos}
+                  disabled={uRole === 'ADMIN'}
+                  onChange={(e) => setUCanApprovePromos(e.target.checked)}
+                  className="accent-emerald-500 w-4 h-4 shrink-0"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="flex items-center justify-between bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 cursor-pointer">
+                  <div>
+                    <div className="font-bold text-white">Add Expenses</div>
+                    <div className="text-[11px] text-neutral-400">
+                      Allows recording new expenses &amp; managing codes
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={uRole === 'ADMIN' ? true : uCanAddExpenses}
+                    disabled={uRole === 'ADMIN'}
+                    onChange={(e) => setUCanAddExpenses(e.target.checked)}
+                    className="accent-emerald-500 w-4 h-4 shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 cursor-pointer">
+                  <div>
+                    <div className="font-bold text-white">Approve Expenses</div>
+                    <div className="text-[11px] text-neutral-400">
+                      Approve expenses over ${shopProfile.expenseApprovalLimitUsd ?? 100} limit
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={uRole === 'ADMIN' ? true : uCanApproveExpenses}
+                    disabled={uRole === 'ADMIN'}
+                    onChange={(e) => setUCanApproveExpenses(e.target.checked)}
+                    className="accent-emerald-500 w-4 h-4 shrink-0"
+                  />
+                </label>
               </div>
               <button
                 type="submit"
@@ -1000,6 +1220,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
 
           {staffUsers.map((u) => {
             const isSelf = u.id === activeUser?.id;
+            const canApprove =
+              u.role === 'ADMIN' ||
+              (u.canApprovePromotions ?? ROLE_DEFINITIONS[u.role]?.canApprovePromotions ?? false);
+            const canAddExp =
+              u.role === 'ADMIN' ||
+              (u.canAddExpenses ?? ROLE_DEFINITIONS[u.role]?.canAddExpenses ?? false);
+            const canApproveExp =
+              u.role === 'ADMIN' ||
+              (u.canApproveExpenses ?? ROLE_DEFINITIONS[u.role]?.canApproveExpenses ?? false);
             return (
               <div
                 key={u.id}
@@ -1010,11 +1239,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
                     {u.displayName} ({u.initials}){' '}
                     {isSelf && <span className="text-emerald-400">[You]</span>}
                   </div>
-                  <div className="text-neutral-400 font-mono">
+                  <div className="text-neutral-400 font-mono text-[11px]">
                     {u.phoneOrUsername} · {ROLE_DEFINITIONS[u.role]?.shortLabel || u.role} ·{' '}
                     <span className={u.status === 'ACTIVE' ? 'text-emerald-400' : 'text-rose-400'}>
                       {u.status}
                     </span>
+                    {canApprove && (
+                      <span className="text-amber-300 font-semibold"> · Approve Promos/Discounts</span>
+                    )}
+                    {canAddExp && (
+                      <span className="text-sky-300 font-semibold"> · Add Expenses</span>
+                    )}
+                    {canApproveExp && (
+                      <span className="text-emerald-300 font-semibold"> · Approve Expenses</span>
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -1038,6 +1276,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
                       setUPhone(u.phoneOrUsername);
                       setUPin(u.pin);
                       setURole(u.role);
+                      setUCanApprovePromos(
+                        u.canApprovePromotions ??
+                          ROLE_DEFINITIONS[u.role]?.canApprovePromotions ??
+                          false
+                      );
+                      setUCanAddExpenses(
+                        u.canAddExpenses ??
+                          ROLE_DEFINITIONS[u.role]?.canAddExpenses ??
+                          false
+                      );
+                      setUCanApproveExpenses(
+                        u.canApproveExpenses ??
+                          ROLE_DEFINITIONS[u.role]?.canApproveExpenses ??
+                          false
+                      );
                       setShowUserForm(true);
                     }}
                     className="p-1.5 bg-neutral-800 rounded-lg text-neutral-300 cursor-pointer"
@@ -1057,6 +1310,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate }) => {
               </div>
             );
           })}
+
+          {/* User Roles & Permissions Matrix */}
+          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 space-y-2 mt-3">
+            <div className="flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span className="text-[13px] font-bold text-white">
+                User Roles &amp; Permissions
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(['ADMIN', 'MANAGER', 'CASHIER', 'STOCK_CLERK'] as UserRole[]).map((roleKey) => {
+                const def = ROLE_DEFINITIONS[roleKey];
+                return (
+                  <div
+                    key={roleKey}
+                    className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-white">{def.label}</span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                          def.canApprovePromotions
+                            ? 'bg-emerald-950/60 border-emerald-700 text-emerald-300'
+                            : 'bg-neutral-900 border-neutral-700 text-neutral-400'
+                        }`}
+                      >
+                        {def.canApprovePromotions
+                          ? 'Approve Promotions / Discounts'
+                          : 'Cannot Approve Discounts'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-neutral-400">{def.description}</p>
+                    <div className="text-[10px] text-neutral-500 font-mono">
+                      Add Expenses: {def.canAddExpenses ? 'Yes' : 'No'} · Approve Expenses:{' '}
+                      {def.canApproveExpenses ? 'Yes' : 'No'}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Tills / Registers Management (Plan Limit Enforcement) */}
           <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 space-y-2.5 mt-3">

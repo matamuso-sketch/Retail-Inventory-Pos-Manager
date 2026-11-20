@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MusoPosMark } from './MusoPosLogo';
 
 interface SplashScreenProps {
   onComplete: () => void;
@@ -40,7 +39,13 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     >
       <div className="flex flex-col items-center text-center space-y-4">
         <div className="p-2.5 rounded-3xl bg-emerald-950/30 border border-emerald-500/30 shadow-2xl shadow-emerald-950/50">
-          <MusoPosMark size={80} />
+          <img
+            src="/icon.png"
+            alt="App Logo"
+            width={80}
+            height={80}
+            className="w-20 h-20 rounded-2xl object-contain shrink-0"
+          />
         </div>
 
         <div className="space-y-1">

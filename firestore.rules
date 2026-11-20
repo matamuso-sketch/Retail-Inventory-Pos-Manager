@@ -35,7 +35,8 @@ service cloud.firestore {
       return subCol in [
         'staff', 'products', 'sales', 'customers', 'customerTxs',
         'suppliers', 'supplierTxs', 'purchaseOrders', 'grns',
-        'stockwalks', 'shifts', 'expenses'
+        'stockwalks', 'stockAdjustments', 'shifts', 'expenses', 'expenseCodes',
+        'departments', 'promotions', 'quotations', 'heldSales'
       ];
     }
 
@@ -82,7 +83,7 @@ service cloud.firestore {
 
     match /shops/{shopId} {
       allow get: if isValidId(shopId) && isVerifiedUser() &&
-        (resource.data.ownerUid == request.auth.uid || isShopMember(shopId));
+        (resource == null || resource.data.ownerUid == request.auth.uid || isShopMember(shopId));
       allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
       allow create: if isValidId(shopId) && isVerifiedUser() &&
         request.resource.data.ownerUid == request.auth.uid &&
