@@ -8,7 +8,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -39,23 +39,11 @@ jobs:
           npx capacitor-assets generate --android --iconBackgroundColor '#00A651' --splashBackgroundColor '#00A651'
           node scripts/setup-android-branding.mjs
           npx cap sync android
-      - name: Fix duplicate Kotlin
-        run: |
-          cat >> android/app/build.gradle <<'EOF'
-
-          configurations.all {
-              resolutionStrategy.eachDependency { details ->
-                  if (details.requested.group == 'org.jetbrains.kotlin') {
-                      details.useVersion '1.8.22'
-                  }
-              }
-          }
-          EOF
       - name: Build APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: retail-pos-apk

@@ -48,7 +48,7 @@ if (fs.existsSync(stringsPath)) {
   fs.writeFileSync(stringsPath, stringsXml, 'utf8');
 }
 
-// 3. Ensure ic_launcher_background.xml & colors.xml use #00A651
+// 3. Ensure ic_launcher_background.xml & colors.xml use #00A651 (no duplicate color names across files)
 const bgColorXml = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#00A651</color>
@@ -62,12 +62,12 @@ const colorsXml = `<?xml version="1.0" encoding="utf-8"?>
     <color name="colorPrimary">#00A651</color>
     <color name="colorPrimaryDark">#008E45</color>
     <color name="colorAccent">#00A651</color>
-    <color name="ic_launcher_background">#00A651</color>
     <color name="splash_background">#00A651</color>
 </resources>
 `;
 if (fs.existsSync(colorsPath)) {
   let existing = fs.readFileSync(colorsPath, 'utf8');
+  existing = existing.replace(/\s*<color name="ic_launcher_background">[^<]*<\/color>/g, '');
   const ensureColor = (name, value) => {
     const re = new RegExp(`<color name="${name}">[^<]*</color>`);
     if (re.test(existing)) {
@@ -79,7 +79,6 @@ if (fs.existsSync(colorsPath)) {
       );
     }
   };
-  ensureColor('ic_launcher_background', '#00A651');
   ensureColor('splash_background', '#00A651');
   ensureColor('colorPrimary', '#00A651');
   ensureColor('colorPrimaryDark', '#008E45');
@@ -142,9 +141,6 @@ const v31StylesXml = isSplashThemeParent
   ? `<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
-        <item name="android:windowSplashScreenBackground">@color/splash_background</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_foreground</item>
-        <item name="android:windowSplashScreenIconBackgroundColor">@color/ic_launcher_background</item>
         <item name="windowSplashScreenBackground">@color/splash_background</item>
         <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_foreground</item>
         <item name="windowSplashScreenIconBackgroundColor">@color/ic_launcher_background</item>
