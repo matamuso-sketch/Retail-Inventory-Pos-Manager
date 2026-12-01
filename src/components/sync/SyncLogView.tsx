@@ -75,11 +75,13 @@ export const SyncLogView: React.FC = () => {
             />
             <span>
               {!isOnline
-                ? `Offline · ${pendingSync.length} items queued locally`
+                ? pendingSync.length > 0
+                  ? `${pendingSync.length} items waiting to sync - Tap to Sync Now`
+                  : 'Offline · All items synced'
                 : isSyncing
                 ? 'Syncing with Cloud...'
                 : pendingSync.length > 0
-                ? `Syncing · ${pendingSync.length} items waiting`
+                ? `${pendingSync.length} items waiting to sync - Tap to Sync Now`
                 : 'Online · Synced'}
             </span>
           </div>
@@ -121,16 +123,33 @@ export const SyncLogView: React.FC = () => {
 
       {/* Pending Queue */}
       {pendingSync.length > 0 && (
-        <div className="bg-neutral-900 border border-amber-800/60 rounded-xl p-3 space-y-1.5 text-[12px]">
-          <div className="font-bold text-amber-300">
-            Waiting to Sync ({pendingSync.length})
-          </div>
-          {pendingSync.slice(0, 6).map((item) => (
-            <div key={item.id} className="flex justify-between text-neutral-300">
-              <span className="truncate">{item.summary}</span>
-              <span className="font-mono text-[11px] text-neutral-500">{item.entityType}</span>
+        <div className="bg-neutral-900 border border-amber-800/60 rounded-xl p-3 space-y-2 text-[12px]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="font-bold text-amber-300">
+              {pendingSync.length} items waiting to sync - Tap to Sync Now
             </div>
-          ))}
+            <button
+              type="button"
+              onClick={handleManualSync}
+              disabled={isSyncing}
+              className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-neutral-950 font-black text-[11px] cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              {isSyncing ? 'Syncing...' : 'Sync Now'}
+            </button>
+          </div>
+          <div className="max-h-72 overflow-y-auto divide-y divide-neutral-800/70">
+            {pendingSync.map((item, idx) => (
+              <div key={item.id} className="py-1.5 flex items-center justify-between gap-2 text-neutral-300">
+                <span className="truncate">
+                  <span className="text-neutral-500 font-mono mr-1.5">{idx + 1}.</span>
+                  {item.summary}
+                </span>
+                <span className="font-mono text-[10px] text-neutral-400 shrink-0">
+                  {item.entityType}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { FileDown, FileSpreadsheet, Printer, Scale } from 'lucide-react';
+import { Scale } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
 import {
   BalancesEntityType,
@@ -8,7 +8,9 @@ import {
   computeSummarisedBalanceReport,
 } from '../../utils/balancesReport';
 import {
+  downloadBalancesIndividualToCsv,
   downloadBalancesIndividualToExcel,
+  downloadBalancesSummarisedToCsv,
   downloadBalancesSummarisedToExcel,
 } from '../../utils/excelExport';
 import { formatUsd } from '../../utils/packUtils';
@@ -17,12 +19,19 @@ import {
   downloadBalancesSummarisedPdf,
 } from '../../utils/pdfExport';
 import { getMonthStartLocalDateKey, getTodayLocalDateKey } from '../../utils/stockReport';
+import { ReportExportBar } from './ReportExportBar';
+
+import { DEFAULT_CATEGORIES } from '../../types/retail';
 
 interface BalancesReportViewProps {
   embedded?: boolean;
+  fixedEntityType?: BalancesEntityType;
 }
 
-export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded = false }) => {
+export const BalancesReportView: React.FC<BalancesReportViewProps> = ({
+  embedded = false,
+  fixedEntityType,
+}) => {
   const {
     customers,
     suppliers,
@@ -30,44 +39,62 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
     customerTransactions,
     grns,
     supplierTransactions,
+    products,
+    departments,
     shopProfile,
   } = useRetail();
 
-  const [entityType, setEntityType] = useState<BalancesEntityType>('CUSTOMER');
+  const [entityType, setEntityType] = useState<BalancesEntityType>(fixedEntityType || 'CUSTOMER');
   const [viewMode, setViewMode] = useState<BalancesViewMode>('SUMMARISED');
   const [dateFrom, setDateFrom] = useState<string>(() => getMonthStartLocalDateKey());
   const [dateTo, setDateTo] = useState<string>(() => getTodayLocalDateKey());
+  const [departmentFilter, setDepartmentFilter] = useState<string>('ALL');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
 
-  const activeList = entityType === 'CUSTOMER' ? customers : suppliers;
+  const effectiveEntityType = fixedEntityType || entityType;
+
+  const departmentOptions = useMemo(() => {
+    const set = new Set<string>([
+      ...departments.map((d) => d.name),
+      ...products.map((p) => p.category || 'Other'),
+      ...DEFAULT_CATEGORIES,
+    ]);
+    return Array.from(set).filter(Boolean).sort();
+  }, [departments, products]);
+
+  const activeList = effectiveEntityType === 'CUSTOMER' ? customers : suppliers;
   const effectiveEntityId = useMemo(() => {
-    const chosen = entityType === 'CUSTOMER' ? selectedCustomerId : selectedSupplierId;
+    const chosen = effectiveEntityType === 'CUSTOMER' ? selectedCustomerId : selectedSupplierId;
     if (chosen && activeList.some((x) => x.id === chosen)) return chosen;
     return activeList[0]?.id || '';
-  }, [entityType, selectedCustomerId, selectedSupplierId, activeList]);
+  }, [effectiveEntityType, selectedCustomerId, selectedSupplierId, activeList]);
 
   const summarisedReport = useMemo(
     () =>
       computeSummarisedBalanceReport({
-        entityType,
+        entityType: effectiveEntityType,
         customers,
         suppliers,
         sales,
         customerTransactions,
         grns,
         supplierTransactions,
+        products,
+        departmentFilter,
         dateFrom,
         dateTo,
       }),
     [
-      entityType,
+      effectiveEntityType,
       customers,
       suppliers,
       sales,
       customerTransactions,
       grns,
       supplierTransactions,
+      products,
+      departmentFilter,
       dateFrom,
       dateTo,
     ]
@@ -76,7 +103,7 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
   const individualReport = useMemo(() => {
     if (!effectiveEntityId) return null;
     return computeIndividualBalanceReport({
-      entityType,
+      entityType: effectiveEntityType,
       entityId: effectiveEntityId,
       customers,
       suppliers,
@@ -84,11 +111,13 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
       customerTransactions,
       grns,
       supplierTransactions,
+      products,
+      departmentFilter,
       dateFrom,
       dateTo,
     });
   }, [
-    entityType,
+    effectiveEntityType,
     effectiveEntityId,
     customers,
     suppliers,
@@ -96,32 +125,38 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
     customerTransactions,
     grns,
     supplierTransactions,
+    products,
+    departmentFilter,
     dateFrom,
     dateTo,
   ]);
 
-  const handlePrint = () => {
-    window.print();
-  };
-
   const handlePdf = () => {
     if (viewMode === 'INDIVIDUAL' && individualReport) {
-      downloadBalancesIndividualPdf(individualReport, shopProfile);
-    } else if (viewMode === 'SUMMARISED') {
-      downloadBalancesSummarisedPdf(summarisedReport, shopProfile);
+      return downloadBalancesIndividualPdf(individualReport, shopProfile);
     }
+    return downloadBalancesSummarisedPdf(summarisedReport, shopProfile);
   };
 
   const handleExcel = () => {
     if (viewMode === 'INDIVIDUAL' && individualReport) {
-      downloadBalancesIndividualToExcel(individualReport, shopProfile.shopName || 'Muso Pos');
-    } else if (viewMode === 'SUMMARISED') {
-      downloadBalancesSummarisedToExcel(summarisedReport, shopProfile.shopName || 'Muso Pos');
+      return downloadBalancesIndividualToExcel(
+        individualReport,
+        shopProfile.shopName || 'Muso Pos'
+      );
     }
+    return downloadBalancesSummarisedToExcel(summarisedReport, shopProfile.shopName || 'Muso Pos');
   };
 
-  const canExport =
-    viewMode === 'SUMMARISED' ? summarisedReport.rows.length > 0 : Boolean(individualReport);
+  const handleCsv = () => {
+    if (viewMode === 'INDIVIDUAL' && individualReport) {
+      return downloadBalancesIndividualToCsv(
+        individualReport,
+        shopProfile.shopName || 'Muso Pos'
+      );
+    }
+    return downloadBalancesSummarisedToCsv(summarisedReport, shopProfile.shopName || 'Muso Pos');
+  };
 
   return (
     <div className="space-y-3">
@@ -143,28 +178,30 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
       <div className="hidden print:block border-b border-black pb-2 mb-3 text-black">
         <div className="text-lg font-extrabold">{shopProfile.shopName || 'Muso Pos'}</div>
         <div className="text-xs">
-          {entityType === 'CUSTOMER' ? 'Customer' : 'Supplier'}{' '}
+          {effectiveEntityType === 'CUSTOMER' ? 'Customer' : 'Supplier'}{' '}
           {viewMode === 'INDIVIDUAL' && individualReport
             ? `Balance Statement — ${individualReport.entityName}`
             : 'Balances Summary'}{' '}
-          · Period: {dateFrom || 'Start'} to {dateTo || 'Today'}
+          · Period: {dateFrom || 'Start'} to {dateTo || 'Today'} · Dept: {departmentFilter}
         </div>
       </div>
 
       {/* Filters */}
       <div className="print:hidden bg-neutral-900 border border-neutral-800 rounded-2xl p-3 space-y-2.5 text-[12px]">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <div>
-            <label className="text-[11px] text-neutral-400 font-semibold block mb-1">Type</label>
-            <select
-              value={entityType}
-              onChange={(e) => setEntityType(e.target.value as BalancesEntityType)}
-              className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-semibold"
-            >
-              <option value="CUSTOMER">Customer</option>
-              <option value="SUPPLIER">Supplier</option>
-            </select>
-          </div>
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          {!fixedEntityType && (
+            <div>
+              <label className="text-[11px] text-neutral-400 font-semibold block mb-1">Type</label>
+              <select
+                value={effectiveEntityType}
+                onChange={(e) => setEntityType(e.target.value as BalancesEntityType)}
+                className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-semibold"
+              >
+                <option value="CUSTOMER">Customer</option>
+                <option value="SUPPLIER">Supplier</option>
+              </select>
+            </div>
+          )}
 
           <div>
             <label className="text-[11px] text-neutral-400 font-semibold block mb-1">
@@ -203,17 +240,35 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
               className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
             />
           </div>
+
+          <div>
+            <label className="text-[11px] text-neutral-400 font-semibold block mb-1">
+              Department
+            </label>
+            <select
+              value={departmentFilter}
+              onChange={(e) => setDepartmentFilter(e.target.value)}
+              className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white"
+            >
+              <option value="ALL">All Departments</option>
+              {departmentOptions.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {viewMode === 'INDIVIDUAL' && (
           <div>
             <label className="text-[11px] text-neutral-400 font-semibold block mb-1">
-              Select {entityType === 'CUSTOMER' ? 'Customer' : 'Supplier'}
+              Select {effectiveEntityType === 'CUSTOMER' ? 'Customer' : 'Supplier'}
             </label>
             <select
               value={effectiveEntityId}
               onChange={(e) =>
-                entityType === 'CUSTOMER'
+                effectiveEntityType === 'CUSTOMER'
                   ? setSelectedCustomerId(e.target.value)
                   : setSelectedSupplierId(e.target.value)
               }
@@ -221,7 +276,7 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
             >
               {activeList.length === 0 ? (
                 <option value="">
-                  No {entityType === 'CUSTOMER' ? 'customers' : 'suppliers'} found
+                  No {effectiveEntityType === 'CUSTOMER' ? 'customers' : 'suppliers'} found
                 </option>
               ) : (
                 activeList.map((item) => (
@@ -234,34 +289,12 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          <button
-            type="button"
-            disabled={!canExport}
-            onClick={handlePrint}
-            className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>Print</span>
-          </button>
-          <button
-            type="button"
-            disabled={!canExport}
-            onClick={handlePdf}
-            className="min-h-[36px] px-3 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <FileDown className="w-3.5 h-3.5" />
-            <span>Save as PDF</span>
-          </button>
-          <button
-            type="button"
-            disabled={!canExport}
-            onClick={handleExcel}
-            className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 border border-emerald-700/60 disabled:opacity-40 text-emerald-300 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>Save as Excel</span>
-          </button>
+        <div className="pt-0.5">
+          <ReportExportBar
+            onExportPdf={handlePdf}
+            onExportExcel={handleExcel}
+            onExportCsv={handleCsv}
+          />
         </div>
       </div>
 
@@ -270,7 +303,7 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
         <div className="space-y-2.5">
           {!individualReport ? (
             <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 text-center text-[13px] text-neutral-400">
-              No {entityType === 'CUSTOMER' ? 'customer' : 'supplier'} selected or available.
+              No {effectiveEntityType === 'CUSTOMER' ? 'customer' : 'supplier'} selected or available.
             </div>
           ) : (
             <>
@@ -286,7 +319,7 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
                 </div>
                 <div className="bg-neutral-900 print:bg-white border border-neutral-800 print:border-black rounded-xl p-2.5">
                   <div className="text-neutral-400 print:text-black text-[11px]">
-                    {entityType === 'CUSTOMER' ? 'Total Invoices / Sales' : 'Total GRVs Billed'}
+                    {effectiveEntityType === 'CUSTOMER' ? 'Total Invoices / Sales' : 'Total GRVs Billed'}
                   </div>
                   <div className="font-mono font-extrabold text-[15px] text-amber-400 print:text-black">
                     {formatUsd(individualReport.totalIn)}
@@ -294,7 +327,7 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
                 </div>
                 <div className="bg-neutral-900 print:bg-white border border-neutral-800 print:border-black rounded-xl p-2.5">
                   <div className="text-neutral-400 print:text-black text-[11px]">
-                    {entityType === 'CUSTOMER' ? 'Total Payments / Deposits' : 'Total Paid'}
+                    {effectiveEntityType === 'CUSTOMER' ? 'Total Payments / Deposits' : 'Total Paid'}
                   </div>
                   <div className="font-mono font-extrabold text-[15px] text-emerald-400 print:text-black">
                     {formatUsd(individualReport.totalOut)}
@@ -319,7 +352,7 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
                       <th className="py-2.5 px-3">Ref / Invoice</th>
                       <th className="py-2.5 px-3">Details</th>
                       <th className="py-2.5 px-3 text-right">
-                        {entityType === 'CUSTOMER' ? 'Invoiced (+)' : 'GRV (+)'}
+                        {effectiveEntityType === 'CUSTOMER' ? 'Invoiced (+)' : 'GRV (+)'}
                       </th>
                       <th className="py-2.5 px-3 text-right">Paid (-)</th>
                       <th className="py-2.5 px-3 text-right">Balance</th>
@@ -358,7 +391,12 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
                             {line.reference || '-'}
                           </td>
                           <td className="py-2 px-3 font-sans text-neutral-400 print:text-black">
-                            {line.description}
+                            <div>{line.description}</div>
+                            {line.note && (
+                              <div className="text-[11px] text-amber-300/90 print:text-neutral-800 mt-0.5">
+                                Note: {line.note}
+                              </div>
+                            )}
                           </td>
                           <td className="py-2 px-3 text-right text-amber-400 print:text-black">
                             {line.inAmount > 0 ? formatUsd(line.inAmount) : '-'}
@@ -401,7 +439,7 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
             <thead className="bg-neutral-950 print:bg-neutral-100 text-neutral-400 print:text-black border-b border-neutral-800 print:border-black">
               <tr>
                 <th className="py-2.5 px-3">
-                  {entityType === 'CUSTOMER' ? 'Customer' : 'Supplier'}
+                  {effectiveEntityType === 'CUSTOMER' ? 'Customer' : 'Supplier'}
                 </th>
                 <th className="py-2.5 px-3 text-right">Opening</th>
                 <th className="py-2.5 px-3 text-right">Total In</th>
@@ -416,7 +454,7 @@ export const BalancesReportView: React.FC<BalancesReportViewProps> = ({ embedded
                     colSpan={5}
                     className="py-6 px-3 text-center font-sans text-neutral-400 print:text-black"
                   >
-                    No {entityType === 'CUSTOMER' ? 'customers' : 'suppliers'} found.
+                    No {effectiveEntityType === 'CUSTOMER' ? 'customers' : 'suppliers'} found.
                   </td>
                 </tr>
               ) : (

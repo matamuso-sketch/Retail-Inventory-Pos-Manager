@@ -1,11 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  FileDown,
-  FileSpreadsheet,
+  Barcode,
   PackageCheck,
   Plus,
-  Printer,
   Trash2,
   X,
 } from 'lucide-react';
@@ -20,12 +18,15 @@ import {
   formatUsd,
   getOrderGrvUnitOptions,
   isDecimalUom,
+  normalizeUomDisplay,
   round2,
   round4,
   roundQtyForUom,
 } from '../../utils/packUtils';
 import { downloadGrnPdf } from '../../utils/pdfExport';
 import { toLocalDateKey } from '../../utils/stockReport';
+import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
+import { FixedTotalsBar } from '../common/FixedTotalsBar';
 import {
   EMPTY_SEARCH_FILTERS,
   PaginationBar,
@@ -33,10 +34,13 @@ import {
   SearchPanel,
 } from '../common/SearchPanel';
 import { ProductModal } from '../inventory/ProductModal';
+import { HelpManualButton } from '../legal/PublicLegalManualPages';
+import { ReportExportBar } from '../reports/ReportExportBar';
 
 const PAGE_SIZE = 10;
 
 interface EditableGrnLine extends GrnLine {
+  qtyInput: string;
   markupInput: string;
   sellingInput: string;
 }
@@ -74,13 +78,16 @@ export const GrnManager: React.FC = () => {
   const [packCostInput, setPackCostInput] = useState('');
   const [lines, setLines] = useState<EditableGrnLine[]>([]);
   const [isNewProdOpen, setIsNewProdOpen] = useState(false);
+  const [newProdInitialBarcode, setNewProdInitialBarcode] = useState('');
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [notFoundBarcode, setNotFoundBarcode] = useState<string | null>(null);
+  const qtyInputRef = useRef<HTMLInputElement>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [limitUpgradePrompt, setLimitUpgradePrompt] = useState<string | null>(null);
 
-  // Search Panel state (do NOT show full list on load)
+  // Live Search state
   const [draftFilters, setDraftFilters] = useState<SearchFilterState>(EMPTY_SEARCH_FILTERS);
-  const [appliedFilters, setAppliedFilters] = useState<SearchFilterState | null>(null);
   const [page, setPage] = useState(1);
 
   // Detail modal
@@ -104,25 +111,24 @@ export const GrnManager: React.FC = () => {
   }, [departments, products]);
 
   const filteredGrns = useMemo(() => {
-    if (!appliedFilters) return [];
-    const q = appliedFilters.query.trim().toLowerCase();
+    const q = draftFilters.query.trim().toLowerCase();
     return grns.filter((g) => {
       const dateKey = toLocalDateKey(g.createdAt);
-      if (appliedFilters.dateFrom && dateKey < appliedFilters.dateFrom) return false;
-      if (appliedFilters.dateTo && dateKey > appliedFilters.dateTo) return false;
+      if (draftFilters.dateFrom && dateKey < draftFilters.dateFrom) return false;
+      if (draftFilters.dateTo && dateKey > draftFilters.dateTo) return false;
 
-      if (appliedFilters.status !== 'ALL' && g.paymentType !== appliedFilters.status) {
+      if (draftFilters.status !== 'ALL' && g.paymentType !== draftFilters.status) {
         return false;
       }
 
-      if (appliedFilters.partyId !== 'ALL' && g.supplierId !== appliedFilters.partyId) {
+      if (draftFilters.partyId !== 'ALL' && g.supplierId !== draftFilters.partyId) {
         return false;
       }
 
-      if (appliedFilters.department !== 'ALL') {
+      if (draftFilters.department !== 'ALL') {
         const hasDept = g.items.some(
           (it) =>
-            (productMap.get(it.productId)?.category || '').trim() === appliedFilters.department
+            (productMap.get(it.productId)?.category || '').trim() === draftFilters.department
         );
         if (!hasDept) return false;
       }
@@ -143,24 +149,27 @@ export const GrnManager: React.FC = () => {
 
       return true;
     });
-  }, [appliedFilters, grns, productMap]);
+  }, [draftFilters, grns, productMap]);
 
   const pagedGrns = useMemo(() => {
     const start = (page - 1) * PAGE_SIZE;
     return filteredGrns.slice(start, start + PAGE_SIZE);
   }, [filteredGrns, page]);
 
-  const handleOpenNewProduct = () => {
+  const handleOpenNewProduct = (prefillBarcode = '') => {
     const limit = checkProductLimit();
     if (!limit.allowed) {
       setLimitUpgradePrompt(limit.upgradeMessage || 'Product limit reached.');
       return;
     }
     setLimitUpgradePrompt(null);
+    setNewProdInitialBarcode(prefillBarcode);
     setIsNewProdOpen(true);
   };
 
-  const openPos = purchaseOrders.filter((p) => p.status !== 'RECEIVED');
+  const openPos = purchaseOrders.filter(
+    (p) => p.status !== 'RECEIVED' && p.status !== 'CANCELLED'
+  );
 
   const toEditableLine = (base: GrnLine): EditableGrnLine => {
     const selling = round2(Number(base.sellingPrice) || 0);
@@ -172,6 +181,7 @@ export const GrnManager: React.FC = () => {
       ...base,
       sellingPrice: selling,
       markupPct: markup,
+      qtyInput: String(base.displayQty ?? base.qtyPacks),
       markupInput: markup.toFixed(1),
       sellingInput: selling.toFixed(2),
     };
@@ -269,6 +279,39 @@ export const GrnManager: React.FC = () => {
     ]);
   };
 
+  const selectProductForReceive = (found: Product) => {
+    setSelectedProdId(found.id);
+    const opts = getOrderGrvUnitOptions(found);
+    const defUnit = opts.find((u) => u.unitName === 'Packs') || opts[0];
+    setSelectedUnitId(defUnit?.id || '');
+    const defCost =
+      defUnit && defUnit.conversionFactor === found.packSize && found.packCost > 0
+        ? found.packCost
+        : round2(found.unitCost * (defUnit?.conversionFactor || 1));
+    setPackCostInput(String(defCost));
+    setQtyPacks('1');
+  };
+
+  const handleBarcodeDetected = (code: string) => {
+    const clean = code.trim();
+    if (!clean) return;
+    const found = products.find(
+      (p) =>
+        (p.barcode && p.barcode.toLowerCase() === clean.toLowerCase()) ||
+        (p.sku && p.sku.toLowerCase() === clean.toLowerCase())
+    );
+    if (!found) {
+      setNotFoundBarcode(clean);
+      return;
+    }
+    selectProductForReceive(found);
+    setBanner(`Found "${found.name}" — enter Qty and tap Add.`);
+    setTimeout(() => {
+      qtyInputRef.current?.focus();
+      qtyInputRef.current?.select();
+    }, 80);
+  };
+
   const handleAddLine = () => {
     const prod = products.find((p) => p.id === selectedProdId);
     if (!prod) return;
@@ -292,13 +335,23 @@ export const GrnManager: React.FC = () => {
         const prod = productMap.get(l.productId);
         const unitLabel = l.unitName || 'Packs';
         const allowsDec = isDecimalUom(unitLabel);
-        const raw = Number(rawPacks) || (allowsDec ? 0.01 : 1);
+        if (
+          rawPacks === '' ||
+          (allowsDec && (rawPacks.endsWith('.') || rawPacks === '0'))
+        ) {
+          return { ...l, qtyInput: rawPacks };
+        }
+        const raw = Number(rawPacks);
+        if (!Number.isFinite(raw) || raw <= 0) {
+          return { ...l, qtyInput: rawPacks };
+        }
         const displayQty = allowsDec
           ? Math.max(0.01, Math.round(raw * 1000) / 1000)
-          : Math.max(1, Math.floor(raw));
+          : Math.max(1, Math.round(raw));
         const factor = Math.max(0.001, Number(l.conversionFactor || l.packSize) || 1);
         return {
           ...l,
+          qtyInput: allowsDec ? rawPacks : String(displayQty),
           qtyPacks: displayQty,
           displayQty,
           qtyUnits: roundQtyForUom(displayQty * factor, prod?.baseUnit),
@@ -417,8 +470,8 @@ export const GrnManager: React.FC = () => {
     ? computeGrossProfitStats(previewUnitCost, selectedProduct.sellingPrice)
     : null;
 
-  const handleSubmitGrv = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmitGrv = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setFormError(null);
     if (!invoiceNumber.trim()) {
       setFormError('Invoice Number required to post GRV');
@@ -433,11 +486,13 @@ export const GrnManager: React.FC = () => {
       return;
     }
 
-    const cleanLines: GrnLine[] = lines.map(({ markupInput: _m, sellingInput: _s, ...rest }) => ({
-      ...rest,
-      sellingPrice: round2(Number(rest.sellingPrice) || 0),
-      markupPct: computeMarkupPct(rest.unitCost, round2(Number(rest.sellingPrice) || 0)),
-    }));
+    const cleanLines: GrnLine[] = lines.map(
+      ({ qtyInput: _q, markupInput: _m, sellingInput: _s, ...rest }) => ({
+        ...rest,
+        sellingPrice: round2(Number(rest.sellingPrice) || 0),
+        markupPct: computeMarkupPct(rest.unitCost, round2(Number(rest.sellingPrice) || 0)),
+      })
+    );
 
     const supp = suppliers.find((s) => s.id === supplierId);
     try {
@@ -489,23 +544,22 @@ export const GrnManager: React.FC = () => {
 
   return (
     <>
-      <div className={detailGrn ? 'space-y-3 print:hidden' : 'space-y-3'}>
-        <div className="flex items-center justify-between gap-2">
+      <div
+        className={`${
+          detailGrn ? 'print:hidden ' : ''
+        }flex flex-col h-screen max-h-full print:h-auto print:overflow-visible`}
+      >
+        <div className="shrink-0 flex items-center justify-between gap-2 pb-2">
           <div>
             <h1 className="text-[18px] font-bold text-white">Receive Stock (GRV)</h1>
             <p className="text-[12px] text-neutral-400">
-              Adjust Markup % &amp; New Selling Price, update stock in units, and close linked Orders
+              Scan barcode or select products, adjust Markup % &amp; Selling Price, and post stock
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleOpenNewProduct}
-            className="h-9 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Create New Product</span>
-          </button>
+          <HelpManualButton sectionId="stock-grv" />
         </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-0.5 pb-3">
 
         {limitUpgradePrompt && (
           <div className="bg-amber-950/60 border border-amber-700 text-amber-200 rounded-xl px-3 py-2 text-[12px] flex justify-between items-center gap-2">
@@ -602,110 +656,133 @@ export const GrnManager: React.FC = () => {
 
           {/* Add Received Item */}
           <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[12px] font-bold text-neutral-300">Received Items</span>
-              <button
-                type="button"
-                onClick={handleOpenNewProduct}
-                className="text-[12px] font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
-              >
-                + Create New Product
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsScannerOpen(true)}
+                  className="px-2.5 py-1 bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-100 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Barcode className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Scan Barcode</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenNewProduct('')}
+                  className="text-[12px] font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>New Product</span>
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-              <select
-                value={selectedProdId}
-                onChange={(e) => {
-                  const pid = e.target.value;
-                  setSelectedProdId(pid);
-                  const found = products.find((p) => p.id === pid);
-                  if (found) {
-                    const opts = getOrderGrvUnitOptions(found);
-                    const defUnit = opts.find((u) => u.unitName === 'Packs') || opts[0];
-                    setSelectedUnitId(defUnit?.id || '');
-                    const defCost =
-                      defUnit && defUnit.conversionFactor === found.packSize && found.packCost > 0
-                        ? found.packCost
-                        : round2(found.unitCost * (defUnit?.conversionFactor || 1));
-                    setPackCostInput(String(defCost));
-                  } else {
-                    setSelectedUnitId('');
-                    setPackCostInput('');
-                  }
-                }}
-                className="sm:col-span-4 min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white"
-              >
-                <option value="">Select product received...</option>
-                {products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.baseUnit || 'Units'})
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={activeGrvUnit?.id || ''}
-                disabled={!selectedProduct}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setSelectedUnitId(nextId);
-                  const chosen = selectedProdUnits.find((u) => u.id === nextId);
-                  if (selectedProduct && chosen) {
-                    const defCost =
-                      chosen.conversionFactor === selectedProduct.packSize &&
-                      selectedProduct.packCost > 0
-                        ? selectedProduct.packCost
-                        : round2(selectedProduct.unitCost * chosen.conversionFactor);
-                    setPackCostInput(String(defCost));
-                  }
-                }}
-                className="sm:col-span-2 min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2 text-[12px] text-white disabled:opacity-50"
-              >
-                {!selectedProduct ? (
-                  <option value="">Unit</option>
-                ) : (
-                  selectedProdUnits.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.unitName} ({u.conversionFactor} {selectedProduct.baseUnit || 'u'})
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+              <div className="sm:col-span-4">
+                <label className="text-[10px] text-neutral-400 font-semibold block mb-0.5">
+                  Product
+                </label>
+                <select
+                  value={selectedProdId}
+                  onChange={(e) => {
+                    const pid = e.target.value;
+                    const found = products.find((p) => p.id === pid);
+                    if (found) {
+                      selectProductForReceive(found);
+                    } else {
+                      setSelectedProdId('');
+                      setSelectedUnitId('');
+                      setPackCostInput('');
+                    }
+                  }}
+                  className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white"
+                >
+                  <option value="">Select product received...</option>
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
                     </option>
-                  ))
-                )}
-              </select>
+                  ))}
+                </select>
+              </div>
 
-              <input
-                type="number"
-                step={activeGrvUnit && isDecimalUom(activeGrvUnit.unitName) ? '0.01' : '1'}
-                min={activeGrvUnit && isDecimalUom(activeGrvUnit.unitName) ? '0.01' : '1'}
-                value={qtyPacks}
-                onChange={(e) => setQtyPacks(e.target.value)}
-                placeholder="Qty"
-                className="sm:col-span-2 min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white font-mono"
-              />
+              {selectedProduct && selectedProdUnits.length > 0 && (
+                <div className="sm:col-span-2">
+                  <label className="text-[10px] text-neutral-400 font-semibold block mb-0.5">
+                    Unit
+                  </label>
+                  <select
+                    value={activeGrvUnit?.id || ''}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedUnitId(nextId);
+                      const chosen = selectedProdUnits.find((u) => u.id === nextId);
+                      if (selectedProduct && chosen) {
+                        const defCost =
+                          chosen.conversionFactor === selectedProduct.packSize &&
+                          selectedProduct.packCost > 0
+                            ? selectedProduct.packCost
+                            : round2(selectedProduct.unitCost * chosen.conversionFactor);
+                        setPackCostInput(String(defCost));
+                      }
+                    }}
+                    className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2 text-[12px] text-white"
+                  >
+                    {selectedProdUnits.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.unitName} ({u.conversionFactor}x)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={packCostInput}
-                onChange={(e) => setPackCostInput(e.target.value)}
-                placeholder="Unit Cost"
-                className="sm:col-span-2 min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white font-mono"
-              />
+              <div className="sm:col-span-2">
+                <label className="text-[10px] text-neutral-400 font-semibold block mb-0.5">
+                  Qty Received ({normalizeUomDisplay(activeGrvUnit?.unitName || selectedProduct?.baseUnit)})
+                </label>
+                <input
+                  ref={qtyInputRef}
+                  type="number"
+                  step={activeGrvUnit && isDecimalUom(activeGrvUnit.unitName) ? '0.01' : '1'}
+                  min={activeGrvUnit && isDecimalUom(activeGrvUnit.unitName) ? '0.01' : '1'}
+                  value={qtyPacks}
+                  onChange={(e) => setQtyPacks(e.target.value)}
+                  placeholder="Qty"
+                  className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white font-mono"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="text-[10px] text-neutral-400 font-semibold block mb-0.5">
+                  Cost / {normalizeUomDisplay(activeGrvUnit?.unitName)} ($)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={packCostInput}
+                  onChange={(e) => setPackCostInput(e.target.value)}
+                  placeholder="Cost $"
+                  className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white font-mono"
+                />
+              </div>
 
               <button
                 type="button"
+                disabled={!selectedProduct}
                 onClick={handleAddLine}
-                className="sm:col-span-2 min-h-[38px] bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl text-[12px] font-bold cursor-pointer"
+                className="sm:col-span-2 min-h-[38px] bg-neutral-800 hover:bg-neutral-700 disabled:opacity-50 text-white rounded-xl text-[12px] font-bold cursor-pointer"
               >
-                Add
+                Add Line
               </button>
             </div>
 
             {selectedProduct && previewGp && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-neutral-800 text-[11px] font-mono">
                 <span className="text-neutral-400">
-                  Cost / {selectedProduct.baseUnit || 'u'}:{' '}
+                  Cost / {normalizeUomDisplay(selectedProduct.baseUnit)}:{' '}
                   <span className="text-neutral-200">{formatUsd(previewUnitCost)}</span> · Selling:{' '}
                   <span className="text-white">{formatUsd(selectedProduct.sellingPrice)}</span>
                 </span>
@@ -719,7 +796,7 @@ export const GrnManager: React.FC = () => {
                   }`}
                 >
                   Gross Profit: {previewGp.grossProfitPct.toFixed(1)}% (
-                  {formatUsd(previewGp.grossProfitDollar)}/{selectedProduct.baseUnit || 'u'})
+                  {formatUsd(previewGp.grossProfitDollar)}/{normalizeUomDisplay(selectedProduct.baseUnit)})
                 </span>
               </div>
             )}
@@ -754,8 +831,8 @@ export const GrnManager: React.FC = () => {
                       <div className="min-w-0">
                         <div className="font-bold text-white truncate">{l.productName}</div>
                         <div className="text-neutral-400 font-mono text-[11px]">
-                          {l.displayQty ?? l.qtyPacks} {l.unitName || 'Packs'} (+{l.qtyUnits}{' '}
-                          {productMap.get(l.productId)?.baseUnit || 'u'}) · Line Total:{' '}
+                          {l.displayQty ?? l.qtyPacks} {normalizeUomDisplay(l.unitName || 'Packs')} (+{l.qtyUnits}{' '}
+                          {normalizeUomDisplay(productMap.get(l.productId)?.baseUnit)}) · Line Total:{' '}
                           <span className="text-emerald-400 font-bold">
                             {formatUsd(l.lineTotalUsd)}
                           </span>
@@ -780,21 +857,33 @@ export const GrnManager: React.FC = () => {
                     <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-end font-mono text-[11px]">
                       <div className="sm:col-span-2">
                         <label className="text-[10px] font-sans text-neutral-400 block mb-0.5">
-                          Qty ({l.unitName || 'Packs'})
+                          Qty ({normalizeUomDisplay(l.unitName || 'Packs')})
                         </label>
                         <input
                           type="number"
                           step={isDecimalUom(l.unitName || 'Packs') ? '0.01' : '1'}
                           min={isDecimalUom(l.unitName || 'Packs') ? '0.01' : '1'}
-                          value={l.displayQty ?? l.qtyPacks}
+                          value={l.qtyInput}
                           onChange={(e) => updateLinePacks(idx, e.target.value)}
+                          onBlur={() => {
+                            const parsed = Number(l.qtyInput);
+                            if (!Number.isFinite(parsed) || parsed <= 0) {
+                              setLines((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx
+                                    ? { ...row, qtyInput: String(row.displayQty ?? row.qtyPacks) }
+                                    : row
+                                )
+                              );
+                            }
+                          }}
                           className="w-full min-h-[34px] bg-neutral-900 border border-neutral-700 rounded-lg px-2 text-white"
                         />
                       </div>
 
                       <div className="sm:col-span-2">
                         <label className="text-[10px] font-sans text-neutral-400 block mb-0.5">
-                          Cost / {l.unitName || 'Pack'} ($)
+                          Cost / {normalizeUomDisplay(l.unitName || 'Packs')} ($)
                         </label>
                         <input
                           type="number"
@@ -944,52 +1033,18 @@ export const GrnManager: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-neutral-800/80">
-            <div className="space-y-0.5">
-              <div className="text-[13px]">
-                <span className="text-neutral-400">GRV Total (Cost): </span>
-                <span className="font-mono font-extrabold text-emerald-400">
-                  {formatUsd(totalCostUsd)}
-                </span>
-              </div>
-              <div className="text-[12px]">
-                <span className="text-neutral-400">Total Gross Profit %: </span>
-                <span
-                  className={`font-mono font-extrabold ${
-                    grvGrossProfitPct > 0
-                      ? 'text-emerald-400'
-                      : grvGrossProfitPct < 0
-                      ? 'text-rose-400'
-                      : 'text-neutral-300'
-                  }`}
-                >
-                  {grvGrossProfitPct.toFixed(1)}%
-                </span>
-              </div>
-            </div>
-            <button
-              type="submit"
-              disabled={hasNegativeGpLine}
-              className="min-h-[40px] px-4 bg-emerald-600 hover:bg-emerald-500 disabled:bg-rose-900 disabled:opacity-70 text-white rounded-xl text-[13px] font-bold flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
-            >
-              <PackageCheck className="w-4 h-4" />
-              <span>Post GRV &amp; Add Stock</span>
-            </button>
-          </div>
         </form>
 
-        {/* Search Panel (Do NOT show full list on load) */}
+        {/* Live Search Panel */}
         <SearchPanel
           title="Search Received Vouchers (GRVs)"
           filters={draftFilters}
-          onChange={setDraftFilters}
-          onSearch={() => {
-            setAppliedFilters({ ...draftFilters });
+          onChange={(next) => {
+            setDraftFilters(next);
             setPage(1);
           }}
           onClear={() => {
             setDraftFilters(EMPTY_SEARCH_FILTERS);
-            setAppliedFilters(null);
             setPage(1);
           }}
           statusOptions={[
@@ -1000,67 +1055,148 @@ export const GrnManager: React.FC = () => {
           departmentOptions={departmentOptions}
           partyLabel="Supplier"
           partyOptions={suppliers.map((s) => ({ value: s.id, label: s.name }))}
-          searchPlaceholder="Search GRV #, Invoice #, Reference #, Supplier, Product..."
+          searchPlaceholder="Search GRV #, Supplier, Product..."
         />
 
-        {/* Paginated Results shown ONLY after Search clicked */}
-        {appliedFilters !== null && (
-          <div className="space-y-2">
-            <PaginationBar
-              totalResults={filteredGrns.length}
-              page={page}
-              pageSize={PAGE_SIZE}
-              onPageChange={setPage}
-            />
+        {/* Live GRV Results */}
+        <div className="space-y-2">
+          <PaginationBar
+            totalResults={filteredGrns.length}
+            page={page}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPage}
+          />
 
-            {pagedGrns.length === 0 ? (
-              <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 text-center text-[12px] text-neutral-400">
-                No GRVs match your search filters.
-              </div>
-            ) : (
-              pagedGrns.map((g) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  onClick={() => setDetailGrn(g)}
-                  className="w-full text-left bg-neutral-900 hover:bg-neutral-800/80 border border-neutral-800 rounded-xl p-3 flex items-center justify-between gap-2 text-[12px] cursor-pointer"
-                >
-                  <div className="min-w-0">
-                    <div className="font-mono font-bold text-white">
-                      {g.grnNumber} · {g.supplierName}
-                    </div>
-                    <div className="text-neutral-400 text-[11px]">
-                      {g.invoiceNumber ? `Inv: ${g.invoiceNumber} · ` : ''}
-                      {g.paymentReference ? `Ref: ${g.paymentReference} · ` : ''}
-                      {g.items.length} products · {g.paymentType} ·{' '}
-                      {new Date(g.createdAt).toLocaleDateString()}
-                    </div>
+          {pagedGrns.length === 0 ? (
+            <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 text-center text-[12px] text-neutral-400">
+              {grns.length === 0
+                ? 'No GRVs recorded yet.'
+                : 'No GRVs match your search filters.'}
+            </div>
+          ) : (
+            pagedGrns.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => setDetailGrn(g)}
+                className="w-full text-left bg-neutral-900 hover:bg-neutral-800/80 border border-neutral-800 rounded-xl p-3 flex items-center justify-between gap-2 text-[12px] cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="font-mono font-bold text-white">
+                    {g.grnNumber} · {g.supplierName}
                   </div>
-                  <div className="text-right font-mono shrink-0">
-                    <div className="font-bold text-emerald-400">{formatUsd(g.totalCostUsd)}</div>
-                    {g.creditBalanceUsd > 0 && (
-                      <div className="text-amber-400 text-[11px]">
-                        Owed: {formatUsd(g.creditBalanceUsd)}
-                      </div>
-                    )}
+                  <div className="text-neutral-400 text-[11px]">
+                    {g.invoiceNumber ? `Inv: ${g.invoiceNumber} · ` : ''}
+                    {g.paymentReference ? `Ref: ${g.paymentReference} · ` : ''}
+                    {g.items.length} products · {g.paymentType} ·{' '}
+                    {new Date(g.createdAt).toLocaleDateString()}
                   </div>
-                </button>
-              ))
-            )}
-          </div>
-        )}
+                </div>
+                <div className="text-right font-mono shrink-0">
+                  <div className="font-bold text-emerald-400">{formatUsd(g.totalCostUsd)}</div>
+                  {g.creditBalanceUsd > 0 && (
+                    <div className="text-amber-400 text-[11px]">
+                      Owed: {formatUsd(g.creditBalanceUsd)}
+                    </div>
+                  )}
+                </div>
+              </button>
+            ))
+          )}
+        </div>
+        </div>
 
-        <ProductModal
-          isOpen={isNewProdOpen}
-          defaultSupplierId={supplierId}
-          onClose={() => setIsNewProdOpen(false)}
-          onSave={(data) => {
-            const created = addProduct(data);
-            appendProductLine(created, 1, created.packCost);
-            setBanner(`Created "${created.name}" and added 1 pack to current GRV.`);
-          }}
+        <FixedTotalsBar
+          errorMessage={
+            formError ||
+            (hasNegativeGpLine
+              ? 'Gross Profit is Negative on highlighted line(s). Adjust price before posting.'
+              : null)
+          }
+          metrics={[
+            {
+              label: 'Total Cost',
+              value: formatUsd(totalCostUsd),
+              tone: 'total',
+            },
+            {
+              label: 'Total Gross Profit %',
+              value: `${grvGrossProfitPct.toFixed(1)}%`,
+              tone:
+                lines.length === 0
+                  ? 'default'
+                  : grvGrossProfitPct > 0
+                  ? 'positive'
+                  : grvGrossProfitPct < 0
+                  ? 'negative'
+                  : 'default',
+            },
+          ]}
+          actionLabel={lines.length === 0 ? 'Add 1 product' : 'POST'}
+          actionDisabled={lines.length === 0 || hasNegativeGpLine}
+          actionIcon={<PackageCheck className="w-4 h-4" />}
+          onAction={() => handleSubmitGrv()}
         />
       </div>
+
+      <BarcodeScannerModal
+        isOpen={isScannerOpen}
+        title="Scan Barcode to Receive Stock"
+        onClose={() => setIsScannerOpen(false)}
+        onDetected={handleBarcodeDetected}
+      />
+
+      {notFoundBarcode && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3"
+          onClick={() => setNotFoundBarcode(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3 text-[13px]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-[15px] font-bold text-white">Barcode Not Found</h3>
+            <p className="text-neutral-300 text-[12px]">
+              No product matched barcode <strong className="font-mono">{notFoundBarcode}</strong>. Add as a new product?
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setNotFoundBarcode(null)}
+                className="flex-1 min-h-[38px] bg-neutral-800 text-neutral-200 rounded-xl font-semibold cursor-pointer"
+              >
+                No
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const code = notFoundBarcode;
+                  setNotFoundBarcode(null);
+                  handleOpenNewProduct(code);
+                }}
+                className="flex-1 min-h-[38px] bg-emerald-600 text-white rounded-xl font-bold cursor-pointer"
+              >
+                Yes, Add Product
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ProductModal
+        isOpen={isNewProdOpen}
+        initialBarcode={newProdInitialBarcode}
+        defaultSupplierId={supplierId}
+        onClose={() => {
+          setIsNewProdOpen(false);
+          setNewProdInitialBarcode('');
+        }}
+        onSave={(data) => {
+          const created = addProduct(data);
+          appendProductLine(created, 1, created.packCost);
+          setBanner(`Created "${created.name}" and added 1 pack to current GRV.`);
+        }}
+      />
 
       {/* GRV DETAIL MODAL (Print / Save as PDF / Save as Excel) */}
       {detailGrn && detailMetrics && (
@@ -1101,34 +1237,33 @@ export const GrnManager: React.FC = () => {
               </button>
             </div>
 
-            <div className="print:hidden flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Print</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => downloadGrnPdf(detailGrn, shopProfile, products)}
-                className="min-h-[36px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <FileDown className="w-3.5 h-3.5" />
-                <span>Save as PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadGrnToExcel(detailGrn, shopProfile.shopName || 'Muso Pos', products)
-                }
-                className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 border border-emerald-700/60 text-emerald-300 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>Save as Excel</span>
-              </button>
-            </div>
+            <ReportExportBar
+              onExportPdf={() => downloadGrnPdf(detailGrn, shopProfile, products)}
+              onExportExcel={() =>
+                downloadGrnToExcel(detailGrn, shopProfile.shopName || 'Muso Pos', products)
+              }
+              getThermalPrintData={() => ({
+                title: `GRV ${detailGrn.grnNumber}`,
+                subtitle: `Supplier: ${detailGrn.supplierName}`,
+                shopName: shopProfile.shopName || 'Muso Pos',
+                shopAddress: shopProfile.address,
+                shopPhone: shopProfile.phone,
+                lines: [
+                  { left: 'Date', right: new Date(detailGrn.createdAt).toLocaleDateString() },
+                  { left: 'Payment', right: detailGrn.paymentType },
+                  ...(detailGrn.invoiceNumber
+                    ? [{ left: 'Invoice #', right: detailGrn.invoiceNumber }]
+                    : []),
+                  { separator: true, left: '' },
+                  ...detailMetrics.rows.map((r) => ({
+                    left: `${r.productName} (${r.displayQty ?? r.qtyPacks} ${r.unitName || 'Packs'})`,
+                    right: formatUsd(r.lineTotalUsd),
+                  })),
+                  { separator: true, left: '' },
+                  { left: 'GRV TOTAL COST', right: formatUsd(detailMetrics.totalCost), bold: true },
+                ],
+              })}
+            />
 
             <div className="overflow-x-auto border border-neutral-800 print:border-black rounded-xl">
               <table className="w-full text-left text-[12px]">

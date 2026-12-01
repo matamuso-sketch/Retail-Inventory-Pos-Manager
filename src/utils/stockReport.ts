@@ -2,6 +2,7 @@ import {
   Department,
   GrnRecord,
   Product,
+  ProductionVarianceRecord,
   Sale,
   StockAdjustment,
   StockwalkReport,
@@ -19,6 +20,7 @@ export interface StockReportRow {
   varianceCost: number;
   salesSelling: number;
   cogsCost: number;
+  grossProfitUsd: number;
   grossProfitPct: number;
   closingStockCost: number;
 }
@@ -58,6 +60,7 @@ export function computeStockReport({
   grns,
   stockwalks,
   stockAdjustments,
+  productionVariances = [],
   configuredDepartments = [],
   dateFrom,
   dateTo,
@@ -70,6 +73,7 @@ export function computeStockReport({
   grns: GrnRecord[];
   stockwalks: StockwalkReport[];
   stockAdjustments: StockAdjustment[];
+  productionVariances?: ProductionVarianceRecord[];
   configuredDepartments?: Department[];
   dateFrom: string;
   dateTo: string;
@@ -158,6 +162,14 @@ export function computeStockReport({
     });
   });
 
+  productionVariances.forEach((v) => {
+    const { dept, sub } = resolveDeptSub(v.productId, v.department, v.subDepartment);
+    deptSet.add(dept);
+    if (sub !== 'General' && (departmentFilter === 'ALL' || dept === departmentFilter)) {
+      subDeptSet.add(sub);
+    }
+  });
+
   const departments = Array.from(deptSet).sort((a, b) => a.localeCompare(b));
   const subDepartments = Array.from(subDeptSet).sort((a, b) => a.localeCompare(b));
 
@@ -190,7 +202,8 @@ export function computeStockReport({
     afterCogsCost: number;
     purchasesCost: number;
     adjustmentsCost: number;
-    varianceCost: number;
+    stockwalkVarianceCost: number;
+    productionVarianceCost: number;
     salesSelling: number;
     cogsCost: number;
   }
@@ -207,7 +220,8 @@ export function computeStockReport({
         afterCogsCost: 0,
         purchasesCost: 0,
         adjustmentsCost: 0,
-        varianceCost: 0,
+        stockwalkVarianceCost: 0,
+        productionVarianceCost: 0,
         salesSelling: 0,
         cogsCost: 0,
       };
@@ -294,9 +308,19 @@ export function computeStockReport({
           b.afterAppliedVarianceCost += val;
         }
       } else if (dateKey >= fromKey && dateKey <= toKey) {
-        b.varianceCost += val;
+        b.stockwalkVarianceCost += val;
       }
     });
+  });
+
+  // 4b. Production & Manual Variances (Actual Cost > Standard Cost => negative variance reducing Profit & GP%)
+  productionVariances.forEach((pv) => {
+    const dateKey = toLocalDateKey(pv.createdAt);
+    if (dateKey < fromKey || dateKey > toKey) return;
+    const { dept, sub } = resolveDeptSub(pv.productId, pv.department, pv.subDepartment);
+    if (!matchesFilter(dept, sub)) return;
+    const b = ensureBucket(getBucketKey(dept, sub));
+    b.productionVarianceCost += Number(pv.costVarianceUsd) || 0;
   });
 
   // 5. Sales (at Selling Price) and Cost of Goods Sold (at Cost Price)
@@ -335,14 +359,22 @@ export function computeStockReport({
     );
     const purchasesCost = round2(b.purchasesCost);
     const adjustmentsCost = round2(b.adjustmentsCost);
-    const varianceCost = round2(b.varianceCost);
+    const stockwalkVariance = round2(b.stockwalkVarianceCost);
+    const productionVariance = round2(b.productionVarianceCost);
+    const varianceCost = round2(stockwalkVariance + productionVariance);
     const salesSelling = round2(b.salesSelling);
     const cogsCost = round2(b.cogsCost);
     const openingStockCost = round2(
-      closingStockCost - purchasesCost - adjustmentsCost - varianceCost + cogsCost
+      closingStockCost - purchasesCost - adjustmentsCost - stockwalkVariance + cogsCost
     );
+    // Department Profit: Sales - COGS + Variance (so negative variance reduces profit & GP%)
+    const grossProfitUsd = round2(salesSelling - cogsCost + varianceCost);
     const grossProfitPct =
-      salesSelling > 0 ? round2(((salesSelling - cogsCost) / salesSelling) * 100) : 0;
+      salesSelling > 0
+        ? round2((grossProfitUsd / salesSelling) * 100)
+        : varianceCost < 0
+        ? -100
+        : 0;
 
     return {
       department: key,
@@ -352,6 +384,7 @@ export function computeStockReport({
       varianceCost,
       salesSelling,
       cogsCost,
+      grossProfitUsd,
       grossProfitPct,
       closingStockCost,
     };
@@ -364,8 +397,13 @@ export function computeStockReport({
   const sumSales = round2(rows.reduce((s, r) => s + r.salesSelling, 0));
   const sumCogs = round2(rows.reduce((s, r) => s + r.cogsCost, 0));
   const sumClosing = round2(rows.reduce((s, r) => s + r.closingStockCost, 0));
+  const sumGrossProfit = round2(sumSales - sumCogs + sumVariance);
   const totalGpPct =
-    sumSales > 0 ? round2(((sumSales - sumCogs) / sumSales) * 100) : 0;
+    sumSales > 0
+      ? round2((sumGrossProfit / sumSales) * 100)
+      : sumVariance < 0
+      ? -100
+      : 0;
 
   const totals: StockReportRow = {
     department: 'TOTAL',
@@ -375,6 +413,7 @@ export function computeStockReport({
     varianceCost: sumVariance,
     salesSelling: sumSales,
     cogsCost: sumCogs,
+    grossProfitUsd: sumGrossProfit,
     grossProfitPct: totalGpPct,
     closingStockCost: sumClosing,
   };

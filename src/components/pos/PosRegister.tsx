@@ -1,15 +1,19 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Camera,
   CheckCircle2,
   KeyRound,
   Lock,
   Minus,
+  Phone,
   Plus,
   Search,
   ShoppingCart,
+  StickyNote,
   Tag,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
@@ -22,6 +26,14 @@ import {
   SaleTender,
 } from '../../types/retail';
 import {
+  computeLineDiscount,
+  computeTotalDiscount,
+  DiscountType,
+  formatDiscountNumber,
+  formatDiscountTag,
+} from '../../utils/discountUtils';
+import { HelpManualButton } from '../legal/PublicLegalManualPages';
+import {
   convertFromUsd,
   convertToUsd,
   findProductAndUnitByQuery,
@@ -29,19 +41,50 @@ import {
   formatUsd,
   getProductSellingUnits,
   isDecimalUom,
+  normalizeUomDisplay,
   ResolvedSellingUnit,
   round2,
   roundQtyForUom,
 } from '../../utils/packUtils';
 import { computePromoLinePricing } from '../../utils/promotions';
 import { toLocalDateKey } from '../../utils/stockReport';
+import { cleanPhoneNumber } from '../../utils/contactPicker';
+import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
+import { FixedTotalsBar } from '../common/FixedTotalsBar';
+import {
+  ContactNumberChooserModal,
+  PickFromContactsButton,
+  useContactPicker,
+} from '../common/PickFromContactsControl';
+import { ProductModal } from '../inventory/ProductModal';
 import { ReceiptModal } from './ReceiptModal';
+
+const LAST_POS_DISCOUNT_TYPE_KEY = 'muso_pos_last_discount_type';
+
+function loadLastDiscountType(): DiscountType {
+  try {
+    const saved = sessionStorage.getItem(LAST_POS_DISCOUNT_TYPE_KEY);
+    return saved === 'AMOUNT' ? 'AMOUNT' : 'PERCENT';
+  } catch {
+    return 'PERCENT';
+  }
+}
+
+function saveLastDiscountType(next: DiscountType): void {
+  try {
+    sessionStorage.setItem(LAST_POS_DISCOUNT_TYPE_KEY, next);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface CartRow {
   lineKey: string;
   product: Product;
   selectedUnit: ResolvedSellingUnit;
   displayQty: number;
+  qtyInput: string;
+  manualDiscountType: DiscountType;
   manualDiscountInput: string;
 }
 
@@ -59,12 +102,65 @@ export const PosRegister: React.FC = () => {
     approveHeldSaleWithPin,
     rejectHeldSale,
     setIsInMiddleOfSale,
+    addProduct,
+    addCustomer,
+    updateCustomer,
   } = useRetail();
 
   const [query, setQuery] = useState('');
   const [cart, setCart] = useState<CartRow[]>([]);
+  const [lastDiscountType, setLastDiscountType] = useState<DiscountType>(() =>
+    loadLastDiscountType()
+  );
+  const [cartDiscountType, setCartDiscountType] = useState<DiscountType>(() =>
+    loadLastDiscountType()
+  );
   const [discountUsd, setDiscountUsd] = useState('');
+  const [saleNote, setSaleNote] = useState('');
+  const [noteModalOpen, setNoteModalOpen] = useState(false);
+  const [noteHighlightError, setNoteHighlightError] = useState(false);
+  const noteInputRef = useRef<HTMLTextAreaElement>(null);
+  const modalNoteRef = useRef<HTMLTextAreaElement>(null);
   const [customerId, setCustomerId] = useState('');
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
+  const [showQuickCustModal, setShowQuickCustModal] = useState(false);
+  const [qcName, setQcName] = useState('');
+  const [qcPhone, setQcPhone] = useState('');
+  const [qcAddress, setQcAddress] = useState('');
+  const [creditCustomerPhone, setCreditCustomerPhone] = useState('');
+  const [posNotice, setPosNotice] = useState<string | null>(null);
+  const customersRef = useRef(customers);
+  customersRef.current = customers;
+
+  useEffect(() => {
+    const matched = customersRef.current.find((c) => c.id === customerId);
+    setCreditCustomerPhone(matched?.phone || '');
+  }, [customerId]);
+
+  const dropdownContactPicker = useContactPicker({
+    onPick: ({ phone, name }) => {
+      const cleaned = cleanPhoneNumber(phone);
+      const match = customersRef.current.find(
+        (c) => cleanPhoneNumber(c.phone || '') === cleaned && cleaned.length > 0
+      );
+      if (match) {
+        setCustomerId(match.id);
+        setCustomerSearch(match.name);
+        setCreditCustomerPhone(match.phone || cleaned);
+        setPosNotice(`Selected customer: ${match.name}`);
+      } else {
+        setQcPhone(cleaned);
+        setQcName((prev) => (prev.trim() ? prev : name || customerSearch.trim()));
+        setShowQuickCustModal(true);
+      }
+    },
+    onNameOnly: (name) => {
+      setQcName((prev) => (prev.trim() ? prev : name || customerSearch.trim()));
+      setShowQuickCustModal(true);
+    },
+  });
+
   const [currency, setCurrency] = useState<CurrencyCode>('USD');
   const [method, setMethod] = useState<PaymentMethod>('Cash');
   const [tenderInput, setTenderInput] = useState('');
@@ -73,10 +169,20 @@ export const PosRegister: React.FC = () => {
   const [completedSale, setCompletedSale] = useState<Sale | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Barcode scanner + Not Found add product flow
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [notFoundBarcode, setNotFoundBarcode] = useState<string | null>(null);
+  const [newProductBarcode, setNewProductBarcode] = useState<string | null>(null);
+
   // Discount Approval Modal state
   const [approvalHeldId, setApprovalHeldId] = useState<string | null>(null);
   const [approverPin, setApproverPin] = useState('');
   const [approverError, setApproverError] = useState('');
+
+  const updatePreferredDiscountType = (next: DiscountType) => {
+    setLastDiscountType(next);
+    saveLastDiscountType(next);
+  };
 
   useEffect(() => {
     setIsInMiddleOfSale(cart.length > 0);
@@ -85,6 +191,7 @@ export const PosRegister: React.FC = () => {
 
   const rates = shopProfile.currencyRates;
   const todayKey = toLocalDateKey(new Date().toISOString());
+  const allowNegativeStock = Boolean(shopProfile.allowNegativeStock);
 
   const filteredProducts = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -98,16 +205,43 @@ export const PosRegister: React.FC = () => {
     );
   }, [products, query]);
 
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return customers;
+    return customers.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q)
+    );
+  }, [customers, customerSearch]);
+
+  const getCartProductBaseUnits = (rows: CartRow[], prodId: string, excludeLineKey?: string) =>
+    rows
+      .filter((r) => r.product.id === prodId && r.lineKey !== excludeLineKey)
+      .reduce((sum, r) => sum + r.displayQty * r.selectedUnit.conversionFactor, 0);
+
   const addToCart = (product: Product, unitOverride?: ResolvedSellingUnit) => {
     setErrorMsg(null);
     const units = getProductSellingUnits(product);
     const chosenUnit = unitOverride || units[0];
     const lineKey = `${product.id}::${chosenUnit.id}`;
+    const currentInCart = getCartProductBaseUnits(cart, product.id);
+    const needed = roundQtyForUom(currentInCart + chosenUnit.conversionFactor, product.baseUnit);
+
+    if (!allowNegativeStock && needed > product.stockUnits + 1e-6) {
+      setErrorMsg(
+        `Not enough stock - Have ${Math.max(0, product.stockUnits)}, Need ${needed}`
+      );
+      return;
+    }
+
     setCart((prev) => {
       const idx = prev.findIndex((r) => r.lineKey === lineKey);
       if (idx >= 0) {
         const nextQty = roundQtyForUom(prev[idx].displayQty + 1, chosenUnit.unitName);
-        return prev.map((r, i) => (i === idx ? { ...r, displayQty: nextQty } : r));
+        return prev.map((r, i) =>
+          i === idx ? { ...r, displayQty: nextQty, qtyInput: String(nextQty) } : r
+        );
       }
       return [
         ...prev,
@@ -116,10 +250,24 @@ export const PosRegister: React.FC = () => {
           product,
           selectedUnit: chosenUnit,
           displayQty: 1,
+          qtyInput: '1',
+          manualDiscountType: lastDiscountType,
           manualDiscountInput: '',
         },
       ];
     });
+  };
+
+  const handleBarcodeLookup = (rawCode: string) => {
+    const code = rawCode.trim();
+    if (!code) return;
+    const match = findProductAndUnitByQuery(products, code);
+    if (match) {
+      addToCart(match.product, match.unit);
+      setQuery('');
+    } else {
+      setNotFoundBarcode(code);
+    }
   };
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -133,22 +281,139 @@ export const PosRegister: React.FC = () => {
   };
 
   const updateRowQty = (lineKey: string, nextRawQty: number) => {
+    setErrorMsg(null);
+    const target = cart.find((r) => r.lineKey === lineKey);
+    if (target && nextRawQty > 0 && !allowNegativeStock) {
+      const unitAllowsDec = isDecimalUom(target.selectedUnit.unitName);
+      const cleanedQty = unitAllowsDec
+        ? Math.round(nextRawQty * 1000) / 1000
+        : Math.round(nextRawQty);
+      const otherUnits = getCartProductBaseUnits(cart, target.product.id, lineKey);
+      const needed = roundQtyForUom(
+        otherUnits + cleanedQty * target.selectedUnit.conversionFactor,
+        target.product.baseUnit
+      );
+      if (needed > target.product.stockUnits + 1e-6) {
+        setErrorMsg(
+          `Not enough stock - Have ${Math.max(0, target.product.stockUnits)}, Need ${needed}`
+        );
+        return;
+      }
+    }
+
     setCart((prev) =>
       prev
         .map((r) => {
           if (r.lineKey !== lineKey) return r;
           const unitAllowsDec = isDecimalUom(r.selectedUnit.unitName);
-          if (nextRawQty <= 0) return { ...r, displayQty: 0 };
+          if (nextRawQty <= 0) return { ...r, displayQty: 0, qtyInput: '0' };
           const cleaned = unitAllowsDec
             ? Math.round(nextRawQty * 1000) / 1000
             : Math.round(nextRawQty);
-          return { ...r, displayQty: cleaned };
+          return { ...r, displayQty: cleaned, qtyInput: String(cleaned) };
         })
         .filter((r) => r.displayQty > 0)
     );
   };
 
+  const handleCartQtyInput = (lineKey: string, rawText: string) => {
+    setErrorMsg(null);
+    const target = cart.find((r) => r.lineKey === lineKey);
+    if (!target) return;
+    const allowsDec = isDecimalUom(target.selectedUnit.unitName);
+
+    if (
+      rawText.trim() === '' ||
+      (allowsDec && (rawText.endsWith('.') || rawText === '0'))
+    ) {
+      setCart((prev) =>
+        prev.map((r) => (r.lineKey === lineKey ? { ...r, qtyInput: rawText } : r))
+      );
+      return;
+    }
+
+    const parsed = Number(rawText);
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+
+    if (parsed === 0) {
+      setCart((prev) =>
+        prev.map((r) => (r.lineKey === lineKey ? { ...r, qtyInput: rawText } : r))
+      );
+      return;
+    }
+
+    const cleaned = allowsDec
+      ? Math.max(0.001, Math.round(parsed * 1000) / 1000)
+      : Math.max(1, Math.round(parsed));
+
+    if (!allowNegativeStock) {
+      const otherUnits = getCartProductBaseUnits(cart, target.product.id, lineKey);
+      const needed = roundQtyForUom(
+        otherUnits + cleaned * target.selectedUnit.conversionFactor,
+        target.product.baseUnit
+      );
+      if (needed > target.product.stockUnits + 1e-6) {
+        setErrorMsg(
+          `Not enough stock - Have ${Math.max(0, target.product.stockUnits)}, Need ${needed}`
+        );
+        return;
+      }
+    }
+
+    setCart((prev) =>
+      prev.map((r) =>
+        r.lineKey === lineKey
+          ? {
+              ...r,
+              displayQty: cleaned,
+              qtyInput: allowsDec ? rawText : String(cleaned),
+            }
+          : r
+      )
+    );
+  };
+
+  const commitCartQtyBlur = (lineKey: string) => {
+    setCart((prev) =>
+      prev.map((r) => {
+        if (r.lineKey !== lineKey) return r;
+        const allowsDec = isDecimalUom(r.selectedUnit.unitName);
+        const parsed = Number(r.qtyInput);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          return { ...r, qtyInput: String(r.displayQty) };
+        }
+        const cleaned = allowsDec
+          ? Math.max(0.001, Math.round(parsed * 1000) / 1000)
+          : Math.max(1, Math.round(parsed));
+        return { ...r, displayQty: cleaned, qtyInput: String(cleaned) };
+      })
+    );
+  };
+
   const changeRowUnit = (lineKey: string, newUnitId: string) => {
+    setErrorMsg(null);
+    const target = cart.find((r) => r.lineKey === lineKey);
+    if (target && !allowNegativeStock) {
+      const allUnits = getProductSellingUnits(target.product);
+      const found = allUnits.find((u) => u.id === newUnitId);
+      if (found) {
+        const safeQty = isDecimalUom(found.unitName)
+          ? Math.max(0.01, Math.round(target.displayQty * 1000) / 1000)
+          : Math.max(1, Math.round(target.displayQty));
+        const otherUnits = getCartProductBaseUnits(cart, target.product.id, lineKey);
+        const needed = roundQtyForUom(
+          otherUnits + safeQty * found.conversionFactor,
+          target.product.baseUnit
+        );
+        if (needed > target.product.stockUnits + 1e-6) {
+          setErrorMsg(
+            `Not enough stock - Have ${Math.max(0, target.product.stockUnits)}, Need ${needed}`
+          );
+          return;
+        }
+      }
+    }
+
     setCart((prev) =>
       prev.map((r) => {
         if (r.lineKey !== lineKey) return r;
@@ -163,6 +428,7 @@ export const PosRegister: React.FC = () => {
           lineKey: `${r.product.id}::${found.id}`,
           selectedUnit: found,
           displayQty: safeQty,
+          qtyInput: String(safeQty),
         };
       })
     );
@@ -182,31 +448,45 @@ export const PosRegister: React.FC = () => {
         r.displayQty * r.selectedUnit.conversionFactor,
         r.product.baseUnit
       );
-      const rawManualDisc = Math.max(0, Number(r.manualDiscountInput) || 0);
-      const lineDiscountUsd = round2(Math.min(pricing.lineTotalBeforeManualDiscount, rawManualDisc));
-      const lineTotal = round2(Math.max(0, pricing.lineTotalBeforeManualDiscount - lineDiscountUsd));
+      const rawInput = r.manualDiscountInput.trim();
+      const rawVal = rawInput === '' ? 0 : Number(rawInput);
+      const discountResult = computeLineDiscount(
+        pricing.lineTotalBeforeManualDiscount,
+        r.manualDiscountType,
+        rawVal
+      );
       return {
         ...r,
         pricing,
         baseUnitsCount,
-        lineDiscountUsd,
-        lineTotal,
+        discountResult,
+        lineDiscountUsd: discountResult.discountUsd,
+        lineTotal: discountResult.netTotal,
       };
     });
   }, [cart, promotions, todayKey]);
 
-  const subtotalAfterPromoUsd = round2(
-    computedCartRows.reduce((s, r) => s + r.pricing.lineTotalBeforeManualDiscount, 0)
+  const firstInvalidLineError =
+    computedCartRows.find((r) => !r.discountResult.valid)?.discountResult.error || null;
+
+  const subtotalAfterLineDiscountsUsd = round2(
+    computedCartRows.reduce((s, r) => s + r.lineTotal, 0)
   );
   const totalLineDiscountsUsd = round2(
     computedCartRows.reduce((s, r) => s + r.lineDiscountUsd, 0)
   );
-  const afterLineDiscountsUsd = round2(Math.max(0, subtotalAfterPromoUsd - totalLineDiscountsUsd));
-  const cartDiscountVal = round2(
-    Math.min(afterLineDiscountsUsd, Math.max(0, Number(discountUsd) || 0))
+  const rawCartDiscountNum = discountUsd.trim() === '' ? 0 : Number(discountUsd);
+  const totalDiscResult = computeTotalDiscount(
+    subtotalAfterLineDiscountsUsd,
+    cartDiscountType,
+    rawCartDiscountNum
   );
+  const cartDiscountVal = totalDiscResult.discountUsd;
   const totalManualDiscountUsd = round2(totalLineDiscountsUsd + cartDiscountVal);
-  const totalUsd = round2(Math.max(0, afterLineDiscountsUsd - cartDiscountVal));
+  const vatUsd = 0;
+  const totalUsd = round2(Math.max(0, subtotalAfterLineDiscountsUsd - cartDiscountVal + vatUsd));
+  const discountValidationError =
+    firstInvalidLineError || (!totalDiscResult.valid ? totalDiscResult.error || null : null);
 
   const selectedCustomer = customers.find((c) => c.id === customerId) || null;
   const depositAppliedUsd =
@@ -237,6 +517,9 @@ export const PosRegister: React.FC = () => {
   const resetCartState = () => {
     setCart([]);
     setDiscountUsd('');
+    setCartDiscountType(lastDiscountType);
+    setSaleNote('');
+    setNoteHighlightError(false);
     setSplitTenders([]);
     setTenderInput('');
     setUseCustomerDeposit(false);
@@ -244,8 +527,14 @@ export const PosRegister: React.FC = () => {
 
   const handleCheckout = () => {
     setErrorMsg(null);
+    setNoteHighlightError(false);
     if (cart.length === 0) {
       setErrorMsg('Add at least one item to the cart.');
+      return;
+    }
+
+    if (discountValidationError) {
+      setErrorMsg(discountValidationError);
       return;
     }
 
@@ -282,6 +571,16 @@ export const PosRegister: React.FC = () => {
       }
     }
 
+    const isCreditSale = method === 'Credit' || creditChargedUsd > 0;
+    if (isCreditSale && !saleNote.trim()) {
+      setNoteHighlightError(true);
+      setErrorMsg(
+        'Credit Sale needs a note. Who picked up the goods? Enter name and ID number.'
+      );
+      noteInputRef.current?.focus();
+      return;
+    }
+
     const paidTotal = round2(
       finalTenders.reduce((s, t) => s + t.amountUsd, 0) + depositAppliedUsd + creditChargedUsd
     );
@@ -306,6 +605,9 @@ export const PosRegister: React.FC = () => {
         unitPrice: effectivePerBaseUnit,
         originalUnitPrice: r.pricing.hasActivePromo ? r.selectedUnit.sellingPrice : undefined,
         promoName: r.pricing.hasActivePromo ? r.pricing.promo?.name : undefined,
+        discountType: r.lineDiscountUsd > 0 ? r.manualDiscountType : undefined,
+        discountValue:
+          r.lineDiscountUsd > 0 ? Number(r.manualDiscountInput || 0) : undefined,
         lineDiscountUsd: r.lineDiscountUsd > 0 ? r.lineDiscountUsd : undefined,
         unitCost: r.product.unitCost,
         lineTotal,
@@ -313,19 +615,54 @@ export const PosRegister: React.FC = () => {
       };
     });
 
+    // Enforce available stock before completing or holding sale
+    if (!allowNegativeStock) {
+      const totalsByProd = new Map<string, number>();
+      computedCartRows.forEach((r) => {
+        totalsByProd.set(
+          r.product.id,
+          (totalsByProd.get(r.product.id) || 0) + r.baseUnitsCount
+        );
+      });
+      for (const [prodId, needed] of totalsByProd.entries()) {
+        const prod = products.find((p) => p.id === prodId);
+        if (prod && needed > prod.stockUnits + 1e-6) {
+          setErrorMsg(
+            `Not enough stock - Have ${Math.max(0, prod.stockUnits)}, Need ${needed}`
+          );
+          return;
+        }
+      }
+    }
+
+    const cleanSaleNote = saleNote.trim();
+    const cleanCreditPhone = creditCustomerPhone.trim();
+    if (
+      isCreditSale &&
+      selectedCustomer &&
+      cleanCreditPhone &&
+      cleanCreditPhone !== (selectedCustomer.phone || '').trim()
+    ) {
+      updateCustomer(selectedCustomer.id, { phone: cleanCreditPhone });
+    }
+
     // If any manual discount > 0, place sale on hold as "Waiting Discount Approval"
     if (totalManualDiscountUsd > 0) {
       const held = holdSaleForDiscountApproval({
         customerId: selectedCustomer?.id || '',
         customerName: selectedCustomer?.name || 'Walk-in Customer',
         items: lineItems,
-        subtotalUsd: subtotalAfterPromoUsd,
+        subtotalUsd: subtotalAfterLineDiscountsUsd,
+        cartDiscountType: cartDiscountVal > 0 ? cartDiscountType : undefined,
+        cartDiscountValue: cartDiscountVal > 0 ? Number(discountUsd || 0) : undefined,
         cartDiscountUsd: cartDiscountVal,
         totalDiscountUsd: totalManualDiscountUsd,
+        vatUsd,
         totalUsd,
         tenders: finalTenders,
         creditChargedUsd,
         depositUsedUsd: depositAppliedUsd,
+        note: cleanSaleNote,
       });
       resetCartState();
       setApprovalHeldId(held.id);
@@ -334,17 +671,27 @@ export const PosRegister: React.FC = () => {
       return;
     }
 
-    const sale = recordSale({
-      items: lineItems,
-      discountUsd: 0,
-      tenders: finalTenders,
-      customerId: selectedCustomer?.id || '',
-      creditChargedUsd,
-      depositUsedUsd: depositAppliedUsd,
-    });
+    try {
+      const sale = recordSale({
+        items: lineItems,
+        cartDiscountType: cartDiscountVal > 0 ? cartDiscountType : undefined,
+        cartDiscountValue: cartDiscountVal > 0 ? Number(discountUsd || 0) : undefined,
+        discountUsd: 0,
+        vatUsd,
+        tenders: finalTenders,
+        customerId: selectedCustomer?.id || '',
+        creditChargedUsd,
+        depositUsedUsd: depositAppliedUsd,
+        note: cleanSaleNote,
+      });
 
-    setCompletedSale(sale);
-    resetCartState();
+      setCompletedSale(sale);
+      resetCartState();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to complete sale. Check stock levels.'
+      );
+    }
   };
 
   const handleSubmitApproverPin = (e: React.FormEvent) => {
@@ -369,31 +716,37 @@ export const PosRegister: React.FC = () => {
     : null;
 
   return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <h1 className="text-[18px] font-bold text-white">POS Register</h1>
-          <p className="text-[12px] text-neutral-400">
-            Cashier: {activeUser?.displayName} · Next Receipt: {activeUser?.initials}-
-            {String(activeUser?.nextReceiptSeq || 1).padStart(4, '0')}
-          </p>
+    <>
+      <div className="flex flex-col h-screen max-h-full print:h-auto print:overflow-visible">
+        <div className="shrink-0 flex items-center justify-between gap-2 pb-2">
+          <div>
+            <h1 className="text-[18px] font-bold text-white">POS Register</h1>
+            <p className="text-[12px] text-neutral-400">
+              Cashier: {activeUser?.displayName} · Next Receipt: {activeUser?.initials}-
+              {String(activeUser?.nextReceiptSeq || 1).padStart(4, '0')}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <HelpManualButton sectionId="pos-sales" />
+            <div className="flex items-center gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800">
+              {(['USD', 'ZiG', 'ZAR', 'BWP'] as CurrencyCode[]).map((cur) => (
+                <button
+                  key={cur}
+                  type="button"
+                  onClick={() => setCurrency(cur)}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                    currency === cur ? 'bg-emerald-600 text-white' : 'text-neutral-400 hover:text-white'
+                  }`}
+                >
+                  {cur}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
-        <div className="flex items-center gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800">
-          {(['USD', 'ZiG', 'ZAR', 'BWP'] as CurrencyCode[]).map((cur) => (
-            <button
-              key={cur}
-              type="button"
-              onClick={() => setCurrency(cur)}
-              className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
-                currency === cur ? 'bg-emerald-600 text-white' : 'text-neutral-400 hover:text-white'
-              }`}
-            >
-              {cur}
-            </button>
-          ))}
-        </div>
-      </div>
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-0.5 pb-3">
 
       {/* Waiting Discount Approval Queue */}
       {heldSales.length > 0 && (
@@ -451,19 +804,42 @@ export const PosRegister: React.FC = () => {
         </div>
       )}
 
+      {posNotice && (
+        <div className="bg-emerald-950/60 border border-emerald-700 text-emerald-200 rounded-xl px-3 py-2 text-[12px] font-bold flex items-center justify-between gap-2">
+          <span>{posNotice}</span>
+          <button
+            type="button"
+            onClick={() => setPosNotice(null)}
+            className="text-emerald-300 hover:text-white cursor-pointer"
+          >
+            OK
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
-        {/* Left: Product Search & Tap Grid */}
+        {/* Left: Product Search, Scan Barcode & Tap Grid */}
         <div className="lg:col-span-7 space-y-2.5">
-          <div className="relative">
-            <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={handleSearchKeyDown}
-              placeholder="Scan barcode (press Enter) or search product..."
-              className="w-full min-h-[42px] bg-neutral-900 border border-neutral-800 rounded-xl pl-9 pr-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
-            />
+          <div className="flex gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handleSearchKeyDown}
+                placeholder="Search product, SKU, barcode..."
+                className="w-full min-h-[42px] bg-neutral-900 border border-neutral-800 rounded-xl pl-9 pr-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setScannerOpen(true)}
+              className="min-h-[42px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <Camera className="w-4 h-4" />
+              <span>Scan Barcode</span>
+            </button>
           </div>
 
           {products.length === 0 ? (
@@ -481,7 +857,7 @@ export const PosRegister: React.FC = () => {
                   promotions,
                   todayKey,
                 });
-                const baseLabel = p.baseUnit || 'Units';
+                const baseLabel = normalizeUomDisplay(p.baseUnit);
                 return (
                   <button
                     key={p.id}
@@ -491,7 +867,7 @@ export const PosRegister: React.FC = () => {
                   >
                     <div className="flex items-start justify-between gap-1">
                       <div className="text-[13px] font-bold text-white line-clamp-2 leading-snug">
-                        {p.name}
+                        {p.name} - {baseLabel}
                       </div>
                       {cardPricing.hasActivePromo && (
                         <span className="text-[10px] font-extrabold bg-emerald-600 text-white px-1.5 py-0.5 rounded shrink-0">
@@ -521,7 +897,7 @@ export const PosRegister: React.FC = () => {
                           p.stockUnits <= p.reorderLevel ? 'text-amber-400' : 'text-neutral-400'
                         }`}
                       >
-                        {p.stockUnits} {baseLabel === 'Units' ? 'u' : baseLabel}
+                        {p.stockUnits} {baseLabel}
                       </span>
                     </div>
                     {cardPricing.hasActivePromo && (
@@ -538,8 +914,8 @@ export const PosRegister: React.FC = () => {
         </div>
 
         {/* Right: Cart & Payment */}
-        <div className="lg:col-span-5 bg-neutral-900 border border-neutral-800 rounded-2xl p-3 space-y-3">
-          <div className="flex items-center justify-between">
+        <div className="lg:col-span-5 bg-neutral-900 border border-neutral-800 rounded-2xl p-3 flex flex-col gap-3">
+          <div className="flex items-center justify-between shrink-0">
             <div className="flex items-center gap-1.5 text-[14px] font-bold text-white">
               <ShoppingCart className="w-4 h-4 text-emerald-400" />
               <span>Cart ({cart.length} lines)</span>
@@ -557,10 +933,10 @@ export const PosRegister: React.FC = () => {
 
           {cart.length === 0 ? (
             <p className="text-[12px] text-neutral-500 py-4 text-center">
-              Tap products to add to bill.
+              Tap products or scan barcode to add to bill.
             </p>
           ) : (
-            <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
+            <div className="space-y-2">
               {computedCartRows.map((row) => {
                 const unitOptions = getProductSellingUnits(row.product);
                 const allowsDec = isDecimalUom(row.selectedUnit.unitName);
@@ -596,7 +972,7 @@ export const PosRegister: React.FC = () => {
                           ) : (
                             <span>{formatUsd(row.selectedUnit.sellingPrice)}</span>
                           )}
-                          <span>/ {row.selectedUnit.unitName}</span>
+                          <span>/ {normalizeUomDisplay(row.selectedUnit.unitName)}</span>
                           {row.pricing.hasActivePromo && row.pricing.promo?.type === 'BUY_X_GET_Y' && (
                             <span className="text-emerald-400">({row.pricing.promoLabel})</span>
                           )}
@@ -607,14 +983,23 @@ export const PosRegister: React.FC = () => {
                         <div className="text-[13px] font-extrabold text-emerald-400">
                           {formatUsd(row.lineTotal)}
                         </div>
+                        {row.lineDiscountUsd > 0 && (
+                          <div className="text-[10px] font-bold text-amber-300">
+                            {formatDiscountTag(
+                              row.manualDiscountType,
+                              Number(row.manualDiscountInput || 0),
+                              row.lineDiscountUsd
+                            )}
+                          </div>
+                        )}
                         <div className="text-[10px] text-neutral-500">
-                          -{row.baseUnitsCount} {row.product.baseUnit || 'Units'}
+                          -{row.baseUnitsCount} {normalizeUomDisplay(row.product.baseUnit)}
                         </div>
                       </div>
                     </div>
 
-                    {/* Unit Selector + Qty Controls + Manual Line Discount */}
-                    <div className="grid grid-cols-12 gap-1.5 items-center text-[11px]">
+                    {/* Unit Selector + Qty Controls + %/$ Line Discount */}
+                    <div className="grid grid-cols-12 gap-1.5 items-end text-[11px]">
                       <div className="col-span-4">
                         <select
                           aria-label={`Sell unit for ${row.product.name}`}
@@ -624,101 +1009,269 @@ export const PosRegister: React.FC = () => {
                         >
                           {unitOptions.map((u) => (
                             <option key={u.id} value={u.id}>
-                              {u.unitName} ({formatUsd(u.sellingPrice)})
+                              {normalizeUomDisplay(u.unitName)} ({formatUsd(u.sellingPrice)})
                             </option>
                           ))}
                         </select>
                       </div>
 
-                      <div className="col-span-5 flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => updateRowQty(row.lineKey, row.displayQty - stepSize)}
-                          className="w-7 h-8 rounded-lg bg-neutral-800 hover:bg-neutral-700 flex items-center justify-center shrink-0 cursor-pointer"
-                        >
-                          <Minus className="w-3 h-3" />
-                        </button>
-                        <input
-                          type="number"
-                          step={allowsDec ? '0.01' : '1'}
-                          min={allowsDec ? '0.01' : '1'}
-                          value={row.displayQty}
-                          onChange={(e) => updateRowQty(row.lineKey, Number(e.target.value) || 0)}
-                          className="w-full min-w-0 h-8 bg-neutral-900 border border-neutral-700 rounded-lg px-1 text-center font-mono font-bold text-[12px] text-white"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => updateRowQty(row.lineKey, row.displayQty + stepSize)}
-                          className="w-7 h-8 rounded-lg bg-neutral-800 hover:bg-neutral-700 flex items-center justify-center shrink-0 cursor-pointer"
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
+                      <div className="col-span-4">
+                        <div className="text-[9px] text-neutral-400 leading-none mb-0.5 truncate">
+                          Qty ({normalizeUomDisplay(row.selectedUnit.unitName)})
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => updateRowQty(row.lineKey, row.displayQty - stepSize)}
+                            className="w-7 h-8 rounded-lg bg-neutral-800 hover:bg-neutral-700 flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <input
+                            type="number"
+                            aria-label={`Quantity in ${normalizeUomDisplay(row.selectedUnit.unitName)} for ${row.product.name}`}
+                            step={allowsDec ? '0.01' : '1'}
+                            min={allowsDec ? '0.01' : '1'}
+                            value={row.qtyInput}
+                            onChange={(e) => handleCartQtyInput(row.lineKey, e.target.value)}
+                            onBlur={() => commitCartQtyBlur(row.lineKey)}
+                            className="w-full min-w-0 h-8 bg-neutral-900 border border-neutral-700 rounded-lg px-1 text-center font-mono font-bold text-[12px] text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => updateRowQty(row.lineKey, row.displayQty + stepSize)}
+                            className="w-7 h-8 rounded-lg bg-neutral-800 hover:bg-neutral-700 flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
 
-                      <div className="col-span-3 flex items-center gap-1">
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={row.manualDiscountInput}
-                          onChange={(e) =>
-                            setCart((prev) =>
-                              prev.map((x) =>
-                                x.lineKey === row.lineKey
-                                  ? { ...x, manualDiscountInput: e.target.value }
-                                  : x
+                      <div className="col-span-4">
+                        <div className="text-[9px] text-neutral-400 leading-none mb-0.5 flex items-center justify-between">
+                          <span>Discount</span>
+                          {row.lineDiscountUsd > 0 && (
+                            <span className="text-amber-300 font-mono">
+                              -{formatUsd(row.lineDiscountUsd)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <div className="flex rounded-lg overflow-hidden border border-neutral-700 shrink-0 h-8">
+                            {(['AMOUNT', 'PERCENT'] as DiscountType[]).map((dt) => (
+                              <button
+                                key={dt}
+                                type="button"
+                                onClick={() => {
+                                  updatePreferredDiscountType(dt);
+                                  setCart((prev) =>
+                                    prev.map((x) =>
+                                      x.lineKey === row.lineKey
+                                        ? { ...x, manualDiscountType: dt }
+                                        : x
+                                    )
+                                  );
+                                }}
+                                className={`px-1.5 text-[10px] font-extrabold cursor-pointer ${
+                                  row.manualDiscountType === dt
+                                    ? 'bg-amber-500 text-neutral-950'
+                                    : 'bg-neutral-900 text-neutral-400 hover:text-white'
+                                }`}
+                              >
+                                {dt === 'AMOUNT' ? '$' : '%'}
+                              </button>
+                            ))}
+                          </div>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={row.manualDiscountInput}
+                            onChange={(e) =>
+                              setCart((prev) =>
+                                prev.map((x) =>
+                                  x.lineKey === row.lineKey
+                                    ? { ...x, manualDiscountInput: e.target.value }
+                                    : x
+                                )
                               )
-                            )
-                          }
-                          placeholder="-Disc $"
-                          title="Manual line discount (requires Approver PIN)"
-                          className="w-full h-8 bg-neutral-900 border border-neutral-700 rounded-lg px-1.5 font-mono text-[11px] text-amber-300"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCart((prev) => prev.filter((r) => r.lineKey !== row.lineKey))
-                          }
-                          className="w-7 h-8 rounded-lg bg-neutral-900 hover:bg-rose-950 text-neutral-400 hover:text-rose-400 flex items-center justify-center shrink-0 cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
+                            }
+                            placeholder={row.manualDiscountType === 'PERCENT' ? '0%' : '$0'}
+                            title="Line discount ($ or %)"
+                            className={`w-full min-w-0 h-8 bg-neutral-900 border rounded-lg px-1.5 font-mono text-[11px] text-amber-300 ${
+                              row.discountResult.valid ? 'border-neutral-700' : 'border-rose-500'
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCart((prev) => prev.filter((r) => r.lineKey !== row.lineKey))
+                            }
+                            className="w-7 h-8 rounded-lg bg-neutral-900 hover:bg-rose-950 text-neutral-400 hover:text-rose-400 flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
                     </div>
+                    {!row.discountResult.valid && (
+                      <div className="text-[11px] font-semibold text-rose-400 flex items-center gap-1">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{row.discountResult.error}</span>
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
           )}
 
-          {/* Customer + Extra Cart Discount */}
-          <div className="grid grid-cols-2 gap-2 text-[12px]">
-            <div>
-              <label className="text-neutral-400 block mb-1">Customer (Optional)</label>
-              <select
-                value={customerId}
-                onChange={(e) => setCustomerId(e.target.value)}
-                className="w-full min-h-[38px] bg-neutral-950 border border-neutral-800 rounded-xl px-2 text-white"
-              >
-                <option value="">Walk-in Customer</option>
-                {customers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+          {/* Customer (Live Searchable) + Extra Cart Discount */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px] shrink-0">
+            <div className="relative">
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-neutral-400">Customer</label>
+                <button
+                  type="button"
+                  onClick={() => setShowQuickCustModal(true)}
+                  className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 flex items-center gap-0.5 cursor-pointer"
+                >
+                  <UserPlus className="w-3 h-3" />
+                  <span>+ Add</span>
+                </button>
+              </div>
+              <input
+                type="text"
+                value={
+                  selectedCustomer && !customerDropdownOpen
+                    ? selectedCustomer.name
+                    : customerSearch
+                }
+                onFocus={() => {
+                  setCustomerDropdownOpen(true);
+                  if (selectedCustomer) setCustomerSearch('');
+                }}
+                onChange={(e) => {
+                  setCustomerSearch(e.target.value);
+                  setCustomerDropdownOpen(true);
+                  if (!e.target.value) setCustomerId('');
+                }}
+                placeholder="Search customer or Walk-in..."
+                className="w-full min-h-[38px] bg-neutral-950 border border-neutral-800 rounded-xl px-2.5 text-white focus:border-emerald-500 focus:outline-hidden"
+              />
+              {customerDropdownOpen && (
+                <div className="absolute left-0 right-0 bottom-full mb-1 max-h-56 overflow-y-auto bg-neutral-950 border border-neutral-700 rounded-xl shadow-2xl z-30 divide-y divide-neutral-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomerId('');
+                      setCustomerSearch('');
+                      setCreditCustomerPhone('');
+                      setCustomerDropdownOpen(false);
+                    }}
+                    className="w-full px-3 py-2 text-left text-[12px] text-neutral-300 hover:bg-neutral-800 cursor-pointer"
+                  >
+                    Walk-in Customer
+                  </button>
+                  {filteredCustomers.length === 0 ? (
+                    <div className="px-3 py-2 text-[11px] text-neutral-500">
+                      No matching customer in shop list
+                    </div>
+                  ) : (
+                    filteredCustomers.slice(0, 20).map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setCustomerId(c.id);
+                          setCustomerSearch(c.name);
+                          setCreditCustomerPhone(c.phone || '');
+                          setCustomerDropdownOpen(false);
+                        }}
+                        className="w-full px-3 py-2 text-left text-[12px] hover:bg-neutral-800 flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <span className="font-semibold text-white truncate">{c.name}</span>
+                        {c.phone && (
+                          <span className="text-[11px] font-mono text-neutral-400 shrink-0">
+                            {c.phone}
+                          </span>
+                        )}
+                      </button>
+                    ))
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomerDropdownOpen(false);
+                      void dropdownContactPicker.triggerPick();
+                    }}
+                    className="w-full px-3 py-2 text-left text-[12px] font-semibold text-emerald-300 hover:bg-emerald-950/50 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Pick from Phone Contacts</span>
+                  </button>
+                  {customerSearch.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const typed = customerSearch.trim();
+                        setQcName((prev) => (prev.trim() ? prev : typed));
+                        setCustomerDropdownOpen(false);
+                        setShowQuickCustModal(true);
+                      }}
+                      className="w-full px-3 py-2 text-left text-[12px] font-semibold text-neutral-200 hover:bg-neutral-800 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <UserPlus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span className="truncate">+ Add &ldquo;{customerSearch.trim()}&rdquo;</span>
+                    </button>
+                  )}
+                </div>
+              )}
+              {dropdownContactPicker.notice && (
+                <p className="text-[11px] text-amber-300 font-medium mt-1">
+                  {dropdownContactPicker.notice}
+                </p>
+              )}
             </div>
             <div>
-              <label className="text-neutral-400 block mb-1">Cart Discount (USD)</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-neutral-400">Total Discount</label>
+                <div className="flex rounded-lg overflow-hidden border border-neutral-700 h-6">
+                  {(['AMOUNT', 'PERCENT'] as DiscountType[]).map((dt) => (
+                    <button
+                      key={dt}
+                      type="button"
+                      onClick={() => {
+                        setCartDiscountType(dt);
+                        updatePreferredDiscountType(dt);
+                      }}
+                      className={`px-2 text-[11px] font-extrabold cursor-pointer ${
+                        cartDiscountType === dt
+                          ? 'bg-amber-500 text-neutral-950'
+                          : 'bg-neutral-900 text-neutral-400 hover:text-white'
+                      }`}
+                    >
+                      {dt === 'AMOUNT' ? '$' : '%'}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <input
                 type="number"
                 step="0.01"
                 min="0"
                 value={discountUsd}
                 onChange={(e) => setDiscountUsd(e.target.value)}
-                placeholder="0.00"
-                className="w-full min-h-[38px] bg-neutral-950 border border-neutral-800 rounded-xl px-2.5 text-white font-mono"
+                placeholder={cartDiscountType === 'PERCENT' ? '0%' : '0.00'}
+                className={`w-full min-h-[38px] bg-neutral-950 border rounded-xl px-2.5 text-white font-mono ${
+                  totalDiscResult.valid ? 'border-neutral-800' : 'border-rose-500'
+                }`}
               />
+              {!totalDiscResult.valid && (
+                <p className="text-[11px] text-rose-400 font-semibold mt-1">
+                  {totalDiscResult.error}
+                </p>
+              )}
             </div>
           </div>
 
@@ -747,30 +1300,10 @@ export const PosRegister: React.FC = () => {
             </label>
           )}
 
-          {/* Totals */}
-          <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-1">
-            {totalManualDiscountUsd > 0 && (
-              <div className="flex justify-between items-center text-[11px] text-amber-300 font-mono">
-                <span>Manual Discount</span>
-                <span>-{formatUsd(totalManualDiscountUsd)}</span>
-              </div>
-            )}
-            <div className="flex justify-between items-center">
-              <span className="text-[12px] text-neutral-400">Total USD</span>
-              <span className="text-[20px] font-extrabold font-mono text-emerald-400">
-                {formatUsd(totalUsd)}
-              </span>
-            </div>
-            {currency !== 'USD' && (
-              <div className="flex justify-between items-center text-[12px] text-neutral-300">
-                <span>In {currency}</span>
-                <span className="font-mono font-bold">
-                  {formatMoney(totalUsd, currency, rates)}
-                </span>
-              </div>
-            )}
+          {/* Payment Method + Amount */}
+          <div className="pt-2 border-t border-neutral-800 space-y-2 text-[12px]">
             {splitTenders.length > 0 && (
-              <div className="pt-1 border-t border-neutral-800 space-y-0.5 text-[11px]">
+              <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 space-y-0.5 text-[11px]">
                 {splitTenders.map((t, i) => (
                   <div key={i} className="flex justify-between text-neutral-300">
                     <span>
@@ -785,10 +1318,7 @@ export const PosRegister: React.FC = () => {
                 </div>
               </div>
             )}
-          </div>
 
-          {/* Payment Method + Amount */}
-          <div className="space-y-2 text-[12px]">
             <div className="grid grid-cols-5 gap-1">
               {(['Cash', 'EcoCash', 'Card', 'Bank Transfer', 'Credit'] as PaymentMethod[]).map(
                 (m) => (
@@ -828,34 +1358,151 @@ export const PosRegister: React.FC = () => {
                 </button>
               </div>
             )}
-          </div>
 
-          {errorMsg && (
-            <div className="text-[12px] text-rose-400 font-semibold">{errorMsg}</div>
-          )}
-
-          <button
-            type="button"
-            onClick={handleCheckout}
-            className={`w-full min-h-[44px] rounded-xl text-[14px] font-bold flex items-center justify-center gap-2 cursor-pointer text-white ${
-              totalManualDiscountUsd > 0
-                ? 'bg-amber-600 hover:bg-amber-500'
-                : 'bg-emerald-600 hover:bg-emerald-500'
-            }`}
-          >
-            {totalManualDiscountUsd > 0 ? (
-              <>
-                <Lock className="w-4 h-4" />
-                <span>Hold &amp; Request Discount Approval</span>
-              </>
-            ) : (
-              <>
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Complete Sale &amp; Receipt</span>
-              </>
+            {(method === 'Credit' || splitTenders.some((t) => t.method === 'Credit')) && (
+              <div className="pt-1 space-y-1">
+                <label className="text-[12px] text-neutral-300 font-semibold block">
+                  Customer Phone (Credit Sale)
+                </label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    type="tel"
+                    value={creditCustomerPhone}
+                    onChange={(e) => setCreditCustomerPhone(e.target.value)}
+                    placeholder="Customer phone (0772...)"
+                    className="flex-1 min-w-[130px] min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono focus:border-emerald-500 focus:outline-hidden"
+                  />
+                  <PickFromContactsButton
+                    compact
+                    onPick={({ phone, name }) => {
+                      const cleaned = cleanPhoneNumber(phone);
+                      setCreditCustomerPhone(cleaned);
+                      if (!selectedCustomer) {
+                        const match = customersRef.current.find(
+                          (c) => cleanPhoneNumber(c.phone || '') === cleaned && cleaned.length > 0
+                        );
+                        if (match) {
+                          setCustomerId(match.id);
+                          setCustomerSearch(match.name);
+                          setPosNotice(`Selected customer: ${match.name}`);
+                        } else if (name) {
+                          setQcPhone(cleaned);
+                          setQcName((prev) => (prev.trim() ? prev : name));
+                          setShowQuickCustModal(true);
+                        }
+                      }
+                    }}
+                    onNameOnly={(name) => {
+                      if (!selectedCustomer && name) {
+                        setQcName((prev) => (prev.trim() ? prev : name));
+                        setShowQuickCustModal(true);
+                      }
+                    }}
+                  />
+                </div>
+              </div>
             )}
-          </button>
+
+            {/* Sale Note / Remark */}
+            <div className="pt-1 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[12px] text-neutral-300 font-semibold flex items-center gap-1.5">
+                  <StickyNote className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>Sale Note / Remark</span>
+                  {method === 'Credit' && (
+                    <span className="text-[10px] font-bold text-amber-300 bg-amber-950/60 border border-amber-700/70 px-1.5 py-0.5 rounded">
+                      Required for Credit
+                    </span>
+                  )}
+                </label>
+                {saleNote.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSaleNote('');
+                      setNoteHighlightError(false);
+                    }}
+                    className="text-[11px] text-neutral-400 hover:text-white cursor-pointer"
+                  >
+                    Clear Note
+                  </button>
+                )}
+              </div>
+              <textarea
+                ref={noteInputRef}
+                rows={2}
+                value={saleNote}
+                onChange={(e) => {
+                  setSaleNote(e.target.value);
+                  if (noteHighlightError && e.target.value.trim()) {
+                    setNoteHighlightError(false);
+                    setErrorMsg(null);
+                  }
+                }}
+                placeholder="e.g. Picked up by Tendai, ID 63-..., To pay Friday"
+                className={`w-full bg-neutral-950 border rounded-xl px-2.5 py-2 text-[12px] text-white focus:border-emerald-500 focus:outline-hidden resize-none ${
+                  noteHighlightError
+                    ? 'border-rose-500 ring-1 ring-rose-500'
+                    : method === 'Credit'
+                    ? 'border-amber-600/70'
+                    : 'border-neutral-800'
+                }`}
+              />
+            </div>
+          </div>
         </div>
+      </div>
+        </div>
+
+        <FixedTotalsBar
+          errorMessage={errorMsg || discountValidationError}
+          metrics={[
+            { label: 'Subtotal', value: formatUsd(subtotalAfterLineDiscountsUsd) },
+            {
+              label: 'Discount',
+              value:
+                cartDiscountType === 'PERCENT' && Number(discountUsd || 0) > 0
+                  ? `-${formatDiscountNumber(Number(discountUsd))}% (-${formatUsd(cartDiscountVal)})`
+                  : `-${formatUsd(cartDiscountVal)}`,
+              tone: cartDiscountVal > 0 ? 'negative' : 'default',
+            },
+            { label: 'VAT', value: formatUsd(vatUsd) },
+            {
+              label: 'Total',
+              value:
+                currency !== 'USD'
+                  ? `${formatUsd(totalUsd)} (${formatMoney(totalUsd, currency, rates)})`
+                  : formatUsd(totalUsd),
+              tone: 'total',
+            },
+          ]}
+          secondaryAction={
+            <button
+              type="button"
+              onClick={() => setNoteModalOpen(true)}
+              title="Add quick Sale Note / Remark"
+              className={`min-h-[44px] px-3 rounded-xl text-[12px] font-bold flex items-center gap-1 border cursor-pointer transition-colors ${
+                saleNote.trim()
+                  ? 'bg-amber-50 border-amber-400 text-amber-800'
+                  : 'bg-neutral-100 hover:bg-neutral-200 border-neutral-300 text-neutral-800'
+              }`}
+            >
+              <StickyNote className="w-4 h-4 shrink-0" />
+              <span>Note</span>
+            </button>
+          }
+          actionLabel={totalManualDiscountUsd > 0 ? 'PAY (APPROVAL)' : 'PAY'}
+          actionVariant={totalManualDiscountUsd > 0 ? 'amber' : 'emerald'}
+          actionIcon={
+            totalManualDiscountUsd > 0 ? (
+              <Lock className="w-4 h-4" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4" />
+            )
+          }
+          actionDisabled={Boolean(discountValidationError)}
+          onAction={handleCheckout}
+        />
       </div>
 
       {/* Discount Approval PIN Modal */}
@@ -943,6 +1590,227 @@ export const PosRegister: React.FC = () => {
         shopProfile={shopProfile}
         onClose={() => setCompletedSale(null)}
       />
-    </div>
+
+      <BarcodeScannerModal
+        isOpen={scannerOpen}
+        title="Scan Product Barcode"
+        onDetected={(code) => handleBarcodeLookup(code)}
+        onClose={() => setScannerOpen(false)}
+      />
+
+      {notFoundBarcode && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3">
+          <div className="w-full max-w-sm bg-neutral-900 border border-neutral-700 rounded-2xl p-4 space-y-3 text-[13px]">
+            <h3 className="text-[15px] font-bold text-white">Barcode Not Found</h3>
+            <p className="text-neutral-300">
+              Barcode <span className="font-mono text-emerald-400">{notFoundBarcode}</span> is not in
+              stock. Not found - Add as new product?
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setNotFoundBarcode(null)}
+                className="flex-1 min-h-[40px] rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-200 font-semibold cursor-pointer"
+              >
+                No
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const b = notFoundBarcode;
+                  setNotFoundBarcode(null);
+                  setNewProductBarcode(b);
+                }}
+                className="flex-1 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+              >
+                Yes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showQuickCustModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!qcName.trim()) return;
+              const created = addCustomer({
+                name: qcName.trim(),
+                phone: qcPhone.trim(),
+                address: qcAddress.trim(),
+              });
+              setCustomerId(created.id);
+              setCustomerSearch(created.name);
+              setQcName('');
+              setQcPhone('');
+              setQcAddress('');
+              setShowQuickCustModal(false);
+              setPosNotice('Customer added');
+            }}
+            className="w-full max-w-sm bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3 text-[13px]"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[15px] font-bold text-white">Add Customer</h3>
+              <button
+                type="button"
+                onClick={() => setShowQuickCustModal(false)}
+                className="text-neutral-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              required
+              autoFocus
+              value={qcName}
+              onChange={(e) => setQcName(e.target.value)}
+              placeholder="Customer Name *"
+              className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white"
+            />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="tel"
+                value={qcPhone}
+                onChange={(e) => setQcPhone(e.target.value)}
+                placeholder="Phone Number"
+                className="flex-1 min-w-[130px] min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono"
+              />
+              <PickFromContactsButton
+                compact
+                onPick={({ phone, name }) => {
+                  setQcPhone(phone);
+                  if (!qcName.trim() && name) setQcName(name);
+                }}
+                onNameOnly={(name) => {
+                  if (!qcName.trim()) setQcName(name);
+                }}
+              />
+            </div>
+            <input
+              type="text"
+              value={qcAddress}
+              onChange={(e) => setQcAddress(e.target.value)}
+              placeholder="Address (Optional)"
+              className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white"
+            />
+            <button
+              type="submit"
+              className="w-full min-h-[40px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold cursor-pointer"
+            >
+              Save Customer
+            </button>
+          </form>
+        </div>
+      )}
+
+      <ContactNumberChooserModal
+        multiContact={dropdownContactPicker.multiContact}
+        onSelect={dropdownContactPicker.selectMultiNumber}
+        onClose={dropdownContactPicker.closeMultiModal}
+      />
+
+      {/* Quick Sale Note Popup Modal */}
+      {noteModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3"
+          onClick={() => setNoteModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3 text-[13px]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-bold text-white">
+                <StickyNote className="w-4 h-4 text-emerald-400" />
+                <span>Sale Note / Remark</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNoteModalOpen(false)}
+                className="p-1 text-neutral-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                'Picked up by: ',
+                'ID Number: ',
+                'To pay on: ',
+                'Driver: ',
+                'Vehicle: ',
+              ].map((prefix) => (
+                <button
+                  key={prefix}
+                  type="button"
+                  onClick={() => {
+                    setSaleNote((prev) => {
+                      const trimmedEnd = prev.replace(/\s+$/, '');
+                      return trimmedEnd ? `${trimmedEnd}\n${prefix}` : prefix;
+                    });
+                    setNoteHighlightError(false);
+                    setTimeout(() => modalNoteRef.current?.focus(), 20);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-neutral-800 hover:bg-emerald-700 text-neutral-100 text-[11px] font-bold cursor-pointer"
+                >
+                  {prefix.trim()}
+                </button>
+              ))}
+            </div>
+
+            <textarea
+              ref={modalNoteRef}
+              rows={4}
+              autoFocus
+              value={saleNote}
+              onChange={(e) => {
+                setSaleNote(e.target.value);
+                if (noteHighlightError && e.target.value.trim()) {
+                  setNoteHighlightError(false);
+                  setErrorMsg(null);
+                }
+              }}
+              placeholder="e.g. Picked up by Tendai, ID 63-..., To pay Friday"
+              className="w-full bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[13px] text-white focus:border-emerald-500 focus:outline-hidden"
+            />
+
+            <div className="flex gap-2">
+              {saleNote.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setSaleNote('')}
+                  className="px-3 min-h-[40px] bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-xl font-semibold cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setNoteModalOpen(false)}
+                className="flex-1 min-h-[40px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ProductModal
+        isOpen={newProductBarcode !== null}
+        initialBarcode={newProductBarcode || ''}
+        onClose={() => setNewProductBarcode(null)}
+        onSave={(data) => {
+          const created = addProduct(data);
+          addToCart(created);
+          setPosNotice(`Added "${created.name}" to catalog & cart.`);
+          setNewProductBarcode(null);
+        }}
+      />
+    </>
   );
 };

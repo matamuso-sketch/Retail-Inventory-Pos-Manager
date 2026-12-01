@@ -1,19 +1,28 @@
 import React, { useMemo, useState } from 'react';
-import { BarChart3, Download, FileSpreadsheet, Printer } from 'lucide-react';
+import { BarChart3 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
 import { DEFAULT_CATEGORIES } from '../../types/retail';
-import { downloadPnlToExcel } from '../../utils/excelExport';
+import { downloadPnlToCsv, downloadPnlToExcel } from '../../utils/excelExport';
 import { computePnlReport } from '../../utils/financialReports';
 import { formatUsd } from '../../utils/packUtils';
 import { downloadPnlPdf } from '../../utils/pdfExport';
 import { getMonthStartLocalDateKey, getTodayLocalDateKey } from '../../utils/stockReport';
+import { ReportExportBar } from './ReportExportBar';
 
 interface PnlReportViewProps {
   embedded?: boolean;
 }
 
 export const PnlReportView: React.FC<PnlReportViewProps> = ({ embedded = false }) => {
-  const { sales, expenses, products, departments, shopProfile } = useRetail();
+  const {
+    sales,
+    expenses,
+    products,
+    departments,
+    stockwalks,
+    productionVariances,
+    shopProfile,
+  } = useRetail();
 
   const [dateFrom, setDateFrom] = useState(getMonthStartLocalDateKey);
   const [dateTo, setDateTo] = useState(getTodayLocalDateKey);
@@ -35,11 +44,13 @@ export const PnlReportView: React.FC<PnlReportViewProps> = ({ embedded = false }
         sales,
         expenses,
         products,
+        stockwalks,
+        productionVariances,
         dateFrom,
         dateTo,
         departmentFilter,
       }),
-    [sales, expenses, products, dateFrom, dateTo, departmentFilter]
+    [sales, expenses, products, stockwalks, productionVariances, dateFrom, dateTo, departmentFilter]
   );
 
   return (
@@ -60,32 +71,11 @@ export const PnlReportView: React.FC<PnlReportViewProps> = ({ embedded = false }
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl text-[12px] font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>Print</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => downloadPnlPdf(pnl, shopProfile)}
-            className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 text-emerald-300 rounded-xl text-[12px] font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Save as PDF</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => downloadPnlToExcel(pnl, shopProfile.shopName)}
-            className="min-h-[36px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>Save as Excel</span>
-          </button>
-        </div>
+        <ReportExportBar
+          onExportPdf={() => downloadPnlPdf(pnl, shopProfile)}
+          onExportExcel={() => downloadPnlToExcel(pnl, shopProfile.shopName)}
+          onExportCsv={() => downloadPnlToCsv(pnl, shopProfile.shopName)}
+        />
       </div>
 
       {/* Filters */}
@@ -155,6 +145,24 @@ export const PnlReportView: React.FC<PnlReportViewProps> = ({ embedded = false }
               ({formatUsd(pnl.cogs)})
             </span>
           </div>
+
+          {Math.abs(pnl.varianceAdjustmentUsd) >= 0.01 && (
+            <div className="flex items-center justify-between">
+              <span className="text-neutral-400 print:text-neutral-700">
+                Production &amp; Stocktake Variances
+              </span>
+              <span
+                className={`font-mono tabular-nums font-semibold ${
+                  pnl.varianceAdjustmentUsd >= 0
+                    ? 'text-emerald-400 print:text-black'
+                    : 'text-rose-400 print:text-black'
+                }`}
+              >
+                {pnl.varianceAdjustmentUsd >= 0 ? '+' : ''}
+                {formatUsd(pnl.varianceAdjustmentUsd)}
+              </span>
+            </div>
+          )}
 
           <div className="flex items-center justify-between bg-emerald-950/35 print:bg-neutral-100 border border-emerald-800/50 print:border-neutral-300 rounded-xl px-3 py-2">
             <div>

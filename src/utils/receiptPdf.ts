@@ -1,5 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { Sale, ShopProfile } from '../types/retail';
+import { formatDiscountNumber, formatDiscountTag } from './discountUtils';
+import { deliverExportFile, ExportResult } from './exportDelivery';
 import { formatUsd } from './packUtils';
 
 function drawDefaultMusoLogoOnPdf(doc: jsPDF, x: number, y: number, size: number): void {
@@ -9,7 +11,6 @@ function drawDefaultMusoLogoOnPdf(doc: jsPDF, x: number, y: number, size: number
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(size * 0.56);
   doc.text('M', x + size / 2, y + size * 0.54, { align: 'center' });
-  // Small shopping basket underneath M
   const bx = x + size * 0.3;
   const by = y + size * 0.65;
   const bw = size * 0.4;
@@ -97,7 +98,12 @@ export function buildSaleReceiptPdf(sale: Sale, shopProfile: ShopProfile): jsPDF
 
   doc.setFont('helvetica', 'normal');
   sale.items.forEach((item) => {
-    const label = item.promoName ? `${item.productName} (PROMO)` : item.productName;
+    const discTag = formatDiscountTag(
+      item.discountType,
+      item.discountValue,
+      item.lineDiscountUsd
+    );
+    const label = `${item.productName}${item.promoName ? ' (PROMO)' : ''}${discTag ? ` [${discTag}]` : ''}`;
     const nameLines = doc.splitTextToSize(label, 38);
     doc.text(nameLines, 5, y);
     const qtyLabel = `${item.displayQty ?? item.qtyUnits}${item.unitName ? ` ${item.unitName}` : 'x'} ${formatUsd(item.unitPrice)}`;
@@ -110,12 +116,23 @@ export function buildSaleReceiptPdf(sale: Sale, shopProfile: ShopProfile): jsPDF
   doc.line(5, y, 75, y);
   y += 4;
 
-  if (sale.discountUsd > 0) {
+  if (sale.discountUsd > 0 || Number(sale.vatUsd || 0) > 0) {
     doc.text('Subtotal:', 5, y);
     doc.text(formatUsd(sale.subtotalUsd), 75, y, { align: 'right' });
     y += 3.8;
-    doc.text('Discount:', 5, y);
+  }
+  if (sale.discountUsd > 0) {
+    const discLabel =
+      sale.cartDiscountType === 'PERCENT' && Number(sale.cartDiscountValue) > 0
+        ? `Discount (${formatDiscountNumber(Number(sale.cartDiscountValue))}%):`
+        : 'Discount:';
+    doc.text(discLabel, 5, y);
     doc.text(`-${formatUsd(sale.discountUsd)}`, 75, y, { align: 'right' });
+    y += 3.8;
+  }
+  if (Number(sale.vatUsd || 0) > 0) {
+    doc.text('VAT:', 5, y);
+    doc.text(formatUsd(Number(sale.vatUsd || 0)), 75, y, { align: 'right' });
     y += 3.8;
   }
 
@@ -146,6 +163,29 @@ export function buildSaleReceiptPdf(sale: Sale, shopProfile: ShopProfile): jsPDF
     doc.text('On Account (Credit):', 5, y);
     doc.text(formatUsd(sale.creditChargedUsd), 75, y, { align: 'right' });
     y += 4;
+  }
+
+  if (sale.note) {
+    y += 1.5;
+    doc.line(5, y, 75, y);
+    y += 3.5;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.text('NOTE:', 5, y);
+    y += 3.4;
+    doc.setFont('helvetica', 'normal');
+    const noteLines = doc.splitTextToSize(sale.note, 68);
+    doc.text(noteLines, 5, y);
+    y += noteLines.length * 3.4;
+    if (sale.noteEditedBy && sale.noteEditedAt) {
+      doc.setFontSize(6.8);
+      doc.text(
+        `Edited by ${sale.noteEditedBy} on ${new Date(sale.noteEditedAt).toLocaleDateString()}`,
+        5,
+        y
+      );
+      y += 3.4;
+    }
   }
 
   y += 2;
@@ -181,7 +221,14 @@ export function buildSaleReceiptPdf(sale: Sale, shopProfile: ShopProfile): jsPDF
   return doc;
 }
 
-export function downloadSaleReceiptPdf(sale: Sale, shopProfile: ShopProfile): void {
+export function downloadSaleReceiptPdf(sale: Sale, shopProfile: ShopProfile): ExportResult {
   const doc = buildSaleReceiptPdf(sale, shopProfile);
-  doc.save(`Receipt_${sale.receiptNumber}.pdf`);
+  const blob = doc.output('blob');
+  return deliverExportFile({
+    blob,
+    filename: `Receipt_${sale.receiptNumber}.pdf`,
+    mimeType: 'application/pdf',
+    summaryText: `${shopProfile.shopName || 'Muso Pos'} — Receipt #${sale.receiptNumber}: ${formatUsd(sale.totalUsd)} (${new Date(sale.createdAt).toLocaleString()})`,
+    format: 'PDF',
+  });
 }

@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
+  Bell,
   CheckCircle2,
+  ChefHat,
   Clock,
   Crown,
   FileCheck2,
@@ -11,6 +13,7 @@ import {
   MessageCircle,
   Package,
   PackageCheck,
+  Receipt,
   RefreshCw,
   Settings,
   ShoppingCart,
@@ -22,18 +25,26 @@ import {
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
 import { AppTab, ROLE_DEFINITIONS } from '../../types/retail';
+import {
+  getUnreadNotificationsForUser,
+  getVisibleNotificationsForUser,
+  isNotificationReadByUser,
+} from '../../utils/notificationUtils';
+import { getTodayLocalDateKey, toLocalDateKey } from '../../utils/stockReport';
 import { MusoPosMark } from '../branding/MusoPosLogo';
 import { PWAInstallButton } from '../branding/PWAInstallButton';
 
 interface AppShellProps {
   activeTab: AppTab;
   onSelectTab: (tab: AppTab) => void;
+  onOpenExpense?: (expenseId?: string) => void;
   children: React.ReactNode;
 }
 
 export const AppShell: React.FC<AppShellProps> = ({
   activeTab,
   onSelectTab,
+  onOpenExpense,
   children,
 }) => {
   const {
@@ -43,6 +54,10 @@ export const AppShell: React.FC<AppShellProps> = ({
     isOnline,
     isSyncing,
     pendingSync,
+    shifts,
+    notifications,
+    markNotificationRead,
+    markAllNotificationsRead,
     isTrialExpired,
     statusToast,
     clearStatusToast,
@@ -52,6 +67,26 @@ export const AppShell: React.FC<AppShellProps> = ({
     openFeedbackModal,
   } = useRetail();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+
+  const visibleNotifications = getVisibleNotificationsForUser(
+    notifications,
+    activeUser,
+    activePermissions.canApproveExpenses
+  );
+  const unreadNotifications = getUnreadNotificationsForUser(
+    notifications,
+    activeUser,
+    activePermissions.canApproveExpenses
+  );
+  const unreadCount = unreadNotifications.length;
+
+  const todayKey = getTodayLocalDateKey();
+  const hasUnclosedPriorDay = shifts.some((sh) => {
+    if (sh.status !== 'OPEN') return false;
+    const bDate = sh.businessDate || toLocalDateKey(sh.openedAt);
+    return bDate < todayKey;
+  });
 
   const pendingCount = pendingSync.length;
   const syncVisual = !isOnline
@@ -80,6 +115,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   }> = [
     { tab: 'ORDERS', label: 'Purchase Orders', icon: Truck, allowed: activePermissions.canManageOrders },
     { tab: 'GRV', label: 'Receive GRV', icon: PackageCheck, allowed: activePermissions.canManageGrv },
+    { tab: 'PRODUCTION', label: 'Production', icon: ChefHat, allowed: activePermissions.canManageProducts },
     { tab: 'PROMOTIONS', label: 'Promotions', icon: Tag, allowed: true },
     {
       tab: 'QUOTATIONS',
@@ -91,6 +127,15 @@ export const AppShell: React.FC<AppShellProps> = ({
         activePermissions.canViewReports,
     },
     { tab: 'SHIFTS', label: 'Shifts / Z-Read', icon: Clock, allowed: activePermissions.canManageShifts },
+    {
+      tab: 'EXPENSES',
+      label: 'Expenses',
+      icon: Receipt,
+      allowed:
+        activePermissions.canAddExpenses ||
+        activePermissions.canApproveExpenses ||
+        activePermissions.canViewReports,
+    },
     { tab: 'REPORTS', label: 'Reports Hub', icon: FileText, allowed: activePermissions.canViewReports },
     { tab: 'SYNC', label: 'Sync Log', icon: RefreshCw, allowed: true },
     { tab: 'SETTINGS', label: 'Settings & Plans', icon: Settings, allowed: activePermissions.canManageSettings },
@@ -99,12 +144,22 @@ export const AppShell: React.FC<AppShellProps> = ({
   const handleNav = (tab: AppTab) => {
     onSelectTab(tab);
     setMenuOpen(false);
+    setNotifOpen(false);
   };
 
+  const isFixedFooterTab =
+    activeTab === 'POS' || activeTab === 'ORDERS' || activeTab === 'GRV';
+
   return (
-    <div className="min-h-screen bg-neutral-950 print:bg-white text-neutral-100 print:text-black flex flex-col">
+    <div
+      className={
+        isFixedFooterTab
+          ? 'h-screen overflow-hidden print:h-auto print:overflow-visible bg-neutral-950 print:bg-white text-neutral-100 print:text-black flex flex-col'
+          : 'min-h-screen bg-neutral-950 print:bg-white text-neutral-100 print:text-black flex flex-col'
+      }
+    >
       {/* Compact 56px Top Header - fits cleanly on 360px phones without cutting off */}
-      <header className="print:hidden sticky top-0 z-30 h-14 bg-neutral-950/95 backdrop-blur-xs border-b border-neutral-800 px-3 flex items-center justify-between gap-2">
+      <header className="print:hidden sticky top-0 z-30 h-14 shrink-0 bg-neutral-950/95 backdrop-blur-xs border-b border-neutral-800 px-3 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => handleNav('DASHBOARD')}
@@ -123,17 +178,110 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
         </button>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 relative">
           {/* Online/Sync/Offline Status: Green=Synced, Yellow=Syncing, Red=Offline */}
           <button
             type="button"
             onClick={() => handleNav('SYNC')}
             className={`h-8 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${syncVisual.badgeClass}`}
-            title="View Sync Status & Log"
+            title={
+              !isOnline && pendingCount > 0
+                ? `${pendingCount} items waiting to sync - Tap to Sync Now`
+                : 'View Sync Status & Log'
+            }
           >
             <span className={`w-2 h-2 rounded-full shrink-0 ${syncVisual.dotClass}`} />
             <span>{syncVisual.label}</span>
           </button>
+
+          {/* Notifications Bell */}
+          {activeUser && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setNotifOpen((o) => !o)}
+                className="relative h-8 w-8 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 flex items-center justify-center cursor-pointer"
+                title={unreadCount > 0 ? `${unreadCount} unread notifications` : 'Notifications'}
+                aria-label="Notifications"
+              >
+                <Bell className="w-4 h-4" />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center border border-neutral-950">
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setNotifOpen(false)}
+                  />
+                  <div className="fixed sm:absolute right-2 sm:right-0 top-14 sm:top-10 z-50 w-[min(92vw,340px)] bg-neutral-900 border border-neutral-700 rounded-2xl shadow-2xl overflow-hidden">
+                    <div className="px-3 py-2.5 border-b border-neutral-800 flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-bold text-white">
+                        Notifications ({unreadCount} unread)
+                      </span>
+                      {unreadCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={markAllNotificationsRead}
+                          className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                        >
+                          Mark all read
+                        </button>
+                      )}
+                    </div>
+                    <div className="max-h-72 overflow-y-auto divide-y divide-neutral-800">
+                      {visibleNotifications.length === 0 ? (
+                        <div className="p-4 text-center text-[12px] text-neutral-400">
+                          No notifications yet.
+                        </div>
+                      ) : (
+                        visibleNotifications.slice(0, 20).map((n) => {
+                          const isRead = isNotificationReadByUser(n, activeUser.id);
+                          return (
+                            <button
+                              key={n.id}
+                              type="button"
+                              onClick={() => {
+                                markNotificationRead(n.id);
+                                setNotifOpen(false);
+                                if (onOpenExpense) {
+                                  onOpenExpense(n.expenseId);
+                                } else {
+                                  handleNav('EXPENSES');
+                                }
+                              }}
+                              className={`w-full text-left px-3 py-2.5 hover:bg-neutral-800/80 transition-colors cursor-pointer ${
+                                !isRead ? 'bg-amber-950/25' : ''
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="text-[12px] font-bold text-white leading-snug">
+                                  {n.title}
+                                </span>
+                                {!isRead && (
+                                  <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0 mt-1" />
+                                )}
+                              </div>
+                              <p className="text-[11px] text-neutral-300 mt-0.5 leading-snug">
+                                {n.message}
+                              </p>
+                              <div className="text-[10px] text-neutral-500 mt-1 font-mono">
+                                {new Date(n.createdAt).toLocaleString()}
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           <PWAInstallButton compact />
 
@@ -153,9 +301,15 @@ export const AppShell: React.FC<AppShellProps> = ({
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 w-full max-w-5xl mx-auto px-2.5 sm:px-4 py-2.5 sm:py-4 pb-20">
+      <main
+        className={
+          isFixedFooterTab
+            ? 'flex-1 min-h-0 overflow-hidden flex flex-col w-full max-w-5xl mx-auto px-2.5 sm:px-4 pt-2 sm:pt-3 pb-14 print:overflow-visible print:pb-0'
+            : 'flex-1 w-full max-w-5xl mx-auto px-2.5 sm:px-4 py-2.5 sm:py-4 pb-20'
+        }
+      >
         {statusToast && (
-          <div className="mb-3 px-3 py-2.5 rounded-xl bg-emerald-950/70 border border-emerald-700 text-emerald-200 text-[13px] font-bold flex items-center justify-between gap-2">
+          <div className="mb-3 shrink-0 px-3 py-2.5 rounded-xl bg-emerald-950/70 border border-emerald-700 text-emerald-200 text-[13px] font-bold flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>{statusToast}</span>
@@ -172,10 +326,12 @@ export const AppShell: React.FC<AppShellProps> = ({
         {children}
       </main>
 
-      {/* Footer strictly "Muso Pos" */}
-      <footer className="print:hidden pb-16 pt-2 text-center border-t border-neutral-900 bg-neutral-950">
-        <span className="text-[12px] font-semibold text-neutral-500">Muso Pos</span>
-      </footer>
+      {/* Footer strictly "Muso Pos" (hidden on fixed-footer tabs so viewport stays locked at 100vh) */}
+      {!isFixedFooterTab && (
+        <footer className="print:hidden pb-16 pt-2 text-center border-t border-neutral-900 bg-neutral-950">
+          <span className="text-[12px] font-semibold text-neutral-500">Muso Pos</span>
+        </footer>
+      )}
 
       {/* Compact 5-item Bottom Navigation Bar fitting cleanly at 360px */}
       <nav className="print:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-neutral-950/95 backdrop-blur-xs border-t border-neutral-800 grid grid-cols-5 pb-safe">
@@ -193,13 +349,20 @@ export const AppShell: React.FC<AppShellProps> = ({
         <button
           type="button"
           onClick={() => handleNav('POS')}
-          disabled={!activePermissions.canSellPos}
-          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold cursor-pointer disabled:opacity-35 ${
+          disabled={!activePermissions.canSellPos || hasUnclosedPriorDay}
+          title={hasUnclosedPriorDay ? 'Do End of Day to continue' : 'POS Register'}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
             activeTab === 'POS' ? 'text-emerald-400' : 'text-neutral-400'
           }`}
         >
-          {isTrialExpired ? <Lock className="w-4 h-4 text-amber-400" /> : <ShoppingCart className="w-4 h-4" />}
-          <span>POS</span>
+          {isTrialExpired || hasUnclosedPriorDay ? (
+            <Lock className="w-4 h-4 text-amber-400" />
+          ) : (
+            <ShoppingCart className="w-4 h-4" />
+          )}
+          <span className="truncate max-w-[68px]">
+            {hasUnclosedPriorDay ? 'Do EOD' : 'POS'}
+          </span>
         </button>
 
         <button
@@ -236,9 +399,12 @@ export const AppShell: React.FC<AppShellProps> = ({
             [
               'ORDERS',
               'GRV',
+              'PRODUCTION',
               'PROMOTIONS',
               'QUOTATIONS',
+              'STOCKWALK',
               'SHIFTS',
+              'EXPENSES',
               'REPORTS',
               'SYNC',
               'SETTINGS',

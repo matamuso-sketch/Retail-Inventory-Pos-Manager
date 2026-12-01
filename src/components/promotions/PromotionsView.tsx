@@ -385,24 +385,25 @@ export const PromotionsView: React.FC = () => {
               </select>
             </div>
 
-            <div>
-              <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
-                Sub-Department Filter
-              </label>
-              <select
-                value={subDeptFilter}
-                onChange={(e) => setSubDeptFilter(e.target.value)}
-                disabled={deptFilter === 'ALL' || subDepartmentNames.length === 0}
-                className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white disabled:opacity-50"
-              >
-                <option value="ALL">All Sub-Departments</option>
-                {subDepartmentNames.map((sd) => (
-                  <option key={sd} value={sd}>
-                    {sd}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {deptFilter !== 'ALL' && subDepartmentNames.length > 0 && (
+              <div>
+                <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
+                  Sub-Department Filter
+                </label>
+                <select
+                  value={subDeptFilter}
+                  onChange={(e) => setSubDeptFilter(e.target.value)}
+                  className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white"
+                >
+                  <option value="ALL">All Sub-Departments</option>
+                  {subDepartmentNames.map((sd) => (
+                    <option key={sd} value={sd}>
+                      {sd}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           {/* Multi-select Products */}
@@ -440,7 +441,7 @@ export const PromotionsView: React.FC = () => {
                 type="text"
                 value={productQuery}
                 onChange={(e) => setProductQuery(e.target.value)}
-                placeholder="Filter products by name, SKU, or barcode..."
+                placeholder="Search product, SKU, barcode..."
                 className="w-full min-h-[34px] bg-neutral-900 border border-neutral-700 rounded-lg pl-8 pr-2.5 text-white"
               />
             </div>

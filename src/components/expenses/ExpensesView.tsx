@@ -1,15 +1,15 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Ban,
   Camera,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Download,
-  FileSpreadsheet,
+  Clock,
+  Eye,
   Lock,
   Plus,
-  Printer,
   Search,
   ShieldCheck,
   Tag,
@@ -22,19 +22,24 @@ import {
   ExpensePaymentMethod,
   ExpenseRecord,
 } from '../../types/retail';
-import { downloadExpensesToExcel } from '../../utils/excelExport';
+import { downloadExpensesToCsv, downloadExpensesToExcel } from '../../utils/excelExport';
 import {
   getEffectiveExpenseCode,
   getEffectiveExpenseName,
   getExpenseDateKey,
+  isExpenseActiveInReports,
   normalizeExpenseMethodLabel,
 } from '../../utils/financialReports';
 import { formatUsd, round2 } from '../../utils/packUtils';
 import { downloadExpensesPdf } from '../../utils/pdfExport';
 import { getTodayLocalDateKey } from '../../utils/stockReport';
+import { HelpManualButton } from '../legal/PublicLegalManualPages';
+import { ReportExportBar } from '../reports/ReportExportBar';
 
 interface ExpensesViewProps {
   embedded?: boolean;
+  initialExpenseId?: string | null;
+  onClearInitialExpense?: () => void;
   onOpenCodesPage?: () => void;
 }
 
@@ -94,6 +99,8 @@ async function compressReceiptImage(file: File): Promise<string> {
 
 export const ExpensesView: React.FC<ExpensesViewProps> = ({
   embedded = false,
+  initialExpenseId = null,
+  onClearInitialExpense,
   onOpenCodesPage,
 }) => {
   const {
@@ -102,15 +109,20 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
     departments,
     suppliers,
     shopProfile,
+    activeUser,
     activePermissions,
     addExpense,
     approveExpense,
     rejectExpense,
+    voidExpense,
     markExpensePaid,
   } = useRetail();
 
   const today = getTodayLocalDateKey();
-  const approvalLimit = Number(shopProfile.expenseApprovalLimitUsd ?? 100);
+  const approvalMode = shopProfile.expenseApprovalMode || 'ALL';
+  const approvalLimit = Number(shopProfile.expenseApprovalLimitUsd ?? 20);
+  const isAdmin = activeUser?.role === 'ADMIN';
+  const isApprover = isAdmin || activePermissions.canApproveExpenses;
 
   // Create form toggle & state
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -132,21 +144,42 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [previewAttachment, setPreviewAttachment] = useState<string | null>(null);
 
-  // PIN authorization prompt for non-approver approving a pending expense
-  const [pinTargetId, setPinTargetId] = useState<string | null>(null);
-  const [pinMode, setPinMode] = useState<'APPROVE' | 'REJECT'>('APPROVE');
-  const [approverPin, setApproverPin] = useState('');
+  // Detail modal + Reject / Void reason state
+  const [detailExpenseId, setDetailExpenseId] = useState<string | null>(null);
+  const [detailActionMode, setDetailActionMode] = useState<'NONE' | 'REJECT' | 'VOID'>('NONE');
   const [rejectReason, setRejectReason] = useState('');
-  const [pinError, setPinError] = useState('');
+  const [voidReason, setVoidReason] = useState('');
+  const [detailError, setDetailError] = useState('');
 
-  // Search Panel state (DO NOT list on load — only after Search click)
+  useEffect(() => {
+    if (initialExpenseId) {
+      setDetailExpenseId(initialExpenseId);
+      setDetailActionMode('NONE');
+      setRejectReason('');
+      setVoidReason('');
+      setDetailError('');
+      onClearInitialExpense?.();
+    }
+  }, [initialExpenseId, onClearInitialExpense]);
+
+  // Live Search state
   const [draftQuery, setDraftQuery] = useState('');
   const [draftCategory, setDraftCategory] = useState('ALL');
   const [draftDateFrom, setDraftDateFrom] = useState('');
   const [draftDateTo, setDraftDateTo] = useState('');
   const [draftMethod, setDraftMethod] = useState('ALL');
-  const [appliedFilters, setAppliedFilters] = useState<AppliedExpenseFilters | null>(null);
   const [page, setPage] = useState(1);
+
+  const liveFilters = useMemo<AppliedExpenseFilters>(
+    () => ({
+      query: draftQuery.trim(),
+      category: draftCategory,
+      dateFrom: draftDateFrom,
+      dateTo: draftDateTo,
+      paymentMethod: draftMethod,
+    }),
+    [draftQuery, draftCategory, draftDateFrom, draftDateTo, draftMethod]
+  );
 
   const categoryOptions = useMemo(() => {
     const set = new Set<string>([
@@ -221,8 +254,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
     setBanner({
       ok: true,
       text: isPending
-        ? `Saved ${res.expense?.expenseCode} (${formatUsd(amt)}) as Pending Approval — amount exceeds limit (${formatUsd(approvalLimit)}).`
-        : `Saved ${res.expense?.expenseCode} — ${res.expense?.expenseName} (${formatUsd(amt)}).`,
+        ? `Submitted ${res.expense?.expenseCode} — ${res.expense?.expenseName} (${formatUsd(amt)}) for Approval. Approvers have been notified.`
+        : `Approved & saved ${res.expense?.expenseCode} — ${res.expense?.expenseName} (${formatUsd(amt)}).`,
     });
 
     setExpAmount('');
@@ -236,22 +269,6 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       setExpName('');
     }
     setShowCreateForm(false);
-
-    // Refresh search view automatically if user already performed a search
-    if (appliedFilters) {
-      setPage(1);
-    }
-  };
-
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    setAppliedFilters({
-      query: draftQuery.trim(),
-      category: draftCategory,
-      dateFrom: draftDateFrom,
-      dateTo: draftDateTo,
-      paymentMethod: draftMethod,
-    });
     setPage(1);
   };
 
@@ -261,14 +278,21 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
     setDraftDateFrom('');
     setDraftDateTo('');
     setDraftMethod('ALL');
-    setAppliedFilters(null);
     setPage(1);
   };
 
+  const scopedExpenses = useMemo(() => {
+    if (isApprover) return expenses;
+    const myId = activeUser?.id;
+    const myName = activeUser?.displayName;
+    return expenses.filter((exp) =>
+      exp.recordedById ? exp.recordedById === myId : exp.recordedBy === myName
+    );
+  }, [expenses, isApprover, activeUser?.id, activeUser?.displayName]);
+
   const filteredExpenses = useMemo(() => {
-    if (!appliedFilters) return [];
-    const q = appliedFilters.query.toLowerCase();
-    return expenses.filter((exp) => {
+    const q = liveFilters.query.toLowerCase();
+    return scopedExpenses.filter((exp) => {
       const code = getEffectiveExpenseCode(exp).toLowerCase();
       const name = getEffectiveExpenseName(exp).toLowerCase();
       const payee = (exp.supplierOrPayee || '').toLowerCase();
@@ -279,38 +303,41 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         return false;
       }
       if (
-        appliedFilters.category !== 'ALL' &&
-        (exp.category || '').toLowerCase() !== appliedFilters.category.toLowerCase()
+        liveFilters.category !== 'ALL' &&
+        (exp.category || '').toLowerCase() !== liveFilters.category.toLowerCase()
       ) {
         return false;
       }
-      if (appliedFilters.dateFrom && dateKey < appliedFilters.dateFrom) return false;
-      if (appliedFilters.dateTo && dateKey > appliedFilters.dateTo) return false;
+      if (liveFilters.dateFrom && dateKey < liveFilters.dateFrom) return false;
+      if (liveFilters.dateTo && dateKey > liveFilters.dateTo) return false;
 
-      if (appliedFilters.paymentMethod !== 'ALL') {
-        if (appliedFilters.paymentMethod === 'Unpaid') {
+      if (liveFilters.paymentMethod !== 'ALL') {
+        if (liveFilters.paymentMethod === 'Unpaid') {
           if (exp.isPaid !== false) return false;
         } else {
           const normalized = normalizeExpenseMethodLabel(exp.paymentMethod);
-          if (normalized !== appliedFilters.paymentMethod) return false;
+          if (normalized !== liveFilters.paymentMethod) return false;
         }
       }
       return true;
     });
-  }, [expenses, appliedFilters]);
+  }, [scopedExpenses, liveFilters]);
 
+  // Only APPROVED expenses count towards Totals & Category Breakdown (excludes PENDING, REJECTED, VOIDED)
   const summaryStats = useMemo(() => {
+    const activeFiltered = filteredExpenses.filter((e) => isExpenseActiveInReports(e));
     const totalAmount = round2(
-      filteredExpenses.reduce((sum, e) => sum + (Number(e.amountUsd) || 0), 0)
+      activeFiltered.reduce((sum, e) => sum + (Number(e.amountUsd) || 0), 0)
     );
     const byCategory = new Map<string, number>();
-    filteredExpenses.forEach((e) => {
+    activeFiltered.forEach((e) => {
       const cat = e.category || 'Operations';
       byCategory.set(cat, round2((byCategory.get(cat) || 0) + (Number(e.amountUsd) || 0)));
     });
     return {
       totalAmount,
-      count: filteredExpenses.length,
+      count: activeFiltered.length,
+      totalRowsCount: filteredExpenses.length,
       categories: Array.from(byCategory.entries()).sort((a, b) => b[1] - a[1]),
     };
   }, [filteredExpenses]);
@@ -323,32 +350,65 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   }, [filteredExpenses, safePage]);
 
   const pendingApprovals = useMemo(
-    () => expenses.filter((e) => e.approvalStatus === 'PENDING'),
-    [expenses]
+    () => (isApprover ? expenses.filter((e) => e.approvalStatus === 'PENDING') : []),
+    [expenses, isApprover]
   );
 
-  const handlePinDecision = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pinTargetId) return;
-    setPinError('');
-    if (pinMode === 'APPROVE') {
-      const res = approveExpense(pinTargetId, approverPin);
-      if (!res.ok) {
-        setPinError(res.error || 'Could not approve.');
-        return;
-      }
-      setBanner({ ok: true, text: 'Expense approved.' });
-    } else {
-      const res = rejectExpense(pinTargetId, rejectReason, approverPin);
-      if (!res.ok) {
-        setPinError(res.error || 'Could not reject.');
-        return;
-      }
-      setBanner({ ok: true, text: 'Expense rejected.' });
-    }
-    setPinTargetId(null);
-    setApproverPin('');
+  const detailExpense = useMemo(
+    () => (detailExpenseId ? expenses.find((e) => e.id === detailExpenseId) || null : null),
+    [expenses, detailExpenseId]
+  );
+
+  const openDetailModal = (exp: ExpenseRecord, mode: 'NONE' | 'REJECT' | 'VOID' = 'NONE') => {
+    setDetailExpenseId(exp.id);
+    setDetailActionMode(mode);
     setRejectReason('');
+    setVoidReason('');
+    setDetailError('');
+  };
+
+  const handleDetailReject = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detailExpense) return;
+    const clean = rejectReason.trim();
+    if (!clean) {
+      setDetailError('Please enter a reason for rejection.');
+      return;
+    }
+    const res = rejectExpense(detailExpense.id, clean);
+    if (!res.ok) {
+      setDetailError(res.error || 'Could not reject expense.');
+      return;
+    }
+    setBanner({
+      ok: true,
+      text: `Rejected ${getEffectiveExpenseCode(detailExpense)} — requester notified.`,
+    });
+    setDetailActionMode('NONE');
+    setRejectReason('');
+    setDetailError('');
+  };
+
+  const handleDetailVoid = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detailExpense) return;
+    const clean = voidReason.trim();
+    if (!clean) {
+      setDetailError('Void reason is required.');
+      return;
+    }
+    const res = voidExpense(detailExpense.id, clean);
+    if (!res.ok) {
+      setDetailError(res.error || 'Could not void expense.');
+      return;
+    }
+    setBanner({
+      ok: true,
+      text: `Voided ${getEffectiveExpenseCode(detailExpense)}. Excluded from reports & cash flow.`,
+    });
+    setDetailActionMode('NONE');
+    setVoidReason('');
+    setDetailError('');
   };
 
   const renderTotalsStrip = () => (
@@ -369,40 +429,35 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 print:hidden">
-          <button
-            type="button"
-            onClick={() => window.print()}
-            disabled={filteredExpenses.length === 0}
-            className="min-h-[34px] px-2.5 bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>Print</span>
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              appliedFilters && downloadExpensesPdf(filteredExpenses, appliedFilters, shopProfile)
-            }
-            disabled={filteredExpenses.length === 0}
-            className="min-h-[34px] px-2.5 bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 text-emerald-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Save as PDF</span>
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              appliedFilters &&
-              downloadExpensesToExcel(filteredExpenses, appliedFilters, shopProfile.shopName)
-            }
-            disabled={filteredExpenses.length === 0}
-            className="min-h-[34px] px-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>Save as Excel</span>
-          </button>
-        </div>
+        <ReportExportBar
+          compact
+          onExportPdf={() => downloadExpensesPdf(filteredExpenses, liveFilters, shopProfile)}
+          onExportExcel={() =>
+            downloadExpensesToExcel(filteredExpenses, liveFilters, shopProfile.shopName)
+          }
+          onExportCsv={() =>
+            downloadExpensesToCsv(filteredExpenses, liveFilters, shopProfile.shopName)
+          }
+          getThermalPrintData={() => ({
+            title: 'EXPENSES REPORT',
+            subtitle: `${summaryStats.count} entries`,
+            shopName: shopProfile.shopName || 'Muso Pos',
+            shopAddress: shopProfile.address,
+            shopPhone: shopProfile.phone,
+            lines: [
+              ...filteredExpenses.slice(0, 35).map((ex) => ({
+                left: `${ex.date || ''} ${ex.category}: ${ex.title}`,
+                right: formatUsd(ex.amountUsd),
+              })),
+              { separator: true, left: '' },
+              {
+                left: 'TOTAL EXPENSES',
+                right: formatUsd(summaryStats.totalAmount),
+                bold: true,
+              },
+            ],
+          })}
+        />
       </div>
 
       {summaryStats.categories.length > 0 && (
@@ -431,26 +486,33 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           <div>
             <h1 className="text-[18px] font-bold text-white">Expenses</h1>
             <p className="text-[12px] text-neutral-400">
-              Code &amp; Name tracked · Approval limit:{' '}
-              <span className="font-mono text-amber-300 font-semibold">
-                {formatUsd(approvalLimit)}
-              </span>{' '}
-              (over limit requires &ldquo;Approve Expenses&rdquo;)
+              {approvalMode === 'ALL' ? (
+                <span>All expense requests require Approver confirmation</span>
+              ) : (
+                <span>
+                  Approval rule: Over{' '}
+                  <span className="font-mono text-amber-300 font-semibold">
+                    {formatUsd(approvalLimit)}
+                  </span>{' '}
+                  requires approval
+                </span>
+              )}
+              {!isApprover && ' · Showing your own requests'}
             </p>
           </div>
         ) : (
           <div>
             <h2 className="text-[15px] font-bold text-white">Expenses Register</h2>
             <p className="text-[11px] text-neutral-400">
-              Approval limit:{' '}
-              <span className="font-mono text-amber-300 font-semibold">
-                {formatUsd(approvalLimit)}
-              </span>
+              {approvalMode === 'ALL'
+                ? 'All requests require Approver confirmation'
+                : `Approval limit: ${formatUsd(approvalLimit)}`}
             </p>
           </div>
         )}
 
         <div className="flex flex-wrap items-center gap-2">
+          <HelpManualButton sectionId="expenses-approvals" />
           {onOpenCodesPage && (
             <button
               type="button"
@@ -468,7 +530,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               className="min-h-[38px] px-3.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>{showCreateForm ? 'Close Form' : 'Record Expense'}</span>
+              <span>{showCreateForm ? 'Close Form' : 'Request Expense'}</span>
             </button>
           )}
         </div>
@@ -478,7 +540,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       <div className="hidden print:block border-b border-neutral-300 pb-2 mb-2 text-black">
         <h1 className="text-[18px] font-bold">{shopProfile.shopName || 'Muso Pos'} — Expenses Report</h1>
         <p className="text-[12px]">
-          Period: {appliedFilters?.dateFrom || 'Start'} to {appliedFilters?.dateTo || 'Today'} · Total:{' '}
+          Period: {liveFilters.dateFrom || 'Start'} to {liveFilters.dateTo || 'Today'} · Total:{' '}
           {formatUsd(summaryStats.totalAmount)} ({summaryStats.count} items)
         </p>
       </div>
@@ -516,16 +578,16 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         </div>
       )}
 
-      {/* Pending Approvals Queue */}
-      {pendingApprovals.length > 0 && (
+      {/* Pending Approvals Queue — ONLY visible to Approvers / Admin */}
+      {isApprover && pendingApprovals.length > 0 && (
         <div className="print:hidden bg-amber-950/25 border border-amber-700/70 rounded-2xl p-3 space-y-2 text-[12px]">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-bold text-amber-300 flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4" />
-              <span>Pending Expense Approvals ({pendingApprovals.length})</span>
+              <span>Pending Approvals ({pendingApprovals.length})</span>
             </span>
             <span className="text-[11px] text-amber-200/80">
-              Over limit ({formatUsd(approvalLimit)}) — excluded from P&amp;L until approved
+              Excluded from Reports, P&amp;L &amp; Cash Flow until approved
             </span>
           </div>
           <div className="space-y-1.5">
@@ -534,78 +596,54 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                 key={exp.id}
                 className="bg-neutral-950/80 border border-neutral-800 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2"
               >
-                <div className="min-w-0">
+                <button
+                  type="button"
+                  onClick={() => openDetailModal(exp)}
+                  className="min-w-0 text-left flex-1 cursor-pointer"
+                >
                   <div className="font-bold text-white">
                     <span className="font-mono text-amber-300">{getEffectiveExpenseCode(exp)}</span>
                     {' · '}
                     {getEffectiveExpenseName(exp)}
                   </div>
                   <div className="text-[11px] text-neutral-400">
-                    {getExpenseDateKey(exp)} · {exp.category} · {exp.paymentMethod} · By{' '}
-                    {exp.recordedBy}
+                    {getExpenseDateKey(exp)} · {exp.category} · {exp.paymentMethod} · Requested By{' '}
+                    <span className="text-white font-semibold">{exp.recordedBy}</span>
                   </div>
-                </div>
+                </button>
                 <div className="flex items-center gap-2 shrink-0">
                   <span className="font-mono font-extrabold text-amber-300 text-[14px]">
                     {formatUsd(exp.amountUsd)}
                   </span>
-                  {activePermissions.canApproveExpenses ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const res = approveExpense(exp.id);
-                          setBanner({
-                            ok: res.ok,
-                            text: res.ok ? `Approved ${getEffectiveExpenseCode(exp)}.` : res.error || 'Error',
-                          });
-                        }}
-                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold cursor-pointer"
-                      >
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const res = rejectExpense(exp.id, 'Rejected by approver');
-                          setBanner({
-                            ok: res.ok,
-                            text: res.ok ? `Rejected ${getEffectiveExpenseCode(exp)}.` : res.error || 'Error',
-                          });
-                        }}
-                        className="px-2.5 py-1 bg-rose-700 hover:bg-rose-600 text-white rounded-lg text-[11px] font-bold cursor-pointer"
-                      >
-                        Reject
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPinTargetId(exp.id);
-                          setPinMode('APPROVE');
-                          setApproverPin('');
-                          setPinError('');
-                        }}
-                        className="px-2.5 py-1 bg-emerald-900/70 border border-emerald-700 text-emerald-200 rounded-lg text-[11px] font-bold cursor-pointer"
-                      >
-                        Approve w/ PIN
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPinTargetId(exp.id);
-                          setPinMode('REJECT');
-                          setApproverPin('');
-                          setPinError('');
-                        }}
-                        className="px-2.5 py-1 bg-rose-900/60 border border-rose-700 text-rose-200 rounded-lg text-[11px] font-bold cursor-pointer"
-                      >
-                        Reject w/ PIN
-                      </button>
-                    </>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => openDetailModal(exp)}
+                    className="px-2 py-1 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-lg text-[11px] font-semibold cursor-pointer"
+                  >
+                    Details
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = approveExpense(exp.id);
+                      setBanner({
+                        ok: res.ok,
+                        text: res.ok
+                          ? `Approved ${getEffectiveExpenseCode(exp)} — requester notified.`
+                          : res.error || 'Error',
+                      });
+                    }}
+                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                  >
+                    APPROVE
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openDetailModal(exp, 'REJECT')}
+                    className="px-2.5 py-1 bg-rose-700 hover:bg-rose-600 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                  >
+                    REJECT
+                  </button>
                 </div>
               </div>
             ))}
@@ -613,31 +651,37 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         </div>
       )}
 
-      {/* Create Expense Form */}
+      {/* Create Expense Request Form */}
       {showCreateForm && activePermissions.canAddExpenses && (
         <form
           onSubmit={handleCreateExpense}
           className="print:hidden bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 space-y-2.5 text-[12px]"
         >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[14px] font-bold text-white">Create Expense</h2>
-            {expenseCodes.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setUseCustomCode((v) => !v);
-                  if (!useCustomCode) {
-                    setExpCode('');
-                    setExpName('');
-                  } else if (expenseCodes[0]) {
-                    handleSelectExistingCode(expenseCodes[0].id);
-                  }
-                }}
-                className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
-              >
-                {useCustomCode ? 'Pick Saved Expense Code' : '+ Enter New Custom Code'}
-              </button>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-[14px] font-bold text-white">New Expense Request</h2>
+            <div className="flex items-center gap-3">
+              <div className="px-2.5 py-1 rounded-lg bg-neutral-950 border border-neutral-800 text-[11px] text-neutral-300">
+                Requested By:{' '}
+                <strong className="text-emerald-300">{activeUser?.displayName || 'Staff'}</strong>
+              </div>
+              {expenseCodes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseCustomCode((v) => !v);
+                    if (!useCustomCode) {
+                      setExpCode('');
+                      setExpName('');
+                    } else if (expenseCodes[0]) {
+                      handleSelectExistingCode(expenseCodes[0].id);
+                    }
+                  }}
+                  className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                >
+                  {useCustomCode ? 'Pick Saved Expense Code' : '+ Enter New Custom Code'}
+                </button>
+              )}
+            </div>
           </div>
 
           {!useCustomCode && expenseCodes.length > 0 ? (
@@ -857,40 +901,46 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               type="submit"
               className="min-h-[40px] px-5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold cursor-pointer"
             >
-              Save Expense
+              Submit for Approval
             </button>
           </div>
 
-          {Number(expAmount) > approvalLimit && !activePermissions.canApproveExpenses && (
-            <div className="text-[11px] text-amber-300 font-semibold">
-              Note: Amount exceeds {formatUsd(approvalLimit)}. It will be saved as Pending Approval until approved by a user with &ldquo;Approve Expenses&rdquo;.
-            </div>
-          )}
+          <div className="text-[11px] text-amber-300/90 font-semibold">
+            {approvalMode === 'ABOVE_LIMIT' && Number(expAmount) > 0 && Number(expAmount) <= approvalLimit
+              ? `Note: Amount is within the ${formatUsd(approvalLimit)} limit and will be approved automatically.`
+              : 'Submitted expenses stay Pending Approval until an Approver approves them.'}
+          </div>
         </form>
       )}
 
-      {/* Search Panel — Does NOT list expenses until user clicks Search */}
-      <form
-        onSubmit={handleSearch}
-        className="print:hidden bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 space-y-2.5 text-[12px]"
-      >
-        <div className="flex items-center gap-1.5 font-bold text-white text-[13px]">
-          <Search className="w-4 h-4 text-emerald-400" />
-          <span>Search Expenses</span>
+      {/* Live Search Panel */}
+      <div className="print:hidden bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 space-y-2.5 text-[12px]">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-bold text-white text-[13px]">
+            <Search className="w-4 h-4 text-emerald-400" />
+            <span>Search Expenses</span>
+          </div>
+          <span className="text-[11px] text-emerald-400/90 font-medium">Live search</span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
           <input
             type="text"
             value={draftQuery}
-            onChange={(e) => setDraftQuery(e.target.value)}
-            placeholder="Code, Name, Ref # or Payee"
+            onChange={(e) => {
+              setDraftQuery(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Search Code, Name, Ref..."
             className="sm:col-span-2 min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white"
           />
 
           <select
             value={draftCategory}
-            onChange={(e) => setDraftCategory(e.target.value)}
+            onChange={(e) => {
+              setDraftCategory(e.target.value);
+              setPage(1);
+            }}
             className="min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white"
           >
             <option value="ALL">All Categories</option>
@@ -903,7 +953,10 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
           <select
             value={draftMethod}
-            onChange={(e) => setDraftMethod(e.target.value)}
+            onChange={(e) => {
+              setDraftMethod(e.target.value);
+              setPage(1);
+            }}
             className="min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white"
           >
             <option value="ALL">All Payment Methods</option>
@@ -913,22 +966,13 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             <option value="Unpaid">Unpaid / Accrual</option>
           </select>
 
-          <div className="flex gap-1.5">
-            <button
-              type="submit"
-              className="flex-1 min-h-[38px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold flex items-center justify-center gap-1 cursor-pointer"
-            >
-              <Search className="w-3.5 h-3.5" />
-              <span>Search</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleClearSearch}
-              className="min-h-[38px] px-3 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl font-bold cursor-pointer"
-            >
-              Clear
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleClearSearch}
+            className="min-h-[38px] px-3 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl font-bold cursor-pointer"
+          >
+            Clear Filters
+          </button>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -937,7 +981,10 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             <input
               type="date"
               value={draftDateFrom}
-              onChange={(e) => setDraftDateFrom(e.target.value)}
+              onChange={(e) => {
+                setDraftDateFrom(e.target.value);
+                setPage(1);
+              }}
               className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
             />
           </div>
@@ -946,36 +993,29 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             <input
               type="date"
               value={draftDateTo}
-              onChange={(e) => setDraftDateTo(e.target.value)}
+              onChange={(e) => {
+                setDraftDateTo(e.target.value);
+                setPage(1);
+              }}
               className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
             />
           </div>
         </div>
-      </form>
+      </div>
 
       {/* Results Section */}
-      {!appliedFilters ? (
-        <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 text-center text-[12px] text-neutral-400 space-y-1">
-          <Search className="w-6 h-6 mx-auto text-neutral-500" />
-          <div className="font-semibold text-neutral-200">
-            Use the Search Panel above to view Expenses
-          </div>
-          <div>
-            Enter Code, Name, Category, Date range, or Payment Method and click{' '}
-            <strong className="text-white">Search</strong>.
-          </div>
-        </div>
-      ) : (
-        <div className="space-y-2.5">
-          {/* TOP Totals */}
-          {renderTotalsStrip()}
+      <div className="space-y-2.5">
+        {/* TOP Totals */}
+        {renderTotalsStrip()}
 
-          {/* Expenses Table / List */}
-          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl overflow-hidden">
-            {filteredExpenses.length === 0 ? (
-              <div className="p-6 text-center text-[12px] text-neutral-400">
-                0 expenses match your search criteria.
-              </div>
+        {/* Expenses Table / List */}
+        <div className="bg-neutral-900 border border-neutral-800 rounded-2xl overflow-hidden">
+          {filteredExpenses.length === 0 ? (
+            <div className="p-6 text-center text-[12px] text-neutral-400">
+              {scopedExpenses.length === 0
+                ? 'No expense requests submitted yet.'
+                : '0 expenses match your search criteria.'}
+            </div>
             ) : (
               <div className="divide-y divide-neutral-800 print:divide-neutral-300">
                 {paginatedExpenses.map((exp) => {
@@ -987,22 +1027,39 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                   return (
                     <div
                       key={exp.id}
-                      className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px] print:text-black"
+                      onClick={() => openDetailModal(exp)}
+                      className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px] print:text-black hover:bg-neutral-800/40 cursor-pointer transition-colors"
                     >
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-mono font-extrabold text-emerald-400 print:text-black">
                             {code}
                           </span>
-                          <span className="font-bold text-white print:text-black">{name}</span>
+                          <span
+                            className={`font-bold print:text-black ${
+                              status === 'VOIDED' ? 'line-through text-neutral-500' : 'text-white'
+                            }`}
+                          >
+                            {name}
+                          </span>
                           {status === 'PENDING' && (
                             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-700 text-amber-300">
                               PENDING
                             </span>
                           )}
+                          {status === 'APPROVED' && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-700 text-emerald-300">
+                              APPROVED
+                            </span>
+                          )}
                           {status === 'REJECTED' && (
                             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-950/70 border border-rose-700 text-rose-300">
                               REJECTED
+                            </span>
+                          )}
+                          {status === 'VOIDED' && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-neutral-800 border border-neutral-600 text-neutral-400">
+                              VOIDED
                             </span>
                           )}
                           {exp.isPaid === false && (
@@ -1015,21 +1072,50 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                           {dateKey} · {exp.category} · {methodLabel}
                           {exp.supplierOrPayee ? ` · Payee: ${exp.supplierOrPayee}` : ''}
                           {exp.referenceNumber ? ` · Ref: ${exp.referenceNumber}` : ''}
-                          {` · By ${exp.recordedBy}`}
+                          {` · Requested by ${exp.recordedBy}`}
                         </div>
+                        {status === 'APPROVED' && exp.approvedBy && (
+                          <div className="text-[10px] text-emerald-400/90">
+                            Approved by {exp.approvedBy}
+                            {exp.approvedAt ? ` (${new Date(exp.approvedAt).toLocaleString()})` : ''}
+                          </div>
+                        )}
+                        {status === 'REJECTED' && (
+                          <div className="text-[10px] text-rose-300">
+                            Rejected{exp.rejectedBy ? ` by ${exp.rejectedBy}` : ''}
+                            {exp.rejectionReason ? `: ${exp.rejectionReason}` : ''}
+                          </div>
+                        )}
+                        {status === 'VOIDED' && (
+                          <div className="text-[10px] text-neutral-400">
+                            Voided{exp.voidedBy ? ` by ${exp.voidedBy}` : ''}
+                            {exp.voidReason ? `: ${exp.voidReason}` : ''}
+                          </div>
+                        )}
                         {exp.note && (
                           <div className="text-[11px] text-neutral-500 italic">{exp.note}</div>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div
+                        className="flex items-center gap-2 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openDetailModal(exp)}
+                          className="print:hidden px-2 py-1 bg-neutral-800 hover:bg-neutral-700 rounded-lg text-[11px] font-semibold text-neutral-200 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>Details</span>
+                        </button>
                         {exp.attachmentDataUrl && (
                           <button
                             type="button"
                             onClick={() => setPreviewAttachment(exp.attachmentDataUrl || null)}
                             className="print:hidden px-2 py-1 bg-neutral-800 hover:bg-neutral-700 rounded-lg text-[11px] font-semibold text-sky-300 cursor-pointer"
                           >
-                            Receipt Photo
+                            Photo
                           </button>
                         )}
                         {exp.isPaid === false && status === 'APPROVED' && (
@@ -1047,7 +1133,15 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                             Mark Paid
                           </button>
                         )}
-                        <span className="font-mono font-extrabold text-rose-400 print:text-black text-[14px]">
+                        <span
+                          className={`font-mono font-extrabold print:text-black text-[14px] ${
+                            status === 'VOIDED' || status === 'REJECTED'
+                              ? 'line-through text-neutral-500'
+                              : status === 'PENDING'
+                              ? 'text-amber-300'
+                              : 'text-rose-400'
+                          }`}
+                        >
                           {formatUsd(exp.amountUsd)}
                         </span>
                       </div>
@@ -1093,86 +1187,296 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           {/* BOTTOM Totals */}
           {renderTotalsStrip()}
         </div>
-      )}
 
-      {/* Approver PIN Modal */}
-      {pinTargetId && (
+      {/* Expense Detail, Approval & Immutable Audit Trail Modal */}
+      {detailExpense && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3"
-          onClick={() => setPinTargetId(null)}
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3 overflow-y-auto"
+          onClick={() => setDetailExpenseId(null)}
         >
-          <form
-            onSubmit={handlePinDecision}
+          <div
+            className="w-full max-w-lg bg-neutral-900 border border-neutral-700 rounded-2xl p-4 space-y-3 text-[12px] max-h-[92vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-neutral-900 border border-neutral-700 rounded-2xl p-4 space-y-3 text-[13px]"
           >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 font-bold text-white">
-                {pinMode === 'APPROVE' ? (
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                ) : (
-                  <XCircle className="w-4 h-4 text-rose-400" />
-                )}
-                <span>
-                  {pinMode === 'APPROVE' ? 'Approve Expense with PIN' : 'Reject Expense with PIN'}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPinTargetId(null)}
-                className="p-1 text-neutral-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            {(() => {
+              const status = detailExpense.approvalStatus || 'APPROVED';
+              const code = getEffectiveExpenseCode(detailExpense);
+              const name = getEffectiveExpenseName(detailExpense);
+              return (
+                <>
+                  <div className="flex items-start justify-between gap-2 border-b border-neutral-800 pb-2.5">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono font-bold text-emerald-400">{code}</span>
+                        <span
+                          className={`text-[10px] font-extrabold px-2 py-0.5 rounded border ${
+                            status === 'APPROVED'
+                              ? 'bg-emerald-950/70 border-emerald-700 text-emerald-300'
+                              : status === 'PENDING'
+                              ? 'bg-amber-950/70 border-amber-700 text-amber-300'
+                              : status === 'REJECTED'
+                              ? 'bg-rose-950/70 border-rose-700 text-rose-300'
+                              : 'bg-neutral-800 border-neutral-600 text-neutral-300'
+                          }`}
+                        >
+                          {status}
+                        </span>
+                      </div>
+                      <h3 className="text-[16px] font-extrabold text-white mt-0.5">{name}</h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDetailExpenseId(null)}
+                      className="p-1.5 bg-neutral-800 hover:bg-neutral-700 rounded-lg text-neutral-300 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
 
-            {pinMode === 'REJECT' && (
-              <input
-                type="text"
-                value={rejectReason}
-                onChange={(e) => setRejectReason(e.target.value)}
-                placeholder="Reason for rejection"
-                className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white"
-              />
-            )}
+                  <div className="grid grid-cols-2 gap-2 bg-neutral-950 border border-neutral-800 rounded-xl p-3">
+                    <div>
+                      <span className="text-[11px] text-neutral-400 block">Amount</span>
+                      <span className="text-[18px] font-mono font-extrabold text-rose-400">
+                        {formatUsd(detailExpense.amountUsd)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-neutral-400 block">Category</span>
+                      <span className="font-bold text-white">{detailExpense.category}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-neutral-400 block">Date</span>
+                      <span className="font-mono text-neutral-200">
+                        {getExpenseDateKey(detailExpense)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-neutral-400 block">Payment Method</span>
+                      <span className="text-neutral-200">
+                        {normalizeExpenseMethodLabel(detailExpense.paymentMethod)}{' '}
+                        {detailExpense.isPaid === false ? '(Unpaid / Accrual)' : '(Paid)'}
+                      </span>
+                    </div>
+                    {detailExpense.supplierOrPayee && (
+                      <div>
+                        <span className="text-[11px] text-neutral-400 block">Payee</span>
+                        <span className="text-neutral-200">{detailExpense.supplierOrPayee}</span>
+                      </div>
+                    )}
+                    {detailExpense.referenceNumber && (
+                      <div>
+                        <span className="text-[11px] text-neutral-400 block">Ref #</span>
+                        <span className="font-mono text-neutral-200">
+                          {detailExpense.referenceNumber}
+                        </span>
+                      </div>
+                    )}
+                  </div>
 
-            <input
-              type="password"
-              inputMode="numeric"
-              maxLength={4}
-              required
-              autoFocus
-              value={approverPin}
-              onChange={(e) => {
-                setApproverPin(e.target.value.replace(/\D/g, '').slice(0, 4));
-                setPinError('');
-              }}
-              placeholder="Approver 4-digit PIN"
-              className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono tracking-widest"
-            />
+                  {detailExpense.note && (
+                    <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5">
+                      <span className="text-[10px] text-neutral-400 uppercase font-bold block">
+                        Note / Description
+                      </span>
+                      <div className="text-neutral-200 mt-0.5">{detailExpense.note}</div>
+                    </div>
+                  )}
 
-            {pinError && <p className="text-[12px] font-semibold text-rose-400">{pinError}</p>}
+                  {detailExpense.attachmentDataUrl && (
+                    <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 space-y-1.5">
+                      <span className="text-[10px] text-neutral-400 uppercase font-bold block">
+                        Receipt Photo
+                      </span>
+                      <img
+                        src={detailExpense.attachmentDataUrl}
+                        alt="Receipt attachment"
+                        onClick={() => setPreviewAttachment(detailExpense.attachmentDataUrl || null)}
+                        className="w-full max-h-52 object-contain rounded-lg bg-black cursor-pointer"
+                      />
+                    </div>
+                  )}
 
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setPinTargetId(null)}
-                className="flex-1 min-h-[38px] bg-neutral-800 text-neutral-200 rounded-xl font-bold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className={`flex-1 min-h-[38px] text-white rounded-xl font-bold cursor-pointer ${
-                  pinMode === 'APPROVE'
-                    ? 'bg-emerald-600 hover:bg-emerald-500'
-                    : 'bg-rose-600 hover:bg-rose-500'
-                }`}
-              >
-                Confirm
-              </button>
-            </div>
-          </form>
+                  {/* Permanent Immutable Audit Trail */}
+                  <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-1.5">
+                    <div className="text-[11px] font-bold text-neutral-300 uppercase tracking-wide flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Audit Trail</span>
+                    </div>
+                    <div className="space-y-1 text-[11px] font-mono text-neutral-300">
+                      <div>
+                        Requested By:{' '}
+                        <strong className="text-white">{detailExpense.recordedBy}</strong> ·{' '}
+                        {new Date(detailExpense.createdAt).toLocaleString()}
+                      </div>
+                      {detailExpense.approvedBy && (
+                        <div className="text-emerald-300">
+                          Approved By: <strong>{detailExpense.approvedBy}</strong>
+                          {detailExpense.approvedAt
+                            ? ` · ${new Date(detailExpense.approvedAt).toLocaleString()}`
+                            : ''}
+                        </div>
+                      )}
+                      {status === 'REJECTED' && (
+                        <div className="text-rose-300">
+                          Rejected By:{' '}
+                          <strong>{detailExpense.rejectedBy || 'Approver'}</strong>
+                          {detailExpense.rejectedAt
+                            ? ` · ${new Date(detailExpense.rejectedAt).toLocaleString()}`
+                            : ''}
+                          {detailExpense.rejectionReason
+                            ? ` — Reason: ${detailExpense.rejectionReason}`
+                            : ''}
+                        </div>
+                      )}
+                      {status === 'VOIDED' && (
+                        <div className="text-neutral-400">
+                          Voided By: <strong>{detailExpense.voidedBy || 'Admin'}</strong>
+                          {detailExpense.voidedAt
+                            ? ` · ${new Date(detailExpense.voidedAt).toLocaleString()}`
+                            : ''}
+                          {detailExpense.voidReason ? ` — Reason: ${detailExpense.voidReason}` : ''}
+                        </div>
+                      )}
+                      <div>Status: {status}</div>
+                    </div>
+                  </div>
+
+                  {detailError && (
+                    <div className="bg-rose-950/70 border border-rose-700 text-rose-200 rounded-xl px-3 py-2 font-bold">
+                      {detailError}
+                    </div>
+                  )}
+
+                  {/* Approver Actions (Pending) */}
+                  {isApprover && status === 'PENDING' && detailActionMode === 'NONE' && (
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = approveExpense(detailExpense.id);
+                          if (!res.ok) {
+                            setDetailError(res.error || 'Could not approve expense.');
+                            return;
+                          }
+                          setBanner({
+                            ok: true,
+                            text: `Approved ${code} — requester notified.`,
+                          });
+                          setDetailError('');
+                        }}
+                        className="flex-1 min-h-[40px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>APPROVE</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailActionMode('REJECT');
+                          setDetailError('');
+                        }}
+                        className="flex-1 min-h-[40px] bg-rose-700 hover:bg-rose-600 text-white rounded-xl font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <XCircle className="w-4 h-4" />
+                        <span>REJECT</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {isApprover && status === 'PENDING' && detailActionMode === 'REJECT' && (
+                    <form onSubmit={handleDetailReject} className="space-y-2 pt-1">
+                      <label className="text-[11px] font-bold text-rose-300 block">
+                        Rejection Reason (Required)
+                      </label>
+                      <input
+                        type="text"
+                        autoFocus
+                        required
+                        value={rejectReason}
+                        onChange={(e) => {
+                          setRejectReason(e.target.value);
+                          setDetailError('');
+                        }}
+                        placeholder="e.g. Missing tax invoice or not budgeted"
+                        className="w-full min-h-[38px] bg-neutral-950 border border-rose-700 rounded-xl px-3 text-white"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDetailActionMode('NONE');
+                            setDetailError('');
+                          }}
+                          className="flex-1 min-h-[38px] bg-neutral-800 text-neutral-200 rounded-xl font-bold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="flex-1 min-h-[38px] bg-rose-600 hover:bg-rose-500 text-white rounded-xl font-bold cursor-pointer"
+                        >
+                          Confirm Reject
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Admin-Only VOID Action on Approved Expenses */}
+                  {isAdmin && status === 'APPROVED' && detailActionMode === 'NONE' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailActionMode('VOID');
+                        setDetailError('');
+                      }}
+                      className="w-full min-h-[38px] bg-neutral-800 hover:bg-rose-950/70 border border-neutral-700 hover:border-rose-700 text-rose-300 rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Ban className="w-4 h-4" />
+                      <span>VOID Approved Expense (Admin Only)</span>
+                    </button>
+                  )}
+
+                  {isAdmin && status === 'APPROVED' && detailActionMode === 'VOID' && (
+                    <form onSubmit={handleDetailVoid} className="space-y-2 pt-1">
+                      <label className="text-[11px] font-bold text-rose-300 block">
+                        Void Reason (Required — removes from all Reports &amp; Cash Flow)
+                      </label>
+                      <input
+                        type="text"
+                        autoFocus
+                        required
+                        value={voidReason}
+                        onChange={(e) => {
+                          setVoidReason(e.target.value);
+                          setDetailError('');
+                        }}
+                        placeholder="e.g. Duplicate entry or entered in error"
+                        className="w-full min-h-[38px] bg-neutral-950 border border-rose-700 rounded-xl px-3 text-white"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDetailActionMode('NONE');
+                            setDetailError('');
+                          }}
+                          className="flex-1 min-h-[38px] bg-neutral-800 text-neutral-200 rounded-xl font-bold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="flex-1 min-h-[38px] bg-rose-700 hover:bg-rose-600 text-white rounded-xl font-bold cursor-pointer"
+                        >
+                          Confirm VOID
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </>
+              );
+            })()}
+          </div>
         </div>
       )}
 

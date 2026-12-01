@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bluetooth,
+  BookOpen,
   CheckCircle2,
   Cloud,
   Copy,
@@ -8,16 +10,21 @@ import {
   DatabaseBackup,
   Download,
   Edit2,
+  FileText,
   FolderTree,
+  HelpCircle,
   Info,
   KeyRound,
   MessageCircle,
   Monitor,
   Plus,
   PowerOff,
+  Printer,
   Receipt,
   RefreshCw,
+  Search,
   ShieldCheck,
+  SlidersHorizontal,
   Star,
   Store,
   Trash2,
@@ -35,30 +42,58 @@ import {
   StaffUser,
   UserRole,
 } from '../../types/retail';
+import {
+  BLUETOOTH_DISCONNECTED_MESSAGE,
+  BLUETOOTH_UNSUPPORTED_MESSAGE,
+  buildTestPrintEscPos,
+  DefaultPrinterMode,
+  forgetSavedBluetoothPrinter,
+  isBluetoothPrintingSupported,
+  printEscPosPayload,
+  savePrinterSettings,
+  scanAndConnectBluetoothPrinter,
+  ThermalPaperWidth,
+} from '../../utils/bluetoothPrinter';
+import { safePrintWithFallback } from '../../utils/exportDelivery';
 import { getTrialDaysLeft } from '../../utils/packUtils';
+import { navigateToPublicPage } from '../../utils/publicRoutes';
+import { REPORT_CATALOG, resolveEnabledReportIds } from '../../utils/reportCatalog';
 import { MusoPosMark } from '../branding/MusoPosLogo';
+import { PickFromContactsButton } from '../common/PickFromContactsControl';
+import { usePrinterState } from '../common/PrintActionControl';
 import { DepartmentsManager } from './DepartmentsManager';
 import { LogoCropModal } from './LogoCropModal';
 
-type SettingsSection =
+const APP_NAME = 'Muso POS';
+const LOCAL_APP_VERSION = 'v1.5';
+
+export type SettingsSection =
   | 'PROFILE'
+  | 'PRINTER'
   | 'DEPARTMENTS'
+  | 'REPORTS'
   | 'ACCOUNT'
   | 'USERS'
   | 'BACKUP'
-  | 'PLANS';
+  | 'PLANS'
+  | 'HELP'
+  | 'ABOUT';
 type DangerModalMode = null | 'CLEAR_DATA' | 'DEACTIVATE' | 'DELETE_STEP_1' | 'DELETE_STEP_2';
 
 interface SettingsViewProps {
+  initialSection?: SettingsSection;
   onNavigate?: (tab: AppTab) => void;
   onOpenExpenseCodes?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  initialSection = 'PROFILE',
   onNavigate,
   onOpenExpenseCodes,
 }) => {
   const {
+    products,
+    sales,
     shopProfile,
     subscription,
     tills,
@@ -91,7 +126,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     changeAccountPin,
   } = useRetail();
 
-  const [section, setSection] = useState<SettingsSection>('PROFILE');
+  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [reportSearch, setReportSearch] = useState('');
   const [draft, setDraft] = useState<ShopProfile>(shopProfile);
   const [zigRateInput, setZigRateInput] = useState<string>(String(shopProfile.currencyRates.ZiG ?? 27.5));
   const [zarRateInput, setZarRateInput] = useState<string>(String(shopProfile.currencyRates.ZAR ?? 18.5));
@@ -138,6 +174,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [secCurrentPin, setSecCurrentPin] = useState('');
   const [secAnswerDraft, setSecAnswerDraft] = useState('');
   const [secStatus, setSecStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Printer settings state
+  const { settings: printerSettings, btStatus } = usePrinterState();
+  const [btBusy, setBtBusy] = useState(false);
+  const [printerNotice, setPrinterNotice] = useState<{
+    ok: boolean;
+    text: string;
+    disconnectedFallback?: boolean;
+  } | null>(null);
 
   const openDangerModal = (mode: Exclude<DangerModalMode, null>) => {
     setDangerModal(mode);
@@ -200,6 +245,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setDangerPin('');
     setDeleteConfirmText('');
   };
+
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
 
   useEffect(() => {
     setDraft(shopProfile);
@@ -372,6 +421,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </p>
         </div>
         {renderChangePinCard()}
+        <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 text-[12px]">
+          <div className="flex items-center gap-2">
+            <Info className="w-4 h-4 text-emerald-400 shrink-0" />
+            <div>
+              <div className="font-bold text-white">About {APP_NAME}</div>
+              <div className="text-neutral-400 font-mono">App Version: {LOCAL_APP_VERSION}</div>
+            </div>
+          </div>
+        </div>
         <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3 flex flex-wrap gap-2">
           <button
             type="button"
@@ -415,12 +473,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         draft.receiptFooterNote.trim() || 'Thank you for shopping with us!',
       currencyRates: nextRates,
       autoBackupDaily: draft.autoBackupDaily,
-      expenseApprovalLimitUsd: Math.max(0, Number(draft.expenseApprovalLimitUsd ?? 100) || 0),
+      expenseApprovalMode: draft.expenseApprovalMode || 'ALL',
+      expenseApprovalLimitUsd: Math.max(0, Number(draft.expenseApprovalLimitUsd ?? 20) || 0),
       openingCapitalUsd: Number(draft.openingCapitalUsd ?? 0) || 0,
       openingCashUsd: Number(draft.openingCashUsd ?? 0) || 0,
       openingBankUsd: Number(draft.openingBankUsd ?? 0) || 0,
       openingMobileMoneyUsd: Number(draft.openingMobileMoneyUsd ?? 0) || 0,
       drawingsUsd: Math.max(0, Number(draft.drawingsUsd ?? 0) || 0),
+      allowNegativeStock: Boolean(draft.allowNegativeStock),
     });
     notify('Shop Profile & Receipt settings saved.');
   };
@@ -521,23 +581,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </p>
       </div>
 
-      {/* 6 Compact Tabs fitting cleanly on 360px */}
-      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800">
+      {/* 10 Compact Tabs fitting cleanly across 2 rows on mobile/desktop */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800">
         {(
           [
             ['PROFILE', 'Shop', Store],
+            ['PRINTER', 'Printer', Printer],
             ['DEPARTMENTS', 'Depts', FolderTree],
+            ['REPORTS', 'Reports', SlidersHorizontal],
             ['ACCOUNT', 'Account', KeyRound],
-            ['USERS', 'Users & Roles', Users],
+            ['USERS', 'Users', Users],
             ['BACKUP', 'Backup', DatabaseBackup],
             ['PLANS', 'Plans', Crown],
+            ['HELP', 'Help & Legal', HelpCircle],
+            ['ABOUT', 'About', Info],
           ] as const
         ).map(([key, label, Icon]) => (
           <button
             key={key}
             type="button"
             onClick={() => setSection(key)}
-            className={`min-h-[42px] px-1 py-1 rounded-lg text-[11px] font-bold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 cursor-pointer ${
+            className={`min-h-[40px] px-1.5 py-1 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
               section === key ? 'bg-emerald-600 text-white' : 'text-neutral-400 hover:text-white'
             }`}
           >
@@ -698,12 +762,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
                   Phone Number
                 </label>
-                <input
-                  type="tel"
-                  value={draft.phone}
-                  onChange={(e) => setDraft((d) => ({ ...d, phone: e.target.value }))}
-                  className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono"
-                />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    type="tel"
+                    value={draft.phone}
+                    onChange={(e) => setDraft((d) => ({ ...d, phone: e.target.value }))}
+                    className="flex-1 min-w-[130px] min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono"
+                  />
+                  <PickFromContactsButton
+                    onPick={({ phone, name }) =>
+                      setDraft((d) => ({
+                        ...d,
+                        phone,
+                        shopName: !d.shopName.trim() && name ? name : d.shopName,
+                      }))
+                    }
+                  />
+                </div>
               </div>
               <div>
                 <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
@@ -818,25 +893,123 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                   )}
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 space-y-2.5">
                   <div>
-                    <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
-                      Expense Approval Limit ($)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={draft.expenseApprovalLimitUsd ?? 100}
-                      onChange={(e) =>
-                        setDraft((d) => ({
-                          ...d,
-                          expenseApprovalLimitUsd: Number(e.target.value) || 0,
-                        }))
-                      }
-                      className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
-                    />
+                    <div className="text-[11px] font-bold text-neutral-200 mb-1.5">
+                      Expense Approval Rule
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraft((d) => ({ ...d, expenseApprovalMode: 'ALL' }))
+                        }
+                        className={`px-2.5 py-2 rounded-lg border text-left font-semibold cursor-pointer ${
+                          (draft.expenseApprovalMode || 'ALL') === 'ALL'
+                            ? 'bg-emerald-950/70 border-emerald-600 text-emerald-200'
+                            : 'bg-neutral-900 border-neutral-700 text-neutral-300'
+                        }`}
+                      >
+                        <div className="font-bold">All expenses require approval</div>
+                        <div className="text-[10px] text-neutral-400">
+                          Every submitted expense waits for an Approver
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraft((d) => ({ ...d, expenseApprovalMode: 'ABOVE_LIMIT' }))
+                        }
+                        className={`px-2.5 py-2 rounded-lg border text-left font-semibold cursor-pointer ${
+                          draft.expenseApprovalMode === 'ABOVE_LIMIT'
+                            ? 'bg-emerald-950/70 border-emerald-600 text-emerald-200'
+                            : 'bg-neutral-900 border-neutral-700 text-neutral-300'
+                        }`}
+                      >
+                        <div className="font-bold">
+                          Only above ${draft.expenseApprovalLimitUsd ?? 20}
+                        </div>
+                        <div className="text-[10px] text-neutral-400">
+                          Small expenses up to limit auto-approve
+                        </div>
+                      </button>
+                    </div>
                   </div>
+
+                  {draft.expenseApprovalMode === 'ABOVE_LIMIT' && (
+                    <div>
+                      <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
+                        Approval Limit ($ USD)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={draft.expenseApprovalLimitUsd ?? 20}
+                        onChange={(e) =>
+                          setDraft((d) => ({
+                            ...d,
+                            expenseApprovalLimitUsd: Number(e.target.value) || 0,
+                          }))
+                        }
+                        className="w-full sm:w-48 min-h-[36px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
+                      />
+                    </div>
+                  )}
+
+                  {activeUser?.role === 'ADMIN' && (
+                    <div className="pt-1.5 border-t border-neutral-800 space-y-1.5">
+                      <div className="text-[11px] font-bold text-neutral-200">
+                        Expense Approvers (Admins can always approve)
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {staffUsers
+                          .filter((u) => u.status === 'ACTIVE')
+                          .map((u) => {
+                            const isAdminUser = u.role === 'ADMIN';
+                            const isApproverUser =
+                              isAdminUser ||
+                              (u.canApproveExpenses ??
+                                ROLE_DEFINITIONS[u.role]?.canApproveExpenses ??
+                                false);
+                            return (
+                              <label
+                                key={u.id}
+                                className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center gap-1.5 ${
+                                  isApproverUser
+                                    ? 'bg-emerald-950/60 border-emerald-700 text-emerald-200'
+                                    : 'bg-neutral-900 border-neutral-700 text-neutral-300'
+                                } ${isAdminUser ? 'opacity-85' : 'cursor-pointer'}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isApproverUser}
+                                  disabled={isAdminUser}
+                                  onChange={(e) => {
+                                    updateStaffUser(u.id, {
+                                      canApproveExpenses: e.target.checked,
+                                    });
+                                    notify(
+                                      `${u.displayName} ${
+                                        e.target.checked ? 'assigned as' : 'removed from'
+                                      } Expense Approver.`
+                                    );
+                                  }}
+                                  className="accent-emerald-500 w-3.5 h-3.5"
+                                />
+                                <span className="font-semibold">{u.displayName}</span>
+                                <span className="text-[10px] text-neutral-400">
+                                  ({ROLE_DEFINITIONS[u.role]?.shortLabel})
+                                </span>
+                              </label>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   <div>
                     <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
                       Opening Capital ($)
@@ -924,6 +1097,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     />
                   </div>
                 </div>
+
+                {activeUser?.role === 'ADMIN' && (
+                  <label className="mt-2 flex items-start gap-2.5 p-2.5 rounded-xl bg-neutral-950 border border-neutral-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.allowNegativeStock)}
+                      onChange={(e) =>
+                        setDraft((d) => ({ ...d, allowNegativeStock: e.target.checked }))
+                      }
+                      className="mt-0.5 w-4 h-4 accent-emerald-500 rounded"
+                    />
+                    <span className="text-[12px] leading-snug">
+                      <span className="font-bold text-white block">
+                        Allow Negative Stock at POS (Admin Override)
+                      </span>
+                      <span className="text-[11px] text-neutral-400">
+                        When unchecked (default), POS blocks sales when stock is insufficient.
+                      </span>
+                    </span>
+                  </label>
+                )}
               </div>
             </div>
 
@@ -977,8 +1171,454 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
+      {/* PRINTER SETTINGS */}
+      {section === 'PRINTER' && (() => {
+        const btSupported = isBluetoothPrintingSupported();
+        const savedBt = printerSettings.savedBluetoothPrinter;
+
+        const handleConnectBt = async () => {
+          if (!btSupported) {
+            setPrinterNotice({ ok: false, text: BLUETOOTH_UNSUPPORTED_MESSAGE });
+            return;
+          }
+          setBtBusy(true);
+          setPrinterNotice(null);
+          try {
+            const res = await scanAndConnectBluetoothPrinter();
+            if (res.ok) {
+              setPrinterNotice({
+                ok: true,
+                text: `Connected: ${res.printerName || 'Bluetooth Printer'}`,
+              });
+            } else if (!res.cancelled) {
+              setPrinterNotice({
+                ok: false,
+                text: res.message || BLUETOOTH_UNSUPPORTED_MESSAGE,
+              });
+            }
+          } finally {
+            setBtBusy(false);
+          }
+        };
+
+        const handleForgetBt = () => {
+          forgetSavedBluetoothPrinter();
+          setPrinterNotice({
+            ok: true,
+            text: 'Saved Bluetooth printer forgotten.',
+          });
+        };
+
+        const handleTestPrint = async () => {
+          setBtBusy(true);
+          setPrinterNotice(null);
+          try {
+            const payload = buildTestPrintEscPos(
+              shopProfile.shopName || 'Muso Pos',
+              printerSettings.paperWidth
+            );
+            const res = await printEscPosPayload(payload, { forceScan: false });
+            if (res.ok) {
+              setPrinterNotice({
+                ok: true,
+                text: `Test printed on ${res.printerName || 'Bluetooth Printer'}.`,
+              });
+            } else if (res.cancelled) {
+              // user dismissed selector
+            } else if (res.unsupported) {
+              setPrinterNotice({
+                ok: false,
+                text: res.message || BLUETOOTH_UNSUPPORTED_MESSAGE,
+                disconnectedFallback: true,
+              });
+            } else {
+              setPrinterNotice({
+                ok: false,
+                text: res.message || BLUETOOTH_DISCONNECTED_MESSAGE,
+                disconnectedFallback: true,
+              });
+            }
+          } finally {
+            setBtBusy(false);
+          }
+        };
+
+        const handlePaperWidthChange = (width: ThermalPaperWidth) => {
+          savePrinterSettings({ paperWidth: width });
+          notify(`Thermal paper size set to ${width}.`);
+        };
+
+        const handleDefaultPrinterChange = (mode: DefaultPrinterMode) => {
+          if (mode === 'SYSTEM') {
+            savePrinterSettings({
+              defaultPrinter: 'SYSTEM',
+              lastPrintChoice: { mode: 'SYSTEM', label: 'System Printer' },
+            });
+            notify('Default printer set to System Printer.');
+          } else {
+            savePrinterSettings({
+              defaultPrinter: 'BLUETOOTH',
+              lastPrintChoice: savedBt
+                ? {
+                    mode: 'BLUETOOTH',
+                    label: `Bluetooth - ${savedBt.name}`,
+                    printerId: savedBt.id,
+                  }
+                : {
+                    mode: 'BLUETOOTH',
+                    label: 'Bluetooth Thermal',
+                  },
+            });
+            notify('Default printer set to Bluetooth - Last Used.');
+          }
+        };
+
+        return (
+          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-4 text-[13px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800 pb-3">
+              <div>
+                <h2 className="text-[15px] font-bold text-white flex items-center gap-2">
+                  <Printer className="w-4 h-4 text-emerald-400" />
+                  <span>Printer Settings</span>
+                </h2>
+                <p className="text-[11px] text-neutral-400 mt-0.5">
+                  Configure Bluetooth ESC/POS thermal receipt printing (58mm / 80mm) or System Print
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                  btStatus.connected
+                    ? 'bg-emerald-950/70 border-emerald-700 text-emerald-300'
+                    : savedBt
+                    ? 'bg-amber-950/60 border-amber-700 text-amber-200'
+                    : 'bg-neutral-950 border-neutral-700 text-neutral-400'
+                }`}
+              >
+                {btStatus.connected
+                  ? `Connected: ${btStatus.deviceName}`
+                  : savedBt
+                  ? `Not Connected (Saved: ${savedBt.name})`
+                  : 'Not Connected'}
+              </span>
+            </div>
+
+            {!btSupported && (
+              <div className="bg-amber-950/50 border border-amber-700/70 rounded-xl px-3 py-2 text-[12px] text-amber-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>{BLUETOOTH_UNSUPPORTED_MESSAGE}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Printer Type: 58mm / 80mm */}
+              <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-2">
+                <div className="text-[12px] font-bold text-neutral-200">Printer Type (Paper Width)</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['58mm', '80mm'] as ThermalPaperWidth[]).map((w) => (
+                    <button
+                      key={w}
+                      type="button"
+                      onClick={() => handlePaperWidthChange(w)}
+                      className={`min-h-[40px] rounded-xl font-bold border cursor-pointer transition-colors ${
+                        printerSettings.paperWidth === w
+                          ? 'bg-emerald-600 border-emerald-500 text-white'
+                          : 'bg-neutral-900 border-neutral-700 text-neutral-300 hover:text-white'
+                      }`}
+                    >
+                      {w}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-neutral-500">
+                  58mm = 32 chars/line · 80mm = 48 chars/line
+                </p>
+              </div>
+
+              {/* Default Printer: System / Bluetooth - Last Used */}
+              <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-2">
+                <div className="text-[12px] font-bold text-neutral-200">Default Printer</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDefaultPrinterChange('SYSTEM')}
+                    className={`min-h-[40px] px-2 rounded-xl text-[12px] font-bold border cursor-pointer transition-colors ${
+                      printerSettings.defaultPrinter === 'SYSTEM'
+                        ? 'bg-emerald-600 border-emerald-500 text-white'
+                        : 'bg-neutral-900 border-neutral-700 text-neutral-300 hover:text-white'
+                    }`}
+                  >
+                    System
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDefaultPrinterChange('BLUETOOTH')}
+                    className={`min-h-[40px] px-2 rounded-xl text-[12px] font-bold border cursor-pointer transition-colors ${
+                      printerSettings.defaultPrinter === 'BLUETOOTH'
+                        ? 'bg-sky-600 border-sky-500 text-white'
+                        : 'bg-neutral-900 border-neutral-700 text-neutral-300 hover:text-white'
+                    }`}
+                  >
+                    Bluetooth - Last Used
+                  </button>
+                </div>
+                <p className="text-[11px] text-neutral-500">
+                  Saved choice appears on Print buttons (tap ▼ anytime to switch)
+                </p>
+              </div>
+            </div>
+
+            {/* Saved Bluetooth Printer & Controls */}
+            <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-[12px] font-bold text-white flex items-center gap-1.5">
+                    <Bluetooth className="w-4 h-4 text-sky-400" />
+                    <span>Bluetooth Thermal Printer</span>
+                  </div>
+                  <div className="text-[11px] text-neutral-400 mt-0.5">
+                    {savedBt
+                      ? `Saved printer: ${savedBt.name}`
+                      : 'No Bluetooth printer paired yet'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={btBusy}
+                  onClick={() => void handleConnectBt()}
+                  className="min-h-[40px] px-3.5 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Bluetooth className="w-4 h-4" />
+                  <span>{btBusy ? 'Connecting...' : 'Connect Bluetooth Printer'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={btBusy || !savedBt}
+                  onClick={handleForgetBt}
+                  className="min-h-[40px] px-3.5 bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 border border-neutral-700 text-neutral-200 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4 text-rose-400" />
+                  <span>Forget Printer</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={btBusy}
+                  onClick={() => void handleTestPrint()}
+                  className="min-h-[40px] px-3.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Test Print</span>
+                </button>
+              </div>
+            </div>
+
+            {printerNotice && (
+              <div
+                className={`rounded-xl px-3 py-2.5 text-[12px] border space-y-2 ${
+                  printerNotice.ok
+                    ? 'bg-emerald-950/60 border-emerald-700 text-emerald-200'
+                    : 'bg-rose-950/60 border-rose-700 text-rose-200'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  {printerNotice.ok ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                  <span>{printerNotice.text}</span>
+                </div>
+                {printerNotice.disconnectedFallback && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPrinterNotice(null);
+                        safePrintWithFallback();
+                      }}
+                      className="min-h-[34px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                    >
+                      Yes — Print via System Printer
+                    </button>
+                    <button
+                      type="button"
+                      disabled={btBusy}
+                      onClick={() => void handleTestPrint()}
+                      className="min-h-[34px] px-3 bg-sky-700 hover:bg-sky-600 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                    >
+                      Retry Bluetooth
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* DEPARTMENTS & SUB-DEPARTMENTS */}
       {section === 'DEPARTMENTS' && <DepartmentsManager />}
+
+      {/* CHOOSE REPORTS (REPORTS VISIBILITY) */}
+      {section === 'REPORTS' && (() => {
+        const enabledIds = resolveEnabledReportIds(shopProfile.visibleReports, shopProfile.shopId);
+        const enabledSet = new Set(enabledIds);
+        const allSelected = enabledIds.length === REPORT_CATALOG.length;
+        const q = reportSearch.trim().toLowerCase();
+        const filteredCatalog = q
+          ? REPORT_CATALOG.filter(
+              (r) =>
+                r.name.toLowerCase().includes(q) ||
+                r.description.toLowerCase().includes(q) ||
+                r.category.toLowerCase().includes(q)
+            )
+          : REPORT_CATALOG;
+
+        const handleToggleReport = (id: (typeof REPORT_CATALOG)[number]['id']) => {
+          const next = enabledSet.has(id)
+            ? enabledIds.filter((item) => item !== id)
+            : [...enabledIds, id];
+          updateShopProfile({ visibleReports: next });
+        };
+
+        const handleSelectToggleAll = () => {
+          const next = allSelected ? [] : REPORT_CATALOG.map((r) => r.id);
+          updateShopProfile({ visibleReports: next });
+          notify(
+            allSelected
+              ? 'All reports hidden from Reports Hub.'
+              : `All ${REPORT_CATALOG.length} reports enabled in Reports Hub.`
+          );
+        };
+
+        return (
+          <div className="space-y-3 text-[12px]">
+            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[15px] font-bold text-white flex items-center gap-2">
+                    <SlidersHorizontal className="w-4 h-4 text-emerald-400" />
+                    <span>Choose Reports</span>
+                  </h2>
+                  <p className="text-[11px] text-neutral-400 mt-0.5">
+                    Turn ON only the reports you want to see in Reports Hub. All reports start OFF by default.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="px-2.5 py-1 rounded-lg bg-neutral-950 border border-neutral-800 font-mono font-bold text-emerald-400">
+                    {enabledIds.length} of {REPORT_CATALOG.length} shown
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleSelectToggleAll}
+                    className={`min-h-[36px] px-3 rounded-xl font-bold cursor-pointer transition-colors ${
+                      allSelected
+                        ? 'bg-neutral-800 hover:bg-neutral-700 text-neutral-200 border border-neutral-700'
+                        : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                    }`}
+                  >
+                    {allSelected ? 'Deselect All' : 'Select All'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={reportSearch}
+                  onChange={(e) => setReportSearch(e.target.value)}
+                  placeholder="Search reports..."
+                  className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl pl-9 pr-8 text-[13px] text-white focus:border-emerald-500 focus:outline-hidden"
+                />
+                {reportSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setReportSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white cursor-pointer"
+                    aria-label="Clear search"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {filteredCatalog.length === 0 ? (
+                <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-5 text-center text-neutral-400">
+                  No reports match &ldquo;{reportSearch}&rdquo;.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredCatalog.map((rep) => {
+                    const isOn = enabledSet.has(rep.id);
+                    return (
+                      <div
+                        key={rep.id}
+                        className={`bg-neutral-950 border rounded-xl p-3 flex items-center justify-between gap-3 transition-colors ${
+                          isOn ? 'border-emerald-700/70' : 'border-neutral-800'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[13px] font-bold text-white">{rep.name}</span>
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-neutral-900 border border-neutral-800 text-neutral-400">
+                              {rep.category}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-neutral-400 mt-0.5">{rep.description}</p>
+                        </div>
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={isOn}
+                          aria-label={`Toggle ${rep.name}`}
+                          onClick={() => handleToggleReport(rep.id)}
+                          className={`relative inline-flex items-center h-7 w-14 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 ${
+                            isOn
+                              ? 'bg-emerald-600 border border-emerald-500'
+                              : 'bg-neutral-800 border border-neutral-700'
+                          }`}
+                        >
+                          <span
+                            className={`text-[9px] font-extrabold uppercase tracking-tight ${
+                              isOn ? 'ml-1.5 text-white' : 'ml-auto mr-1.5 text-neutral-400'
+                            }`}
+                          >
+                            {isOn ? 'ON' : 'OFF'}
+                          </span>
+                          <span
+                            className={`absolute top-0.5 w-5.5 h-5.5 rounded-full bg-white shadow-sm transition-transform ${
+                              isOn ? 'translate-x-7.5' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {onNavigate && enabledIds.length > 0 && (
+                <div className="pt-1 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('REPORTS')}
+                    className="min-h-[38px] px-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold cursor-pointer"
+                  >
+                    Open Reports Hub &rarr;
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ACCOUNT & CHANGE PIN */}
       {section === 'ACCOUNT' && (
@@ -1116,7 +1756,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onSubmit={handleSaveUser}
               className="bg-neutral-900 border border-neutral-800 rounded-xl p-3 space-y-2.5"
             >
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input
                   type="text"
                   required
@@ -1125,14 +1765,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   placeholder="Full Name (e.g. Tendai Moyo)"
                   className="min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white"
                 />
-                <input
-                  type="text"
-                  required
-                  value={uPhone}
-                  onChange={(e) => setUPhone(e.target.value)}
-                  placeholder="Phone / Username"
-                  className="min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
-                />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    type="text"
+                    required
+                    value={uPhone}
+                    onChange={(e) => setUPhone(e.target.value)}
+                    placeholder="Phone / Username"
+                    className="flex-1 min-w-[130px] min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
+                  />
+                  <PickFromContactsButton
+                    onPick={({ phone, name }) => {
+                      setUPhone(phone);
+                      if (!uName.trim() && name) setUName(name);
+                    }}
+                    onNameOnly={(name) => {
+                      if (!uName.trim()) setUName(name);
+                    }}
+                  />
+                </div>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -1197,7 +1848,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div>
                     <div className="font-bold text-white">Approve Expenses</div>
                     <div className="text-[11px] text-neutral-400">
-                      Approve expenses over ${shopProfile.expenseApprovalLimitUsd ?? 100} limit
+                      {(shopProfile.expenseApprovalMode || 'ALL') === 'ALL'
+                        ? 'Approve all submitted expenses'
+                        : `Approve expenses above $${shopProfile.expenseApprovalLimitUsd ?? 20}`}
                     </div>
                   </div>
                   <input
@@ -1590,16 +2243,154 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             })}
           </div>
 
-          {/* About Muso Pos */}
+          {/* Quick About Link inside Plans */}
           <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Info className="w-4 h-4 text-emerald-400" />
               <div>
-                <div className="font-bold text-white">About</div>
-                <div className="text-neutral-400">App Name: Muso Pos · Version: 1.0.0</div>
+                <div className="font-bold text-white">About {APP_NAME}</div>
+                <div className="text-neutral-400 font-mono">Version: {LOCAL_APP_VERSION}</div>
               </div>
             </div>
-            <MusoPosMark size={32} />
+            <button
+              type="button"
+              onClick={() => setSection('ABOUT')}
+              className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 text-emerald-300 rounded-lg text-[12px] font-bold cursor-pointer"
+            >
+              Open About
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* HELP & LEGAL */}
+      {section === 'HELP' && (
+        <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3 text-[13px]">
+          <div className="flex items-center gap-2 border-b border-neutral-800 pb-2.5">
+            <HelpCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+            <div>
+              <h2 className="text-[15px] font-bold text-white">Help &amp; Legal</h2>
+              <p className="text-[11px] text-neutral-400">
+                Read the searchable User Manual, Privacy Policy, and Terms of Use
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <button
+              type="button"
+              onClick={() => navigateToPublicPage('PRIVACY_POLICY')}
+              className="min-h-[54px] px-3.5 py-2.5 bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 hover:border-emerald-500 rounded-xl flex items-center gap-2.5 text-left cursor-pointer transition-colors"
+            >
+              <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
+              <div>
+                <div className="font-bold text-white">Privacy Policy</div>
+                <div className="text-[11px] text-neutral-400">Data &amp; permissions</div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToPublicPage('USER_MANUAL')}
+              className="min-h-[54px] px-3.5 py-2.5 bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 hover:border-emerald-500 rounded-xl flex items-center gap-2.5 text-left cursor-pointer transition-colors"
+            >
+              <BookOpen className="w-5 h-5 text-sky-400 shrink-0" />
+              <div>
+                <div className="font-bold text-white">User Manual</div>
+                <div className="text-[11px] text-neutral-400">Searchable step-by-step guide</div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToPublicPage('TERMS')}
+              className="min-h-[54px] px-3.5 py-2.5 bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 hover:border-emerald-500 rounded-xl flex items-center gap-2.5 text-left cursor-pointer transition-colors"
+            >
+              <FileText className="w-5 h-5 text-amber-400 shrink-0" />
+              <div>
+                <div className="font-bold text-white">Terms of Use</div>
+                <div className="text-[11px] text-neutral-400">Shop &amp; plan terms</div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={openFeedbackModal}
+              className="min-h-[54px] px-3.5 py-2.5 bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 hover:border-emerald-500 rounded-xl flex items-center gap-2.5 text-left cursor-pointer transition-colors"
+            >
+              <MessageCircle className="w-5 h-5 text-emerald-400 shrink-0" />
+              <div>
+                <div className="font-bold text-white">Contact Support</div>
+                <div className="text-[11px] text-neutral-400">Message Muso POS support</div>
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ABOUT */}
+      {section === 'ABOUT' && (
+        <div className="space-y-3 text-[12px]">
+          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center gap-3">
+              <MusoPosMark size={44} />
+              <div>
+                <h2 className="text-[16px] font-extrabold text-white">{APP_NAME}</h2>
+                <p className="text-[12px] text-emerald-400 font-mono font-bold">
+                  App Version: {LOCAL_APP_VERSION}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-1">
+                <div className="text-[11px] text-neutral-400 uppercase font-semibold">
+                  Installed Version
+                </div>
+                <div className="font-mono font-bold text-white text-[14px]">
+                  {LOCAL_APP_VERSION} · Offline App
+                </div>
+                <div className="text-[11px] text-neutral-400">
+                  Runs directly from bundled local files with or without internet.
+                </div>
+              </div>
+
+              <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-1">
+                <div className="text-[11px] text-neutral-400 uppercase font-semibold">
+                  Local Device Data
+                </div>
+                <div className="font-bold text-emerald-400">
+                  Offline Storage Active
+                </div>
+                <div className="text-[11px] text-neutral-300 font-mono">
+                  Shop: {shopProfile.shopCode || 'LOCAL'} · {sales.length} Sales · {products.length} Products
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => navigateToPublicPage('PRIVACY_POLICY')}
+                className="px-3 py-2 bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 rounded-xl font-semibold cursor-pointer"
+              >
+                Privacy Policy
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToPublicPage('USER_MANUAL')}
+                className="px-3 py-2 bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 rounded-xl font-semibold cursor-pointer"
+              >
+                User Manual
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToPublicPage('TERMS')}
+                className="px-3 py-2 bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 rounded-xl font-semibold cursor-pointer"
+              >
+                Terms of Use
+              </button>
+            </div>
           </div>
         </div>
       )}

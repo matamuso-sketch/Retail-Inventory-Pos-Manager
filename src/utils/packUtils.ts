@@ -1,24 +1,75 @@
 import { CurrencyCode, Product, UomUnitType } from '../types/retail';
 
 export const UOM_OPTIONS: UomUnitType[] = [
-  'Units',
-  'Packs',
-  'KG',
+  'Pcs',
+  'Kgs',
   'Litres',
+  'Grams',
+  'Millilitres',
   'Metres',
+  'Packs',
   'Boxes',
-  'Cartons',
+  'Each',
+  'Bottles',
   'Bags',
 ];
 
+const DECIMAL_UOM_SET = new Set([
+  'kg',
+  'kgs',
+  'kilogram',
+  'kilograms',
+  'litre',
+  'litres',
+  'liter',
+  'liters',
+  'l',
+  'ltr',
+  'ltrs',
+  'gram',
+  'grams',
+  'g',
+  'gm',
+  'gms',
+  'millilitre',
+  'millilitres',
+  'milliliter',
+  'milliliters',
+  'ml',
+  'metre',
+  'metres',
+  'meter',
+  'meters',
+  'm',
+  'mtr',
+  'mtrs',
+]);
+
+export function normalizeUomDisplay(uom?: string): string {
+  const clean = String(uom || '').trim();
+  if (!clean || clean.toLowerCase() === 'units') return 'Pcs';
+  if (clean.toLowerCase() === 'kg') return 'Kgs';
+  return clean;
+}
+
 export function isDecimalUom(uom?: string): boolean {
-  return uom === 'KG' || uom === 'Litres' || uom === 'Metres';
+  const clean = String(uom || '').trim().toLowerCase();
+  if (!clean) return false;
+  return DECIMAL_UOM_SET.has(clean);
 }
 
 export function roundQtyForUom(qty: number, uom?: string): number {
   const safe = Math.max(0, Number(qty) || 0);
   if (isDecimalUom(uom)) {
     return Math.round((safe + Number.EPSILON) * 1000) / 1000;
+  }
+  return Math.round(safe);
+}
+
+export function roundSignedQtyForUom(qty: number, uom?: string): number {
+  const safe = Number(qty) || 0;
+  if (isDecimalUom(uom)) {
+    return Math.round((safe + (safe >= 0 ? Number.EPSILON : -Number.EPSILON)) * 1000) / 1000;
   }
   return Math.round(safe);
 }
@@ -33,7 +84,7 @@ export interface ResolvedSellingUnit {
 }
 
 export function getProductSellingUnits(product: Product): ResolvedSellingUnit[] {
-  const baseUnit: UomUnitType = product.baseUnit || 'Units';
+  const baseUnit: UomUnitType = product.baseUnit || 'Pcs';
   const baseOption: ResolvedSellingUnit = {
     id: 'base',
     unitName: baseUnit,
@@ -59,7 +110,7 @@ export function getProductSellingUnits(product: Product): ResolvedSellingUnit[] 
 
 export function getOrderGrvUnitOptions(product: Product): ResolvedSellingUnit[] {
   const base = getProductSellingUnits(product);
-  const hasPacks = base.some((u) => u.unitName === 'Packs');
+  const hasPacks = base.some((u) => u.unitName.toLowerCase() === 'packs');
   if (!hasPacks && (product.packSize || 1) > 1) {
     return [
       {
@@ -128,23 +179,25 @@ export function computeWholePacks(stockUnits: number, packSize: number): number 
 export function formatStockUnitsAndPacks(
   stockUnits: number,
   packSize: number,
-  baseUnit: UomUnitType = 'Units'
+  baseUnit: UomUnitType = 'Pcs'
 ): string {
   const units = Number(stockUnits) || 0;
   const formattedUnits = isDecimalUom(baseUnit)
     ? (Math.round(units * 100) / 100).toString()
-    : String(units);
+    : String(Math.round(units));
+  const label = normalizeUomDisplay(baseUnit);
   const size = Math.max(1, Number(packSize) || 1);
-  if (size <= 1 || baseUnit !== 'Units') {
-    const label = baseUnit === 'Units' ? (units === 1 ? 'unit' : 'units') : baseUnit;
+  const isDiscreteCount = !baseUnit || baseUnit === 'Units' || baseUnit === 'Pcs' || baseUnit === 'Each';
+  if (size <= 1 || !isDiscreteCount) {
     return `${formattedUnits} ${label}`;
   }
-  const packs = Math.floor(units / size);
-  const remainder = Math.round((units % size) * 100) / 100;
+  const packs = units >= 0 ? Math.floor(units / size) : Math.ceil(units / size);
+  const remainder = Math.round((units - packs * size) * 100) / 100;
   if (remainder === 0) {
-    return `${formattedUnits} units = ${packs} ${packs === 1 ? 'pack' : 'packs'}`;
+    return `${formattedUnits} ${label} = ${packs} ${packs === 1 ? 'pack' : 'packs'}`;
   }
-  return `${formattedUnits} units = ${packs}p + ${remainder}u`;
+  const packWord = Math.abs(packs) === 1 ? 'pack' : 'packs';
+  return `${packs} ${packWord} + ${remainder} ${label} = ${formattedUnits} ${label}`;
 }
 
 export function formatUsd(amountUsd: number): string {

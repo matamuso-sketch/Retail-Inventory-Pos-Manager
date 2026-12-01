@@ -28,7 +28,7 @@ interface SearchPanelProps {
   title: string;
   filters: SearchFilterState;
   onChange: (next: SearchFilterState) => void;
-  onSearch: () => void;
+  onSearch?: () => void;
   onClear: () => void;
   statusOptions: SelectOption[];
   departmentOptions: string[];
@@ -47,12 +47,20 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
   departmentOptions,
   partyLabel,
   partyOptions,
-  searchPlaceholder = 'Search by Name / Code / Invoice / Reference...',
+  searchPlaceholder = 'Search Name, Code, Ref...',
 }) => {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSearch();
+    onSearch?.();
   };
+
+  const hasActiveFilter =
+    Boolean(filters.query.trim()) ||
+    Boolean(filters.dateFrom) ||
+    Boolean(filters.dateTo) ||
+    filters.status !== 'ALL' ||
+    filters.department !== 'ALL' ||
+    filters.partyId !== 'ALL';
 
   return (
     <form
@@ -64,9 +72,21 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
           <Search className="w-4 h-4 text-emerald-400" />
           <span>{title}</span>
         </div>
-        <span className="text-[11px] text-neutral-400">
-          Enter filters &amp; tap Search
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] text-emerald-400/90 font-medium">
+            Live search
+          </span>
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={onClear}
+              className="px-2.5 py-1 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Clear</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Text search + Date Range */}
@@ -158,24 +178,6 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
             ))}
           </select>
         </div>
-      </div>
-
-      <div className="flex items-center gap-2 pt-0.5">
-        <button
-          type="submit"
-          className="flex-1 sm:flex-none min-h-[38px] px-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-        >
-          <Search className="w-3.5 h-3.5" />
-          <span>Search</span>
-        </button>
-        <button
-          type="button"
-          onClick={onClear}
-          className="min-h-[38px] px-3.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>Clear</span>
-        </button>
       </div>
     </form>
   );

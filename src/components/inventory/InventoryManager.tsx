@@ -2,19 +2,31 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
+  Camera,
   Download,
   Edit2,
+  Edit3,
   Package,
   Phone,
   Plus,
+  Save,
   Search,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
 import { Product, Supplier } from '../../types/retail';
-import { formatStockUnitsAndPacks, formatUsd } from '../../utils/packUtils';
+import {
+  findProductAndUnitByQuery,
+  formatStockUnitsAndPacks,
+  formatUsd,
+  normalizeUomDisplay,
+} from '../../utils/packUtils';
+import { cleanProductName } from '../../utils/dataCleanup';
 import { downloadProductsCsv } from '../../utils/excelExport';
+import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
+import { HelpManualButton } from '../legal/PublicLegalManualPages';
 import { ProductModal } from './ProductModal';
 
 export const InventoryManager: React.FC = () => {
@@ -24,6 +36,7 @@ export const InventoryManager: React.FC = () => {
     departments,
     addProduct,
     updateProduct,
+    bulkRenameProducts,
     deleteProduct,
     importProductsBatch,
     checkProductLimit,
@@ -37,7 +50,14 @@ export const InventoryManager: React.FC = () => {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
+  const [bulkRenameOpen, setBulkRenameOpen] = useState(false);
+  const [bulkDrafts, setBulkDrafts] = useState<Record<string, string>>({});
+  const [bulkFind, setBulkFind] = useState('');
+  const [bulkReplace, setBulkReplace] = useState('');
   const [notice, setNotice] = useState<{ text: string; isUpgrade?: boolean } | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [notFoundBarcode, setNotFoundBarcode] = useState<string | null>(null);
+  const [newProdInitialBarcode, setNewProdInitialBarcode] = useState('');
   const csvInputRef = useRef<HTMLInputElement>(null);
 
   const supplierMap = useMemo(() => {
@@ -73,6 +93,7 @@ export const InventoryManager: React.FC = () => {
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
         p.barcode.toLowerCase().includes(q) ||
+        (p.sellingUnits || []).some((su) => (su.barcode || '').toLowerCase().includes(q)) ||
         (p.subCategory || '').toLowerCase().includes(q) ||
         suppName.toLowerCase().includes(q)
       );
@@ -88,13 +109,37 @@ export const InventoryManager: React.FC = () => {
       });
       return;
     }
+    setNewProdInitialBarcode('');
     setSelectedProduct(null);
     setModalOpen(true);
   };
 
   const handleOpenEdit = (p: Product) => {
+    setNewProdInitialBarcode('');
     setSelectedProduct(p);
     setModalOpen(true);
+  };
+
+  const handleBarcodeScanned = (rawCode: string) => {
+    const code = rawCode.trim();
+    if (!code) return;
+    setNotFoundBarcode(null);
+    const exactMatch = findProductAndUnitByQuery(products, code);
+    const qLower = code.toLowerCase();
+    const partialMatch =
+      exactMatch?.product ||
+      products.find(
+        (p) =>
+          p.barcode.toLowerCase() === qLower ||
+          p.sku.toLowerCase() === qLower ||
+          p.name.toLowerCase().includes(qLower)
+      );
+    if (partialMatch) {
+      setQuery(code);
+      setNotice({ text: `Found "${partialMatch.name}".` });
+    } else {
+      setNotFoundBarcode(code);
+    }
   };
 
   const handleImportCsv = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -159,7 +204,8 @@ export const InventoryManager: React.FC = () => {
             {products.length} products · Pack Cost, Unit Cost, Supplier &amp; Departments
           </p>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <HelpManualButton sectionId="stock-grv" />
           <input
             ref={csvInputRef}
             type="file"
@@ -182,6 +228,23 @@ export const InventoryManager: React.FC = () => {
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const map: Record<string, string> = {};
+              products.forEach((p) => {
+                map[p.id] = cleanProductName(p.name);
+              });
+              setBulkDrafts(map);
+              setBulkFind('');
+              setBulkReplace('');
+              setBulkRenameOpen(true);
+            }}
+            className="h-9 px-2.5 bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 rounded-xl text-[12px] font-semibold flex items-center gap-1 cursor-pointer"
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+            <span>Bulk Rename</span>
           </button>
           <button
             type="button"
@@ -218,17 +281,66 @@ export const InventoryManager: React.FC = () => {
         </div>
       )}
 
+      {notFoundBarcode && (
+        <div className="bg-amber-950/70 border border-amber-700 text-amber-100 rounded-xl px-3 py-2.5 text-[12px] flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Barcode <strong className="font-mono">{notFoundBarcode}</strong> not found — Add as
+            new product?
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const codeToAdd = notFoundBarcode;
+                setNotFoundBarcode(null);
+                const limit = checkProductLimit();
+                if (!limit.allowed) {
+                  setNotice({
+                    text: limit.upgradeMessage || 'Product limit reached. Upgrade your plan.',
+                    isUpgrade: true,
+                  });
+                  return;
+                }
+                setSelectedProduct(null);
+                setNewProdInitialBarcode(codeToAdd);
+                setModalOpen(true);
+              }}
+              className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold cursor-pointer"
+            >
+              Yes
+            </button>
+            <button
+              type="button"
+              onClick={() => setNotFoundBarcode(null)}
+              className="px-3 py-1 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-lg font-semibold cursor-pointer"
+            >
+              No
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Search & Filters */}
       <div className="space-y-2">
-        <div className="relative">
-          <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search name, SKU, barcode, sub-department, or supplier..."
-            className="w-full min-h-[40px] bg-neutral-900 border border-neutral-800 rounded-xl pl-9 pr-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
-          />
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search product, SKU, barcode..."
+              className="w-full min-h-[40px] bg-neutral-900 border border-neutral-800 rounded-xl pl-9 pr-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setScannerOpen(true)}
+            className="min-h-[40px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <Camera className="w-4 h-4" />
+            <span>Scan</span>
+          </button>
         </div>
         <div className="flex flex-wrap gap-1.5">
           <select
@@ -285,7 +397,8 @@ export const InventoryManager: React.FC = () => {
       ) : (
         <div className="space-y-2">
           {filtered.map((p) => {
-            const isLow = p.stockUnits <= p.reorderLevel;
+            const isOut = p.stockUnits <= 0;
+            const isLow = p.stockUnits > 0 && p.stockUnits <= p.reorderLevel;
             const supplier = p.supplierId ? supplierMap.get(p.supplierId) : undefined;
             const deptLabel = p.subCategory
               ? `${p.category} > ${p.subCategory}`
@@ -303,7 +416,7 @@ export const InventoryManager: React.FC = () => {
                       onClick={() => setDetailProduct(p)}
                       className="text-[14px] font-bold text-white hover:text-emerald-400 text-left cursor-pointer truncate"
                     >
-                      {p.name}
+                      {p.name} - {normalizeUomDisplay(p.baseUnit)}
                     </button>
                     <span className="text-[11px] text-neutral-300 bg-neutral-950 border border-neutral-800 px-1.5 py-0.5 rounded">
                       {deptLabel}
@@ -318,6 +431,11 @@ export const InventoryManager: React.FC = () => {
                       <Building2 className="w-3 h-3 shrink-0" />
                       <span>{supplier ? supplier.name : 'No Supplier'}</span>
                     </span>
+                    {isOut && (
+                      <span className="text-[11px] font-bold text-rose-300 bg-rose-950/70 border border-rose-700/70 px-1.5 py-0.5 rounded">
+                        Out of Stock
+                      </span>
+                    )}
                     {isLow && (
                       <span className="text-[11px] font-bold text-amber-400 bg-amber-950/60 border border-amber-700/60 px-1.5 py-0.5 rounded">
                         Low Stock
@@ -339,7 +457,7 @@ export const InventoryManager: React.FC = () => {
                       </span>
                     </div>
                     <div>
-                      <span className="text-neutral-500">Sell ({p.baseUnit || 'Units'}): </span>
+                      <span className="text-neutral-500">Sell ({normalizeUomDisplay(p.baseUnit)}): </span>
                       <span className="font-mono font-bold text-emerald-400">
                         {formatUsd(p.sellingPrice)}
                       </span>
@@ -352,7 +470,11 @@ export const InventoryManager: React.FC = () => {
                     <div>
                       <span className="text-neutral-500">Stock: </span>
                       <span className="font-mono font-semibold text-white">
-                        {formatStockUnitsAndPacks(p.stockUnits, p.packSize, p.baseUnit || 'Units')}
+                        {formatStockUnitsAndPacks(
+                          p.stockUnits,
+                          p.packSize,
+                          normalizeUomDisplay(p.baseUnit)
+                        )}
                       </span>
                     </div>
                   </div>
@@ -394,7 +516,9 @@ export const InventoryManager: React.FC = () => {
           >
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="text-[16px] font-bold text-white">{detailProduct.name}</h3>
+                <h3 className="text-[16px] font-bold text-white">
+                  {detailProduct.name} - {normalizeUomDisplay(detailProduct.baseUnit)}
+                </h3>
                 <p className="text-[12px] text-neutral-400">
                   {detailProduct.sku} ·{' '}
                   {detailProduct.subCategory
@@ -415,7 +539,7 @@ export const InventoryManager: React.FC = () => {
               <div className="flex justify-between">
                 <span className="text-neutral-400">Pack Size</span>
                 <span className="font-mono font-bold text-white">
-                  {detailProduct.packSize} units/pack
+                  {detailProduct.packSize} {normalizeUomDisplay(detailProduct.baseUnit)}/pack
                 </span>
               </div>
               <div className="flex justify-between">
@@ -432,7 +556,7 @@ export const InventoryManager: React.FC = () => {
               </div>
               <div className="flex justify-between">
                 <span className="text-neutral-400">
-                  Selling Price / {detailProduct.baseUnit || 'Unit'}
+                  Selling Price / {normalizeUomDisplay(detailProduct.baseUnit)}
                 </span>
                 <span className="font-mono font-bold text-emerald-400">
                   {formatUsd(detailProduct.sellingPrice)}
@@ -444,7 +568,7 @@ export const InventoryManager: React.FC = () => {
                   {formatStockUnitsAndPacks(
                     detailProduct.stockUnits,
                     detailProduct.packSize,
-                    detailProduct.baseUnit || 'Units'
+                    normalizeUomDisplay(detailProduct.baseUnit)
                   )}
                 </span>
               </div>
@@ -456,8 +580,8 @@ export const InventoryManager: React.FC = () => {
                   {detailProduct.sellingUnits!.map((su) => (
                     <div key={su.id} className="flex justify-between font-mono text-[11px]">
                       <span className="text-neutral-200">
-                        1 {su.unitName} ({su.conversionFactor}{' '}
-                        {detailProduct.baseUnit || 'Units'})
+                        1 {normalizeUomDisplay(su.unitName)} ({su.conversionFactor}{' '}
+                        {normalizeUomDisplay(detailProduct.baseUnit)})
                         {su.barcode ? ` · ${su.barcode}` : ''}
                       </span>
                       <span className="text-emerald-400 font-bold">
@@ -542,15 +666,131 @@ export const InventoryManager: React.FC = () => {
       <ProductModal
         isOpen={modalOpen}
         editingProduct={selectedProduct}
-        onClose={() => setModalOpen(false)}
+        initialBarcode={newProdInitialBarcode}
+        onClose={() => {
+          setModalOpen(false);
+          setNewProdInitialBarcode('');
+        }}
         onSave={(data) => {
           if (selectedProduct) {
             updateProduct(selectedProduct.id, data);
           } else {
             addProduct(data);
           }
+          setNewProdInitialBarcode('');
         }}
       />
+
+      <BarcodeScannerModal
+        isOpen={scannerOpen}
+        title="Scan Stock Barcode"
+        onDetected={handleBarcodeScanned}
+        onClose={() => setScannerOpen(false)}
+      />
+
+      {bulkRenameOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3">
+          <div className="w-full max-w-lg bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3 text-[13px] max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2">
+                <Edit3 className="w-4 h-4 text-emerald-400" />
+                <h3 className="text-[15px] font-bold text-white">Bulk Edit Product Names</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkRenameOpen(false)}
+                className="text-neutral-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 shrink-0">
+              <input
+                type="text"
+                value={bulkFind}
+                onChange={(e) => setBulkFind(e.target.value)}
+                placeholder="Find text..."
+                className="min-h-[36px] bg-neutral-900 border border-neutral-700 rounded-lg px-2.5 text-white text-[12px]"
+              />
+              <input
+                type="text"
+                value={bulkReplace}
+                onChange={(e) => setBulkReplace(e.target.value)}
+                placeholder="Replace with..."
+                className="min-h-[36px] bg-neutral-900 border border-neutral-700 rounded-lg px-2.5 text-white text-[12px]"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const target = bulkFind.trim();
+                  if (!target) return;
+                  const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                  const re = new RegExp(escaped, 'gi');
+                  setBulkDrafts((prev) => {
+                    const next: Record<string, string> = {};
+                    Object.entries(prev).forEach(([id, val]) => {
+                      next[id] = cleanProductName(val.replace(re, bulkReplace));
+                    });
+                    return next;
+                  });
+                }}
+                className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 text-white rounded-lg font-bold text-[12px] cursor-pointer"
+              >
+                Apply Replace
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1">
+              {filtered.map((p) => (
+                <div key={p.id} className="flex items-center gap-2">
+                  <span className="text-[11px] font-mono text-neutral-500 w-20 shrink-0 truncate">
+                    {p.sku}
+                  </span>
+                  <input
+                    type="text"
+                    value={bulkDrafts[p.id] ?? p.name}
+                    onChange={(e) =>
+                      setBulkDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))
+                    }
+                    className="flex-1 min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-lg px-2.5 text-white text-[12px]"
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="flex gap-2 pt-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setBulkRenameOpen(false)}
+                className="flex-1 min-h-[40px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const updates = Object.entries(bulkDrafts)
+                    .map(([id, name]) => ({ id, name }))
+                    .filter((u) => {
+                      const orig = products.find((p) => p.id === u.id);
+                      return orig && cleanProductName(u.name) !== orig.name;
+                    });
+                  const count = bulkRenameProducts(updates);
+                  setBulkRenameOpen(false);
+                  setNotice({
+                    text: count > 0 ? `Updated ${count} product name(s).` : 'No product names changed.',
+                  });
+                }}
+                className="flex-1 min-h-[40px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                <span>Save All Names</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

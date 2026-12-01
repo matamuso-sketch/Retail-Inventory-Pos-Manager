@@ -3,10 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   FileCheck2,
-  FileDown,
-  FileSpreadsheet,
   Plus,
-  Printer,
   Send,
   ShoppingCart,
   Trash2,
@@ -29,6 +26,7 @@ import {
   formatUsd,
   getProductSellingUnits,
   isDecimalUom,
+  normalizeUomDisplay,
   round2,
   roundQtyForUom,
 } from '../../utils/packUtils';
@@ -42,6 +40,7 @@ import {
 } from '../common/SearchPanel';
 import { MusoPosMark } from '../branding/MusoPosLogo';
 import { ReceiptModal } from '../pos/ReceiptModal';
+import { ReportExportBar } from '../reports/ReportExportBar';
 
 const PAGE_SIZE = 10;
 
@@ -101,9 +100,8 @@ export const QuotationsView: React.FC = () => {
   const [formError, setFormError] = useState('');
   const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Search panel state (never show full list on load)
+  // Live Search state
   const [draftFilters, setDraftFilters] = useState<SearchFilterState>(EMPTY_SEARCH_FILTERS);
-  const [appliedFilters, setAppliedFilters] = useState<SearchFilterState | null>(null);
   const [page, setPage] = useState(1);
 
   // Detail modal + convert to sale state
@@ -168,7 +166,7 @@ export const QuotationsView: React.FC = () => {
     const lineTotal = round2(grossTotal - clampedDiscount);
     const qtyUnits = roundQtyForUom(
       qty * activeUnit.conversionFactor,
-      selectedProduct.baseUnit || 'Units'
+      normalizeUomDisplay(selectedProduct.baseUnit)
     );
     const lineCost = round2(qtyUnits * selectedProduct.unitCost);
     const gp = computeGrossProfitStats(lineCost, lineTotal);
@@ -226,7 +224,7 @@ export const QuotationsView: React.FC = () => {
     const lineTotal = round2(gross - discount);
     const qtyUnits = roundQtyForUom(
       qty * activeUnit.conversionFactor,
-      selectedProduct.baseUnit || 'Units'
+      normalizeUomDisplay(selectedProduct.baseUnit)
     );
     const lineCost = round2(qtyUnits * selectedProduct.unitCost);
     const gp = computeGrossProfitStats(lineCost, lineTotal);
@@ -299,10 +297,7 @@ export const QuotationsView: React.FC = () => {
       ok: true,
       text: `Quotation ${created.quotationNumber} saved for ${cust.name} (Draft). Stock and balances remain untouched.`,
     });
-    // Automatically run search showing the newly saved quotation if user already had results open
-    if (appliedFilters !== null) {
-      setPage(1);
-    }
+    setPage(1);
   };
 
   const departmentOptions = useMemo(() => {
@@ -317,21 +312,20 @@ export const QuotationsView: React.FC = () => {
   }, [departments, products]);
 
   const filteredQuotations = useMemo(() => {
-    if (!appliedFilters) return [];
-    const q = appliedFilters.query.trim().toLowerCase();
+    const q = draftFilters.query.trim().toLowerCase();
     return quotations.filter((quote) => {
       const effStatus = getEffectiveQuoteStatus(quote, todayKey);
-      if (appliedFilters.dateFrom && quote.date < appliedFilters.dateFrom) return false;
-      if (appliedFilters.dateTo && quote.date > appliedFilters.dateTo) return false;
-      if (appliedFilters.status !== 'ALL' && effStatus !== appliedFilters.status) return false;
-      if (appliedFilters.partyId !== 'ALL' && quote.customerId !== appliedFilters.partyId) {
+      if (draftFilters.dateFrom && quote.date < draftFilters.dateFrom) return false;
+      if (draftFilters.dateTo && quote.date > draftFilters.dateTo) return false;
+      if (draftFilters.status !== 'ALL' && effStatus !== draftFilters.status) return false;
+      if (draftFilters.partyId !== 'ALL' && quote.customerId !== draftFilters.partyId) {
         return false;
       }
-      if (appliedFilters.department !== 'ALL') {
+      if (draftFilters.department !== 'ALL') {
         const hasDept = quote.items.some(
           (it) =>
             (productMap.get(it.productId)?.category || '').trim() ===
-            appliedFilters.department
+            draftFilters.department
         );
         if (!hasDept) return false;
       }
@@ -350,7 +344,7 @@ export const QuotationsView: React.FC = () => {
       }
       return true;
     });
-  }, [quotations, appliedFilters, todayKey, productMap]);
+  }, [quotations, draftFilters, todayKey, productMap]);
 
   const pagedQuotations = useMemo(() => {
     const start = (page - 1) * PAGE_SIZE;
@@ -520,30 +514,33 @@ export const QuotationsView: React.FC = () => {
                 <option value="">-- Select Product --</option>
                 {filteredProducts.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} (Stock: {p.stockUnits} {p.baseUnit || 'Units'})
+                    {p.name} ({p.stockUnits} in stock)
                   </option>
                 ))}
               </select>
             </div>
 
-            <div className="sm:col-span-2">
-              <label className="text-[11px] text-neutral-400 block mb-1">Unit</label>
-              <select
-                value={activeUnit?.id || ''}
-                disabled={!selectedProduct}
-                onChange={(e) => handleSelectUnit(e.target.value)}
-                className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2 text-white disabled:opacity-50"
-              >
-                {selectedUnitOptions.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.unitName} ({u.conversionFactor}x)
-                  </option>
-                ))}
-              </select>
-            </div>
+            {selectedProduct && selectedUnitOptions.length > 0 && (
+              <div className="sm:col-span-2">
+                <label className="text-[11px] text-neutral-400 block mb-1">Unit</label>
+                <select
+                  value={activeUnit?.id || ''}
+                  onChange={(e) => handleSelectUnit(e.target.value)}
+                  className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2 text-white"
+                >
+                  {selectedUnitOptions.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.unitName} ({u.conversionFactor}x)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="sm:col-span-2">
-              <label className="text-[11px] text-neutral-400 block mb-1">Qty</label>
+              <label className="text-[11px] text-neutral-400 block mb-1">
+                Qty ({normalizeUomDisplay(activeUnit?.unitName || selectedProduct?.baseUnit)})
+              </label>
               <input
                 type="number"
                 step={activeUnit && isDecimalUom(activeUnit.unitName) ? '0.01' : '1'}
@@ -593,8 +590,8 @@ export const QuotationsView: React.FC = () => {
           {candidatePreview && selectedProduct && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] border-t border-neutral-800/80">
               <span className="text-neutral-400 font-mono">
-                {candidatePreview.qty} {activeUnit?.unitName} = {candidatePreview.qtyUnits}{' '}
-                {selectedProduct.baseUnit || 'Units'} · Line Total:{' '}
+                {candidatePreview.qty} {normalizeUomDisplay(activeUnit?.unitName)} = {candidatePreview.qtyUnits}{' '}
+                {normalizeUomDisplay(selectedProduct.baseUnit)} · Line Total:{' '}
                 <b className="text-white">{formatUsd(candidatePreview.lineTotal)}</b>
               </span>
               <span
@@ -705,28 +702,27 @@ export const QuotationsView: React.FC = () => {
           />
           <button
             type="submit"
-            className="min-h-[40px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold cursor-pointer"
+            disabled={lines.length === 0}
+            className="min-h-[40px] bg-emerald-600 hover:bg-emerald-500 disabled:bg-neutral-800 disabled:text-neutral-400 disabled:cursor-not-allowed text-white rounded-xl font-bold cursor-pointer"
           >
-            Save Quotation
+            {lines.length === 0 ? 'Add 1 product to save' : 'Save Quotation'}
           </button>
         </div>
 
         {formError && <p className="text-[12px] font-semibold text-rose-400">{formError}</p>}
       </form>
 
-      {/* Search Panel (Hidden full list on load) */}
+      {/* Live Search Panel */}
       <div className="print:hidden space-y-2.5">
         <SearchPanel
           title="Search Quotations"
           filters={draftFilters}
-          onChange={setDraftFilters}
-          onSearch={() => {
-            setAppliedFilters({ ...draftFilters });
+          onChange={(next) => {
+            setDraftFilters(next);
             setPage(1);
           }}
           onClear={() => {
             setDraftFilters(EMPTY_SEARCH_FILTERS);
-            setAppliedFilters(null);
             setPage(1);
           }}
           statusOptions={[
@@ -740,26 +736,23 @@ export const QuotationsView: React.FC = () => {
           departmentOptions={departmentOptions}
           partyLabel="Customer"
           partyOptions={customers.map((c) => ({ value: c.id, label: c.name }))}
-          searchPlaceholder="Search by Quotation #, Ref #, Customer, or Product..."
+          searchPlaceholder="Search Quote #, Customer, Product..."
         />
 
-        {appliedFilters === null ? (
-          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 text-center text-[12px] text-neutral-400">
-            Enter filters or tap <b>Search</b> above to load customer quotations ({quotations.length} saved).
-          </div>
-        ) : (
-          <div className="space-y-2">
-            <PaginationBar
-              totalResults={filteredQuotations.length}
-              page={page}
-              pageSize={PAGE_SIZE}
-              onPageChange={setPage}
-            />
+        <div className="space-y-2">
+          <PaginationBar
+            totalResults={filteredQuotations.length}
+            page={page}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPage}
+          />
 
-            {pagedQuotations.length === 0 ? (
-              <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 text-center text-[12px] text-neutral-400">
-                No quotations match your search filters.
-              </div>
+          {pagedQuotations.length === 0 ? (
+            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 text-center text-[12px] text-neutral-400">
+              {quotations.length === 0
+                ? 'No quotations created yet.'
+                : 'No quotations match your search filters.'}
+            </div>
             ) : (
               <div className="space-y-2">
                 {pagedQuotations.map((q) => {
@@ -807,8 +800,7 @@ export const QuotationsView: React.FC = () => {
                 })}
               </div>
             )}
-          </div>
-        )}
+        </div>
       </div>
 
       {/* Quotation Detail Modal */}
@@ -846,31 +838,38 @@ export const QuotationsView: React.FC = () => {
 
             <div className="p-4 overflow-y-auto space-y-3 text-[12px]">
               {/* Export / Print Toolbar */}
-              <div className="print:hidden flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Print</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => downloadQuotationPdf(detailQuote, shopProfile)}
-                  className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 text-emerald-300 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <FileDown className="w-3.5 h-3.5" />
-                  <span>Save as PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => downloadQuotationToExcel(detailQuote, shopProfile.shopName)}
-                  className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 text-sky-300 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>Save as Excel</span>
-                </button>
+              <div className="print:hidden space-y-2">
+                <ReportExportBar
+                  onExportPdf={() => downloadQuotationPdf(detailQuote, shopProfile)}
+                  onExportExcel={() => downloadQuotationToExcel(detailQuote, shopProfile.shopName)}
+                  getThermalPrintData={() => ({
+                    title: `QUOTATION ${detailQuote.quotationNumber}`,
+                    subtitle: `Customer: ${detailQuote.customerName}`,
+                    shopName: shopProfile.shopName || 'Muso Pos',
+                    shopAddress: shopProfile.address,
+                    shopPhone: shopProfile.phone,
+                    lines: [
+                      { left: 'Date', right: detailQuote.date },
+                      { left: 'Valid Until', right: detailQuote.validUntil },
+                      ...(detailQuote.referenceNumber
+                        ? [{ left: 'Ref #', right: detailQuote.referenceNumber }]
+                        : []),
+                      { separator: true, left: '' },
+                      ...detailQuote.items.map((line) => ({
+                        left: `${line.productName} (${line.qty} ${line.unitName} x ${formatUsd(line.unitPrice)})`,
+                        right: formatUsd(line.lineTotal),
+                      })),
+                      { separator: true, left: '' },
+                      { left: 'Subtotal', right: formatUsd(detailQuote.subtotalUsd) },
+                      ...(detailQuote.discountTotalUsd > 0
+                        ? [{ left: 'Discount', right: `-${formatUsd(detailQuote.discountTotalUsd)}` }]
+                        : []),
+                      { left: 'TOTAL', right: formatUsd(detailQuote.totalUsd), bold: true },
+                      ...(detailQuote.notes ? [{ left: `Note: ${detailQuote.notes}` }] : []),
+                    ],
+                  })}
+                />
+                <div className="flex flex-wrap items-center gap-2">
 
                 {detailQuote.status !== 'CONVERTED' && detailQuote.status !== 'REJECTED' && (
                   <>
@@ -904,6 +903,7 @@ export const QuotationsView: React.FC = () => {
                     </button>
                   </>
                 )}
+                </div>
               </div>
 
               {/* Printable White Document Sheet */}

@@ -1,14 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  FileSpreadsheet,
   Package,
-  Printer,
-  Share2,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
-import { formatUsd, round2 } from '../../utils/packUtils';
-import { downloadStockReportToExcel } from '../../utils/excelExport';
+import { formatUsd, normalizeUomDisplay, round2 } from '../../utils/packUtils';
+import { downloadStockReportToCsv, downloadStockReportToExcel } from '../../utils/excelExport';
+import { downloadStockReportPdf } from '../../utils/pdfExport';
 import {
   computeStockReport,
   getMonthStartLocalDateKey,
@@ -16,10 +14,16 @@ import {
   StockReportGroupBy,
   toLocalDateKey,
 } from '../../utils/stockReport';
+import { ReportExportBar } from '../reports/ReportExportBar';
 
 type StockwalkSubTab = 'MOVEMENT' | 'STOCK_LIST' | 'LOW_STOCK';
+type AdjustmentSourceFilter = 'ALL' | 'MANUAL' | 'PRODUCTION' | 'STOCKTAKE';
 
-export const StockwalkView: React.FC = () => {
+interface StockwalkViewProps {
+  embedded?: boolean;
+}
+
+export const StockwalkView: React.FC<StockwalkViewProps> = ({ embedded = false }) => {
   const {
     products,
     suppliers,
@@ -28,6 +32,7 @@ export const StockwalkView: React.FC = () => {
     grns,
     stockwalks,
     stockAdjustments,
+    productionVariances,
     shopProfile,
   } = useRetail();
 
@@ -43,7 +48,7 @@ export const StockwalkView: React.FC = () => {
   const [departmentFilter, setDepartmentFilter] = useState('ALL');
   const [subDepartmentFilter, setSubDepartmentFilter] = useState('ALL');
   const [groupBy, setGroupBy] = useState<StockReportGroupBy>('DEPARTMENT');
-  const [shareNote, setShareNote] = useState<string | null>(null);
+  const [adjSourceFilter, setAdjSourceFilter] = useState<AdjustmentSourceFilter>('ALL');
 
   const normalizedRange = useMemo(() => {
     if (dateFrom && dateTo && dateFrom > dateTo) {
@@ -60,6 +65,7 @@ export const StockwalkView: React.FC = () => {
         grns,
         stockwalks,
         stockAdjustments,
+        productionVariances,
         configuredDepartments,
         dateFrom: normalizedRange.from,
         dateTo: normalizedRange.to,
@@ -73,6 +79,7 @@ export const StockwalkView: React.FC = () => {
       grns,
       stockwalks,
       stockAdjustments,
+      productionVariances,
       configuredDepartments,
       normalizedRange,
       departmentFilter,
@@ -121,74 +128,136 @@ export const StockwalkView: React.FC = () => {
   }, [filteredProducts, lowStockProducts.length]);
 
   const periodAdjustments = useMemo(() => {
-    return stockAdjustments.filter((a) => {
-      const k = toLocalDateKey(a.createdAt);
-      if (normalizedRange.from && k < normalizedRange.from) return false;
-      if (normalizedRange.to && k > normalizedRange.to) return false;
-      if (departmentFilter !== 'ALL' && (a.category || 'Other') !== departmentFilter) {
-        return false;
-      }
-      if (subDepartmentFilter !== 'ALL') {
-        const subVal = (a.subCategory || '').trim() || 'General';
-        if (subDepartmentFilter === 'GENERAL') {
-          if (subVal !== 'General') return false;
-        } else if (subVal !== subDepartmentFilter) {
+    interface UnifiedPeriodAdj {
+      id: string;
+      productName: string;
+      category: string;
+      subCategory?: string;
+      reason: string;
+      qtyDeltaUnits: number;
+      valueUsd: number;
+      recordedBy: string;
+      createdAt: string;
+      source: 'MANUAL' | 'PRODUCTION' | 'STOCKTAKE';
+      badgeLabel: string;
+    }
+
+    const combined: UnifiedPeriodAdj[] = [];
+
+    stockAdjustments.forEach((a) => {
+      const src: 'MANUAL' | 'PRODUCTION' | 'STOCKTAKE' =
+        a.source === 'PRODUCTION' || a.reason.startsWith('Production -')
+          ? 'PRODUCTION'
+          : a.source === 'STOCKTAKE'
+          ? 'STOCKTAKE'
+          : 'MANUAL';
+      combined.push({
+        id: a.id,
+        productName: a.productName,
+        category: a.category || 'Other',
+        subCategory: a.subCategory,
+        reason: a.reason,
+        qtyDeltaUnits: a.qtyDeltaUnits,
+        valueUsd: a.valueUsd,
+        recordedBy: a.recordedBy,
+        createdAt: a.createdAt,
+        source: src,
+        badgeLabel:
+          src === 'PRODUCTION' ? 'Production' : src === 'STOCKTAKE' ? 'Stocktake' : 'Manual',
+      });
+    });
+
+    productionVariances.forEach((pv) => {
+      const src: 'MANUAL' | 'PRODUCTION' = pv.batchId ? 'PRODUCTION' : 'MANUAL';
+      combined.push({
+        id: `pv-${pv.id}`,
+        productName: pv.productName,
+        category: pv.department || 'Other',
+        subCategory: pv.subDepartment,
+        reason: pv.notes ? `${pv.reason} (${pv.notes})` : pv.reason,
+        qtyDeltaUnits: pv.qtyVariance,
+        valueUsd: pv.costVarianceUsd,
+        recordedBy: pv.recordedBy,
+        createdAt: pv.createdAt,
+        source: src,
+        badgeLabel: pv.batchId ? 'Prod Variance' : 'Manual Variance',
+      });
+    });
+
+    stockwalks.forEach((sw) => {
+      sw.items.forEach((it) => {
+        if (it.varianceUnits === 0 && Math.abs(it.varianceValueUsd) < 0.01) return;
+        combined.push({
+          id: `sw-${sw.id}-${it.productId}`,
+          productName: it.productName,
+          category: it.category || 'Other',
+          subCategory: it.subCategory,
+          reason: `Stocktake: ${sw.title}`,
+          qtyDeltaUnits: it.varianceUnits,
+          valueUsd: it.varianceValueUsd,
+          recordedBy: sw.createdBy,
+          createdAt: sw.createdAt,
+          source: 'STOCKTAKE',
+          badgeLabel: 'Stocktake',
+        });
+      });
+    });
+
+    return combined
+      .filter((item) => {
+        const k = toLocalDateKey(item.createdAt);
+        if (normalizedRange.from && k < normalizedRange.from) return false;
+        if (normalizedRange.to && k > normalizedRange.to) return false;
+        if (departmentFilter !== 'ALL' && item.category !== departmentFilter) {
           return false;
         }
-      }
-      return true;
-    });
-  }, [stockAdjustments, normalizedRange, departmentFilter, subDepartmentFilter]);
+        if (subDepartmentFilter !== 'ALL') {
+          const subVal = (item.subCategory || '').trim() || 'General';
+          if (subDepartmentFilter === 'GENERAL') {
+            if (subVal !== 'General') return false;
+          } else if (subVal !== subDepartmentFilter) {
+            return false;
+          }
+        }
+        if (adjSourceFilter !== 'ALL' && item.source !== adjSourceFilter) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [
+    stockAdjustments,
+    productionVariances,
+    stockwalks,
+    normalizedRange,
+    departmentFilter,
+    subDepartmentFilter,
+    adjSourceFilter,
+  ]);
 
   const formatSignedUsd = (val: number): string => {
     if (val > 0) return `+${formatUsd(val)}`;
     return formatUsd(val);
   };
 
-  const handleShare = async () => {
-    const summaryText = [
-      `${shopProfile.shopName || 'Muso Pos'} — Stockwalk`,
-      `Period: ${normalizedRange.from || 'Start'} to ${normalizedRange.to || 'Today'}`,
-      `Products: ${summaryStats.productCount} | Units: ${summaryStats.totalUnits}`,
-      `Stock Value (Cost): ${formatUsd(summaryStats.totalCostValue)} | Low Stock Alerts: ${summaryStats.lowStockCount}`,
-      `Closing Stock Valuation: ${formatUsd(totals.closingStockCost)} | Gross Profit %: ${totals.grossProfitPct.toFixed(1)}%`,
-    ].join('\n');
-
-    try {
-      if (navigator.share) {
-        await navigator.share({
-          title: `${shopProfile.shopName || 'Muso Pos'} — Stockwalk`,
-          text: summaryText,
-        });
-        return;
-      }
-      if (navigator.clipboard) {
-        await navigator.clipboard.writeText(summaryText);
-        setShareNote('Stockwalk summary copied to clipboard for sharing.');
-        return;
-      }
-    } catch {
-      // Ignore user cancel
-    }
-    window.print();
-  };
-
   return (
     <div className="space-y-3">
       {/* Read-Only Screen Header */}
-      <div className="print:hidden">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h1 className="text-[18px] font-bold text-white">Stockwalk</h1>
-            <p className="text-[12px] text-neutral-400">
-              Read-only stock valuation, current stock list, low stock alerts &amp; stock movement
-            </p>
+      {!embedded && (
+        <div className="print:hidden">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h1 className="text-[18px] font-bold text-white">Stockwalk</h1>
+              <p className="text-[12px] text-neutral-400">
+                Read-only stock valuation, current stock list, low stock alerts &amp; stock movement
+              </p>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-bold text-neutral-300">
+              Read-Only
+            </span>
           </div>
-          <span className="px-2.5 py-1 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-bold text-neutral-300">
-            Read-Only
-          </span>
         </div>
-      </div>
+      )}
 
       {/* Print-Only Header */}
       <div className="hidden print:block border-b border-neutral-400 pb-2 mb-3 text-black">
@@ -207,19 +276,6 @@ export const StockwalkView: React.FC = () => {
           {new Date().toLocaleString()}
         </div>
       </div>
-
-      {shareNote && (
-        <div className="print:hidden bg-emerald-950/60 border border-emerald-700 text-emerald-200 rounded-xl px-3 py-2 text-[12px] flex justify-between items-center gap-2">
-          <span>{shareNote}</span>
-          <button
-            type="button"
-            onClick={() => setShareNote(null)}
-            className="font-bold cursor-pointer shrink-0"
-          >
-            OK
-          </button>
-        </div>
-      )}
 
       {/* Read-Only Summary Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -342,7 +398,7 @@ export const StockwalkView: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-neutral-800">
+        <div className="space-y-2.5 pt-1.5 border-t border-neutral-800">
           <div className="inline-flex bg-neutral-950 border border-neutral-800 rounded-xl p-0.5">
             <button
               type="button"
@@ -368,43 +424,43 @@ export const StockwalkView: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                downloadStockReportToExcel(
-                  rows,
-                  totals,
-                  normalizedRange.from,
-                  normalizedRange.to,
-                  shopProfile.shopName,
-                  groupBy === 'SUB_DEPARTMENT' ? 'Department > Sub-Department' : 'Department'
-                )
-              }
-              className="min-h-[36px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Export Excel</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 text-white border border-neutral-700 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Print</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleShare}
-              className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 text-white border border-neutral-700 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Share2 className="w-3.5 h-3.5" />
-              <span>Share</span>
-            </button>
-          </div>
+          <ReportExportBar
+            onExportPdf={() =>
+              downloadStockReportPdf({
+                rows,
+                totals,
+                filteredProducts,
+                lowStockProducts,
+                dateFrom: normalizedRange.from,
+                dateTo: normalizedRange.to,
+                groupByLabel:
+                  groupBy === 'SUB_DEPARTMENT' ? 'Department > Sub-Department' : 'Department',
+                departmentFilter,
+                shopProfile,
+              })
+            }
+            onExportExcel={() =>
+              downloadStockReportToExcel(
+                rows,
+                totals,
+                normalizedRange.from,
+                normalizedRange.to,
+                shopProfile.shopName,
+                groupBy === 'SUB_DEPARTMENT' ? 'Department > Sub-Department' : 'Department',
+                filteredProducts
+              )
+            }
+            onExportCsv={() =>
+              downloadStockReportToCsv(
+                rows,
+                totals,
+                normalizedRange.from,
+                normalizedRange.to,
+                shopProfile.shopName,
+                groupBy === 'SUB_DEPARTMENT' ? 'Department > Sub-Department' : 'Department'
+              )
+            }
+          />
         </div>
       </div>
 
@@ -432,14 +488,14 @@ export const StockwalkView: React.FC = () => {
         ))}
       </div>
 
-      {/* 8-Column Read-Only Stock Movement & Valuation Table */}
+      {/* 9-Column Read-Only Stock Movement & Valuation Table with Frozen Department Column */}
       {subTab === 'MOVEMENT' && (
         <div className="bg-neutral-900 print:bg-white border border-neutral-800 print:border-neutral-300 rounded-2xl overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-[12px] print:text-[10px]">
+            <table className="min-w-full w-max text-left border-collapse text-[12px] print:text-[10px]">
               <thead>
                 <tr className="bg-neutral-950 print:bg-neutral-100 border-b border-neutral-800 print:border-neutral-300 text-neutral-300 print:text-black">
-                  <th className="py-2.5 px-3 font-bold whitespace-nowrap">
+                  <th className="sticky left-0 z-10 bg-neutral-950 print:bg-neutral-100 border-r border-neutral-800 print:border-neutral-300 py-2.5 px-3 font-bold whitespace-nowrap min-w-[140px]">
                     {groupBy === 'SUB_DEPARTMENT' ? 'Department > Sub-Department' : 'Department'}
                   </th>
                   <th className="py-2.5 px-3 font-bold text-right whitespace-nowrap">
@@ -473,6 +529,9 @@ export const StockwalkView: React.FC = () => {
                     </div>
                   </th>
                   <th className="py-2.5 px-3 font-bold text-right whitespace-nowrap">
+                    Dept Profit
+                  </th>
+                  <th className="py-2.5 px-3 font-bold text-right whitespace-nowrap">
                     Gross Profit %
                   </th>
                   <th className="py-2.5 px-3 font-bold text-right whitespace-nowrap">
@@ -487,7 +546,7 @@ export const StockwalkView: React.FC = () => {
                 {rows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={8}
+                      colSpan={9}
                       className="py-8 px-3 text-center font-sans text-neutral-400 print:text-black"
                     >
                       No departments or stock movements found for the selected filter.
@@ -499,7 +558,7 @@ export const StockwalkView: React.FC = () => {
                       key={r.department}
                       className="hover:bg-neutral-800/40 print:text-black transition-colors"
                     >
-                      <td className="py-2.5 px-3 font-sans font-bold text-white print:text-black whitespace-nowrap">
+                      <td className="sticky left-0 z-10 bg-neutral-900 print:bg-white border-r border-neutral-800 print:border-neutral-300 py-2.5 px-3 font-sans font-bold text-white print:text-black whitespace-nowrap min-w-[140px]">
                         {r.department}
                       </td>
                       <td className="py-2.5 px-3 text-right text-neutral-200 print:text-black whitespace-nowrap">
@@ -534,6 +593,17 @@ export const StockwalkView: React.FC = () => {
                         {formatUsd(r.salesSelling)}
                       </td>
                       <td
+                        className={`py-2.5 px-3 text-right font-semibold whitespace-nowrap ${
+                          r.grossProfitUsd > 0
+                            ? 'text-emerald-400 print:text-black'
+                            : r.grossProfitUsd < 0
+                            ? 'text-rose-400 print:text-black'
+                            : 'text-neutral-400 print:text-black'
+                        }`}
+                      >
+                        {formatSignedUsd(r.grossProfitUsd)}
+                      </td>
+                      <td
                         className={`py-2.5 px-3 text-right font-bold whitespace-nowrap ${
                           r.grossProfitPct > 0
                             ? 'text-emerald-400 print:text-black'
@@ -553,7 +623,7 @@ export const StockwalkView: React.FC = () => {
 
                 {/* TOTAL Row */}
                 <tr className="bg-neutral-950 print:bg-neutral-200 border-t-2 border-neutral-700 print:border-black font-bold text-[13px] print:text-[11px]">
-                  <td className="py-3 px-3 font-sans font-extrabold text-white print:text-black whitespace-nowrap">
+                  <td className="sticky left-0 z-10 bg-neutral-950 print:bg-neutral-200 border-r border-neutral-800 print:border-black py-3 px-3 font-sans font-extrabold text-white print:text-black whitespace-nowrap min-w-[140px]">
                     TOTAL
                   </td>
                   <td className="py-3 px-3 text-right text-white print:text-black whitespace-nowrap">
@@ -586,6 +656,17 @@ export const StockwalkView: React.FC = () => {
                   </td>
                   <td className="py-3 px-3 text-right text-white print:text-black whitespace-nowrap">
                     {formatUsd(totals.salesSelling)}
+                  </td>
+                  <td
+                    className={`py-3 px-3 text-right whitespace-nowrap ${
+                      totals.grossProfitUsd > 0
+                        ? 'text-emerald-400 print:text-black'
+                        : totals.grossProfitUsd < 0
+                        ? 'text-rose-400 print:text-black'
+                        : 'text-neutral-200 print:text-black'
+                    }`}
+                  >
+                    {formatSignedUsd(totals.grossProfitUsd)}
                   </td>
                   <td
                     className={`py-3 px-3 text-right whitespace-nowrap ${
@@ -646,7 +727,7 @@ export const StockwalkView: React.FC = () => {
                             isLow ? 'text-amber-400' : 'text-white'
                           }`}
                         >
-                          {p.stockUnits} {p.baseUnit || 'Units'}
+                          {p.stockUnits} {normalizeUomDisplay(p.baseUnit)}
                         </td>
                         <td className="py-2 px-3 text-right text-neutral-300">
                           {formatUsd(p.unitCost)}
@@ -707,27 +788,63 @@ export const StockwalkView: React.FC = () => {
         </div>
       )}
 
-      {/* Read-Only Period Stock Adjustments Log (no adjustment creation here) */}
-      <div className="print:hidden bg-neutral-900 border border-neutral-800 rounded-2xl p-3 space-y-2 text-[12px]">
-        <span className="font-bold text-white block">
-          Stock Adjustments in Period ({periodAdjustments.length})
-        </span>
+      {/* Read-Only Period Stock Adjustments Log (Manual + Production + Stocktake) */}
+      <div className="print:hidden bg-neutral-900 border border-neutral-800 rounded-2xl p-3 space-y-2.5 text-[12px]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-bold text-white">
+            Stock Adjustments in Period ({periodAdjustments.length})
+          </span>
+          <div className="flex flex-wrap gap-1 bg-neutral-950 border border-neutral-800 rounded-xl p-0.5">
+            {(
+              [
+                ['ALL', 'All'],
+                ['MANUAL', 'Manual'],
+                ['PRODUCTION', 'Production'],
+                ['STOCKTAKE', 'Stocktake'],
+              ] as const
+            ).map(([chipKey, chipLabel]) => (
+              <button
+                key={chipKey}
+                type="button"
+                onClick={() => setAdjSourceFilter(chipKey)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                  adjSourceFilter === chipKey
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                {chipLabel}
+              </button>
+            ))}
+          </div>
+        </div>
 
         {periodAdjustments.length === 0 ? (
           <p className="text-neutral-500 text-[12px]">
-            No stock adjustments recorded in this period.
+            No stock adjustments recorded in this period for selected filter.
           </p>
         ) : (
-          <div className="space-y-1.5 max-h-48 overflow-y-auto">
+          <div className="space-y-1.5 max-h-60 overflow-y-auto">
             {periodAdjustments.map((adj) => (
               <div
                 key={adj.id}
                 className="bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 flex items-center justify-between gap-2"
               >
                 <div className="min-w-0">
-                  <div className="font-bold text-white truncate">
-                    {adj.productName}{' '}
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-bold text-white truncate">{adj.productName}</span>
                     <span className="text-neutral-400 font-normal">({adj.category})</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                        adj.source === 'PRODUCTION'
+                          ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-800/60'
+                          : adj.source === 'STOCKTAKE'
+                          ? 'bg-sky-950/70 text-sky-300 border border-sky-800/60'
+                          : 'bg-neutral-800 text-neutral-300'
+                      }`}
+                    >
+                      {adj.badgeLabel}
+                    </span>
                   </div>
                   <div className="text-[11px] text-neutral-400">
                     {adj.reason} · {adj.recordedBy} ·{' '}
@@ -737,12 +854,20 @@ export const StockwalkView: React.FC = () => {
                 <div className="text-right font-mono shrink-0">
                   <div
                     className={`font-bold ${
-                      adj.qtyDeltaUnits > 0 ? 'text-emerald-400' : 'text-rose-400'
+                      adj.qtyDeltaUnits > 0
+                        ? 'text-emerald-400'
+                        : adj.qtyDeltaUnits < 0
+                        ? 'text-rose-400'
+                        : 'text-neutral-300'
                     }`}
                   >
                     {adj.qtyDeltaUnits > 0 ? `+${adj.qtyDeltaUnits}` : adj.qtyDeltaUnits} units
                   </div>
-                  <div className="text-[11px] text-neutral-400">
+                  <div
+                    className={`text-[11px] ${
+                      adj.valueUsd < 0 ? 'text-rose-400' : 'text-neutral-400'
+                    }`}
+                  >
                     {formatSignedUsd(adj.valueUsd)} cost
                   </div>
                 </div>

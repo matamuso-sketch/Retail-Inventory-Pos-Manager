@@ -5,7 +5,9 @@ import {
   ExpenseRecord,
   GrnRecord,
   Product,
+  ProductionVarianceRecord,
   Sale,
+  ShiftSession,
   ShopProfile,
   StockAdjustment,
   StockwalkReport,
@@ -53,6 +55,7 @@ export interface PnlReportData {
   department: string;
   salesRevenue: number;
   cogs: number;
+  varianceAdjustmentUsd: number;
   grossProfit: number;
   grossProfitPct: number;
   expenseGroups: PnlExpenseGroup[];
@@ -65,6 +68,8 @@ export function computePnlReport({
   sales,
   expenses,
   products,
+  stockwalks = [],
+  productionVariances = [],
   dateFrom,
   dateTo,
   departmentFilter = 'ALL',
@@ -72,6 +77,8 @@ export function computePnlReport({
   sales: Sale[];
   expenses: ExpenseRecord[];
   products: Product[];
+  stockwalks?: StockwalkReport[];
+  productionVariances?: ProductionVarianceRecord[];
   dateFrom: string;
   dateTo: string;
   departmentFilter?: string;
@@ -108,9 +115,42 @@ export function computePnlReport({
     });
   });
 
+  // Include Stocktake & Production/Manual Variance (negative variance drops Gross Profit & Shop Profit)
+  let varianceAdjustmentUsd = 0;
+  stockwalks.forEach((sw) => {
+    const dateKey = toLocalDateKey(sw.createdAt);
+    if (dateKey < fromKey || dateKey > toKey) return;
+    sw.items.forEach((it) => {
+      const dept = (it.category || productMap.get(it.productId)?.category || 'Other').trim() || 'Other';
+      if (
+        departmentFilter &&
+        departmentFilter !== 'ALL' &&
+        dept.toLowerCase() !== departmentFilter.trim().toLowerCase()
+      ) {
+        return;
+      }
+      varianceAdjustmentUsd += Number(it.varianceValueUsd) || 0;
+    });
+  });
+
+  productionVariances.forEach((pv) => {
+    const dateKey = toLocalDateKey(pv.createdAt);
+    if (dateKey < fromKey || dateKey > toKey) return;
+    const dept = (pv.department || productMap.get(pv.productId)?.category || 'Other').trim() || 'Other';
+    if (
+      departmentFilter &&
+      departmentFilter !== 'ALL' &&
+      dept.toLowerCase() !== departmentFilter.trim().toLowerCase()
+    ) {
+      return;
+    }
+    varianceAdjustmentUsd += Number(pv.costVarianceUsd) || 0;
+  });
+
   salesRevenue = round2(salesRevenue);
   cogs = round2(cogs);
-  const grossProfit = round2(salesRevenue - cogs);
+  varianceAdjustmentUsd = round2(varianceAdjustmentUsd);
+  const grossProfit = round2(salesRevenue - cogs + varianceAdjustmentUsd);
   const grossProfitPct =
     salesRevenue > 0 ? round2((grossProfit / salesRevenue) * 100) : 0;
 
@@ -160,6 +200,7 @@ export function computePnlReport({
     department: departmentFilter || 'ALL',
     salesRevenue,
     cogs,
+    varianceAdjustmentUsd,
     grossProfit,
     grossProfitPct,
     expenseGroups,
@@ -387,5 +428,247 @@ export function computeBalanceSheetReport({
     totalLiabilitiesAndEquity,
     difference,
     isBalanced,
+  };
+}
+
+export interface CashFlowStatementData {
+  dateFrom: string;
+  dateTo: string;
+  department: string;
+  openingCashUsd: number;
+  openingCashInDrawerUsd: number;
+  openingFloatChangeUsd: number;
+  cashSalesUsd: number;
+  ecoCashSalesUsd: number;
+  bankSalesUsd: number;
+  creditSalesUsd: number;
+  totalSalesUsd: number;
+  customerDebtPaidUsd: number;
+  totalCashInUsd: number;
+  supplierPaymentsUsd: number;
+  expensesPaidUsd: number;
+  productionWastageUsd: number;
+  totalCashOutUsd: number;
+  closingCashShouldBeUsd: number;
+  cashCountedUsd: number;
+  hasClosedEod: boolean;
+  differenceUsd: number;
+}
+
+/**
+ * Single source of truth for BOTH the EOD screen AND the Cash Flow Statement.
+ * Ensures `differenceUsd` (Cash Counted - Closing Cash Should Be) is identical across EOD and Cash Flow Statement.
+ */
+export function computeCashFlowStatement({
+  dateFrom,
+  dateTo,
+  departmentFilter = 'ALL',
+  shifts,
+  sales,
+  customerTransactions,
+  grns,
+  supplierTransactions,
+  expenses,
+  productionVariances = [],
+  products = [],
+}: {
+  dateFrom: string;
+  dateTo: string;
+  departmentFilter?: string;
+  shifts: ShiftSession[];
+  sales: Sale[];
+  customerTransactions: CustomerTransaction[];
+  grns: GrnRecord[];
+  supplierTransactions: SupplierTransaction[];
+  expenses: ExpenseRecord[];
+  productionVariances?: ProductionVarianceRecord[];
+  products?: Product[];
+}): CashFlowStatementData {
+  const fromKey = dateFrom || '0000-01-01';
+  const toKey = dateTo || '9999-12-31';
+  const deptClean = (departmentFilter || 'ALL').trim().toLowerCase();
+  const filterByDept = deptClean !== 'all' && deptClean !== '';
+
+  const productDeptMap = new Map<string, string>();
+  products.forEach((p) => {
+    productDeptMap.set(p.id, (p.category || 'Other').trim().toLowerCase());
+  });
+
+  // Shifts in date range (matched by businessDate or local openedAt date)
+  const rangeShifts = shifts.filter((sh) => {
+    const dk = sh.businessDate || toLocalDateKey(sh.openedAt);
+    return dk >= fromKey && dk <= toKey;
+  });
+
+  const openingCashInDrawerUsd = round2(
+    rangeShifts.reduce(
+      (s, sh) => s + (Number(sh.openingCashInDrawerUsd ?? sh.openingFloatUsd) || 0),
+      0
+    )
+  );
+  const openingFloatChangeUsd = round2(
+    rangeShifts.reduce((s, sh) => s + (Number(sh.floatChangeUsd) || 0), 0)
+  );
+  const openingCashUsd = round2(
+    rangeShifts.reduce((s, sh) => s + (Number(sh.openingFloatUsd) || 0), 0)
+  );
+
+  // Sales breakdown
+  let cashSalesUsd = 0;
+  let ecoCashSalesUsd = 0;
+  let bankSalesUsd = 0;
+  let creditSalesUsd = 0;
+  let totalSalesUsd = 0;
+
+  sales.forEach((sale) => {
+    const dk = toLocalDateKey(sale.createdAt);
+    if (dk < fromKey || dk > toKey) return;
+
+    let ratio = 1;
+    if (filterByDept) {
+      const totalItemsVal = sale.items.reduce((s, it) => s + (Number(it.lineTotal) || 0), 0);
+      const deptItemsVal = sale.items.reduce((s, it) => {
+        const d = productDeptMap.get(it.productId) || 'other';
+        return d === deptClean ? s + (Number(it.lineTotal) || 0) : s;
+      }, 0);
+      if (deptItemsVal <= 0) return;
+      ratio = totalItemsVal > 0 ? deptItemsVal / totalItemsVal : 0;
+    }
+
+    totalSalesUsd += (Number(sale.totalUsd) || 0) * ratio;
+    creditSalesUsd += (Number(sale.creditChargedUsd) || 0) * ratio;
+
+    const changeToDeduct = (Number(sale.changeUsd) || 0) * ratio;
+    let changeDeducted = false;
+    sale.tenders.forEach((t) => {
+      if (t.method === 'Credit') return;
+      let amt = (Number(t.amountUsd) || 0) * ratio;
+      if (t.method === 'Cash' && !changeDeducted && changeToDeduct > 0) {
+        amt = Math.max(0, amt - changeToDeduct);
+        changeDeducted = true;
+      }
+      const ch = classifyChannel(t.method);
+      if (ch === 'MOBILE') ecoCashSalesUsd += amt;
+      else if (ch === 'BANK') bankSalesUsd += amt;
+      else cashSalesUsd += amt;
+    });
+  });
+
+  // Customer Debt Paid & Deposit Topups in range
+  let customerDebtPaidUsd = 0;
+  if (!filterByDept) {
+    customerTransactions.forEach((tx) => {
+      const dk = toLocalDateKey(tx.createdAt);
+      if (dk < fromKey || dk > toKey) return;
+      if (tx.type === 'DEBT_PAYMENT' || tx.type === 'DEPOSIT_TOPUP') {
+        customerDebtPaidUsd += Number(tx.amountUsd) || 0;
+      }
+    });
+  }
+
+  cashSalesUsd = round2(cashSalesUsd);
+  ecoCashSalesUsd = round2(ecoCashSalesUsd);
+  bankSalesUsd = round2(bankSalesUsd);
+  creditSalesUsd = round2(creditSalesUsd);
+  totalSalesUsd = round2(totalSalesUsd);
+  customerDebtPaidUsd = round2(customerDebtPaidUsd);
+
+  const totalCashInUsd = round2(
+    cashSalesUsd + ecoCashSalesUsd + bankSalesUsd + customerDebtPaidUsd
+  );
+
+  // Cash OUT: Supplier Payments (GRV paidUsd + Supplier DEBT_PAYMENT)
+  let supplierPaymentsUsd = 0;
+  grns.forEach((g) => {
+    const dk = toLocalDateKey(g.createdAt);
+    if (dk < fromKey || dk > toKey) return;
+    if ((Number(g.paidUsd) || 0) <= 0) return;
+    if (filterByDept) {
+      const totalCost = g.items.reduce((s, it) => s + (Number(it.lineTotalUsd) || 0), 0);
+      const deptCost = g.items.reduce((s, it) => {
+        const d = productDeptMap.get(it.productId) || 'other';
+        return d === deptClean ? s + (Number(it.lineTotalUsd) || 0) : s;
+      }, 0);
+      if (deptCost <= 0) return;
+      const ratio = totalCost > 0 ? deptCost / totalCost : 0;
+      supplierPaymentsUsd += (Number(g.paidUsd) || 0) * ratio;
+    } else {
+      supplierPaymentsUsd += Number(g.paidUsd) || 0;
+    }
+  });
+
+  if (!filterByDept) {
+    supplierTransactions.forEach((tx) => {
+      const dk = toLocalDateKey(tx.createdAt);
+      if (dk < fromKey || dk > toKey) return;
+      if (tx.type === 'DEBT_PAYMENT') {
+        supplierPaymentsUsd += Number(tx.amountUsd) || 0;
+      }
+    });
+  }
+
+  // Cash OUT: Approved Paid Expenses
+  let expensesPaidUsd = 0;
+  expenses.forEach((exp) => {
+    if (!isExpenseActiveInReports(exp)) return;
+    if (exp.isPaid === false) return;
+    const dk = getExpenseDateKey(exp);
+    if (dk < fromKey || dk > toKey) return;
+    if (filterByDept && (exp.category || '').trim().toLowerCase() !== deptClean) return;
+    expensesPaidUsd += Number(exp.amountUsd) || 0;
+  });
+
+  // Cash OUT: Production Wastage / Negative Cost Variances
+  let netProdVarUsd = 0;
+  productionVariances.forEach((pv) => {
+    const dk = toLocalDateKey(pv.createdAt);
+    if (dk < fromKey || dk > toKey) return;
+    const d = (pv.department || productDeptMap.get(pv.productId) || 'other').trim().toLowerCase();
+    if (filterByDept && d !== deptClean) return;
+    netProdVarUsd += Number(pv.costVarianceUsd) || 0;
+  });
+  const productionWastageUsd = round2(Math.max(0, -netProdVarUsd));
+
+  supplierPaymentsUsd = round2(supplierPaymentsUsd);
+  expensesPaidUsd = round2(expensesPaidUsd);
+  const totalCashOutUsd = round2(
+    supplierPaymentsUsd + expensesPaidUsd + productionWastageUsd
+  );
+
+  const closingCashShouldBeUsd = round2(
+    openingCashUsd + totalCashInUsd - totalCashOutUsd
+  );
+
+  const closedShifts = rangeShifts.filter((sh) => sh.status === 'CLOSED');
+  const hasClosedEod = closedShifts.length > 0;
+  const cashCountedUsd = hasClosedEod
+    ? round2(closedShifts.reduce((s, sh) => s + (Number(sh.closingCountedUsd) || 0), 0))
+    : 0;
+  const differenceUsd = hasClosedEod
+    ? round2(cashCountedUsd - closingCashShouldBeUsd)
+    : 0;
+
+  return {
+    dateFrom: fromKey === '0000-01-01' ? '' : fromKey,
+    dateTo: toKey === '9999-12-31' ? '' : toKey,
+    department: departmentFilter || 'ALL',
+    openingCashUsd,
+    openingCashInDrawerUsd,
+    openingFloatChangeUsd,
+    cashSalesUsd,
+    ecoCashSalesUsd,
+    bankSalesUsd,
+    creditSalesUsd,
+    totalSalesUsd,
+    customerDebtPaidUsd,
+    totalCashInUsd,
+    supplierPaymentsUsd,
+    expensesPaidUsd,
+    productionWastageUsd,
+    totalCashOutUsd,
+    closingCashShouldBeUsd,
+    cashCountedUsd,
+    hasClosedEod,
+    differenceUsd,
   };
 }

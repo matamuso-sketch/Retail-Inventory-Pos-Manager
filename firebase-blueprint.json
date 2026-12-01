@@ -18,6 +18,10 @@
         "securityQuestion": { "type": "string", "maxLength": 200 },
         "securityAnswer": { "type": "string", "maxLength": 200 },
         "autoBackupDaily": { "type": "boolean" },
+        "expenseApprovalMode": { "type": "string", "maxLength": 32 },
+        "expenseApprovalLimitUsd": { "type": "number" },
+        "visibleReports": { "type": "array" },
+        "notifications": { "type": "array" },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["shopId", "shopCode", "ownerUid", "shopName", "updatedAt"]
@@ -52,14 +56,15 @@
     },
     "ShopRecord": {
       "title": "ShopRecord",
-      "description": "Retail entity document scoped to a shop workspace.",
+      "description": "Retail entity document scoped to a shop workspace and Shop Code.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
         "shopId": { "type": "string", "maxLength": 128 },
+        "shopCode": { "type": "string", "minLength": 1, "maxLength": 32 },
         "ownerUid": { "type": "string", "maxLength": 128 }
       },
-      "required": ["id", "ownerUid"]
+      "required": ["id", "shopId", "shopCode", "ownerUid"]
     }
   },
   "firestore": {

@@ -1,22 +1,30 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Barcode,
+  Camera,
   CheckCircle2,
   ClipboardCheck,
-  Download,
+  FileDown,
   FileSpreadsheet,
+  FileText,
+  Loader2,
   PackagePlus,
   Search,
+  Share2,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
 import { StockwalkLine, StockwalkReport } from '../../types/retail';
-import { formatUsd, round2 } from '../../utils/packUtils';
+import { ExportResult, isAndroidWebView, shareExportResult } from '../../utils/exportDelivery';
+import { findProductAndUnitByQuery, formatUsd, round2 } from '../../utils/packUtils';
 import {
   downloadAllStockwalkReportsToExcel,
+  downloadStockwalkReportToCsv,
   downloadStockwalkReportToExcel,
 } from '../../utils/excelExport';
+import { downloadStockwalkReportPdf } from '../../utils/pdfExport';
+import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
 
 const ADJUSTMENT_REASONS = [
   'Stock In (Found / Extra)',
@@ -43,6 +51,38 @@ export const StocktakeManagerView: React.FC = () => {
   const [applyToInventory, setApplyToInventory] = useState(true);
   const [selectedReport, setSelectedReport] = useState<StockwalkReport | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
+  const [lastExportedFile, setLastExportedFile] = useState<ExportResult | null>(null);
+
+  const runStocktakeExport = async (key: string, fn: () => ExportResult) => {
+    const webView = isAndroidWebView();
+    setExportingKey(key);
+    setBanner('Generating...');
+    if (!webView) {
+      await new Promise<void>((r) => setTimeout(r, 40));
+    }
+    try {
+      const res = fn();
+      setLastExportedFile(res);
+      if (webView || res.downloadBlocked) {
+        const outcome = await shareExportResult(res);
+        setBanner(
+          outcome.status === 'shared'
+            ? `Report saved & shared (${res.filename})`
+            : outcome.status === 'cancelled'
+            ? `Report saved (${res.filename}) — Tap Share to send via WhatsApp / Gmail / Save to Files.`
+            : outcome.message
+        );
+      } else {
+        setBanner(`Report saved (${res.filename})`);
+      }
+    } catch {
+      setBanner('Export failed. Please try again.');
+    } finally {
+      setExportingKey(null);
+    }
+  };
 
   // Stock Adjustment modal state (moved here from Stockwalk / old Stock Report)
   const [adjOpen, setAdjOpen] = useState(false);
@@ -93,29 +133,40 @@ export const StocktakeManagerView: React.FC = () => {
     };
   }, [products, counts]);
 
-  const handleBarcodeScanKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== 'Enter') return;
-    e.preventDefault();
-    const q = scanQuery.trim().toLowerCase();
+  const applyScannedCodeToStocktake = (rawCode: string, allowSingleFilteredFallback = false) => {
+    const q = rawCode.trim();
     if (!q) return;
 
-    const exact = products.find(
-      (p) =>
-        (p.barcode && p.barcode.toLowerCase() === q) ||
-        (p.sku && p.sku.toLowerCase() === q)
-    );
-    const target = exact || (filteredProducts.length === 1 ? filteredProducts[0] : null);
+    const unitMatch = findProductAndUnitByQuery(products, q);
+    const qLower = q.toLowerCase();
+    const fallbackProd =
+      !unitMatch && allowSingleFilteredFallback
+        ? products.find(
+            (p) =>
+              p.name.toLowerCase().includes(qLower) ||
+              (p.sku && p.sku.toLowerCase().includes(qLower))
+          ) || (filteredProducts.length === 1 ? filteredProducts[0] : null)
+        : null;
+
+    const target = unitMatch?.product || fallbackProd;
+    const delta = unitMatch ? Math.max(1, unitMatch.unit.conversionFactor || 1) : 1;
     if (!target) {
-      setBanner(`No exact barcode or SKU match for "${scanQuery.trim()}".`);
+      setBanner(`No exact barcode or SKU match for "${q}".`);
       return;
     }
 
     setCounts((prev) => {
       const current = prev[target.id] ?? target.stockUnits;
-      return { ...prev, [target.id]: current + 1 };
+      return { ...prev, [target.id]: current + delta };
     });
-    setBanner(`Scanned "${target.name}" (+1 counted).`);
+    setBanner(`Scanned "${target.name}" (+${delta} counted).`);
     setScanQuery('');
+  };
+
+  const handleBarcodeScanKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    applyScannedCodeToStocktake(scanQuery, true);
   };
 
   const handleSaveAudit = (e: React.FormEvent) => {
@@ -207,23 +258,41 @@ export const StocktakeManagerView: React.FC = () => {
             <button
               type="button"
               onClick={() =>
-                downloadAllStockwalkReportsToExcel(stockwalks, shopProfile.shopName)
+                runStocktakeExport('all-xlsx', () =>
+                  downloadAllStockwalkReportsToExcel(stockwalks, shopProfile.shopName)
+                )
               }
               className="h-9 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1.5 cursor-pointer"
             >
-              <FileSpreadsheet className="w-4 h-4" />
-              <span>Download All Excel</span>
+              {exportingKey === 'all-xlsx' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="w-4 h-4" />
+              )}
+              <span>{exportingKey === 'all-xlsx' ? 'Generating...' : 'Download All Excel'}</span>
             </button>
           )}
         </div>
       </div>
 
       {banner && (
-        <div className="bg-emerald-950/60 border border-emerald-700 text-emerald-200 rounded-xl px-3 py-2 text-[12px] flex justify-between items-center gap-2">
+        <div className="bg-emerald-950/60 border border-emerald-700 text-emerald-200 rounded-xl px-3 py-2 text-[12px] flex flex-wrap justify-between items-center gap-2">
           <span>{banner}</span>
-          <button type="button" onClick={() => setBanner(null)} className="font-bold cursor-pointer shrink-0">
-            OK
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {lastExportedFile && (
+              <button
+                type="button"
+                onClick={() => shareExportResult(lastExportedFile)}
+                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Share2 className="w-3 h-3" />
+                <span>Share</span>
+              </button>
+            )}
+            <button type="button" onClick={() => setBanner(null)} className="font-bold cursor-pointer">
+              OK
+            </button>
+          </div>
         </div>
       )}
 
@@ -256,26 +325,36 @@ export const StocktakeManagerView: React.FC = () => {
         </div>
 
         {/* Barcode Scanner / Product Search */}
-        <div className="relative">
-          <Barcode className="w-4 h-4 text-emerald-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={scanQuery}
-            onChange={(e) => setScanQuery(e.target.value)}
-            onKeyDown={handleBarcodeScanKeyDown}
-            placeholder="Scan barcode (+1 count on Enter) or search SKU / product..."
-            className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl pl-9 pr-9 text-[12px] text-white"
-          />
-          {scanQuery && (
-            <button
-              type="button"
-              onClick={() => setScanQuery('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white cursor-pointer"
-              title="Clear search"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <Barcode className="w-4 h-4 text-emerald-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={scanQuery}
+              onChange={(e) => setScanQuery(e.target.value)}
+              onKeyDown={handleBarcodeScanKeyDown}
+              placeholder="Scan barcode or search product..."
+              className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl pl-9 pr-9 text-[12px] text-white"
+            />
+            {scanQuery && (
+              <button
+                type="button"
+                onClick={() => setScanQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white cursor-pointer"
+                title="Clear search"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setScannerOpen(true)}
+            className="min-h-[40px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <Camera className="w-4 h-4" />
+            <span>Scan</span>
+          </button>
         </div>
 
         {/* Live Variance Summary */}
@@ -360,10 +439,13 @@ export const StocktakeManagerView: React.FC = () => {
 
         <button
           type="submit"
-          className="w-full min-h-[42px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          disabled={products.length === 0}
+          className="w-full min-h-[42px] bg-emerald-600 hover:bg-emerald-500 disabled:bg-neutral-800 disabled:text-neutral-400 disabled:cursor-not-allowed text-white rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer"
         >
           <CheckCircle2 className="w-4 h-4" />
-          <span>Complete &amp; Save Stocktake</span>
+          <span>
+            {products.length === 0 ? 'Add 1 product to save' : 'Complete & Save Stocktake'}
+          </span>
         </button>
       </form>
 
@@ -447,9 +529,9 @@ export const StocktakeManagerView: React.FC = () => {
                     {rep.items.length} products
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   <span
-                    className={`font-mono font-bold ${
+                    className={`font-mono font-bold mr-1 ${
                       rep.totalVarianceValueUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'
                     }`}
                   >
@@ -459,12 +541,40 @@ export const StocktakeManagerView: React.FC = () => {
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      downloadStockwalkReportToExcel(rep, shopProfile.shopName);
+                      runStocktakeExport(`pdf-${rep.id}`, () =>
+                        downloadStockwalkReportPdf(rep, shopProfile)
+                      );
                     }}
-                    className="h-8 px-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                    className="h-8 px-2 bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                   >
-                    <Download className="w-3.5 h-3.5" />
+                    <FileDown className="w-3 h-3" />
+                    <span>PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      runStocktakeExport(`xlsx-${rep.id}`, () =>
+                        downloadStockwalkReportToExcel(rep, shopProfile.shopName)
+                      );
+                    }}
+                    className="h-8 px-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3 h-3" />
                     <span>Excel</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      runStocktakeExport(`csv-${rep.id}`, () =>
+                        downloadStockwalkReportToCsv(rep, shopProfile.shopName)
+                      );
+                    }}
+                    className="h-8 px-2 bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-sky-300 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <FileText className="w-3 h-3" />
+                    <span>CSV</span>
                   </button>
                 </div>
               </div>
@@ -652,6 +762,12 @@ export const StocktakeManagerView: React.FC = () => {
           </div>
         </div>
       )}
+      <BarcodeScannerModal
+        isOpen={scannerOpen}
+        title="Scan Stocktake Barcode"
+        onDetected={(code) => applyScannedCodeToStocktake(code, false)}
+        onClose={() => setScannerOpen(false)}
+      />
     </div>
   );
 };

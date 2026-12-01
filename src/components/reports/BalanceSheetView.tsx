@@ -2,18 +2,16 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  Download,
-  FileSpreadsheet,
-  Printer,
   Scale,
   Settings2,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
-import { downloadBalanceSheetToExcel } from '../../utils/excelExport';
+import { downloadBalanceSheetToCsv, downloadBalanceSheetToExcel } from '../../utils/excelExport';
 import { computeBalanceSheetReport } from '../../utils/financialReports';
 import { formatUsd } from '../../utils/packUtils';
 import { downloadBalanceSheetPdf } from '../../utils/pdfExport';
 import { getTodayLocalDateKey } from '../../utils/stockReport';
+import { ReportExportBar } from './ReportExportBar';
 
 interface BalanceSheetViewProps {
   embedded?: boolean;
@@ -111,32 +109,11 @@ export const BalanceSheetView: React.FC<BalanceSheetViewProps> = ({ embedded = f
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl text-[12px] font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>Print</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => downloadBalanceSheetPdf(bs, shopProfile)}
-            className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 text-emerald-300 rounded-xl text-[12px] font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Save as PDF</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => downloadBalanceSheetToExcel(bs, shopProfile.shopName)}
-            className="min-h-[36px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>Save as Excel</span>
-          </button>
-        </div>
+        <ReportExportBar
+          onExportPdf={() => downloadBalanceSheetPdf(bs, shopProfile)}
+          onExportExcel={() => downloadBalanceSheetToExcel(bs, shopProfile.shopName)}
+          onExportCsv={() => downloadBalanceSheetToCsv(bs, shopProfile.shopName)}
+        />
       </div>
 
       {/* Filter Bar & Balance Check */}

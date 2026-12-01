@@ -17,22 +17,32 @@ export type AppTab =
   | 'PARTNERS'
   | 'PROMOTIONS'
   | 'QUOTATIONS'
+  | 'PRODUCTION'
   | 'STOCKTAKE'
   | 'STOCKWALK'
   | 'SHIFTS'
+  | 'EXPENSES'
   | 'REPORTS'
   | 'SYNC'
   | 'SETTINGS';
 
-export type UomUnitType =
-  | 'Units'
-  | 'Packs'
-  | 'KG'
+export type PresetUomUnit =
+  | 'Pcs'
+  | 'Kgs'
   | 'Litres'
+  | 'Grams'
+  | 'Millilitres'
   | 'Metres'
+  | 'Packs'
   | 'Boxes'
-  | 'Cartons'
-  | 'Bags';
+  | 'Each'
+  | 'Bottles'
+  | 'Bags'
+  | 'Units'
+  | 'KG'
+  | 'Cartons';
+
+export type UomUnitType = PresetUomUnit | (string & {});
 
 export interface ProductSellingUnit {
   id: string;
@@ -123,14 +133,14 @@ export const ROLE_DEFINITIONS: Record<UserRole, RolePermissions> = {
     canManageUsers: false,
     canDeleteUsers: false,
     canApprovePromotions: false,
-    canAddExpenses: false,
+    canAddExpenses: true,
     canApproveExpenses: false,
   },
   STOCK_CLERK: {
     label: 'Stock Clerk',
     shortLabel: 'Stock Clerk',
     description:
-      'Products, Orders, GRV, Stocktake, and Suppliers only (no Sales, no Settings, cannot approve discounts/expenses).',
+      'Products, Orders, GRV, Stocktake, Suppliers, and Expense Requests (no Sales, no Settings, cannot approve discounts/expenses).',
     canSellPos: false,
     canManageProducts: true,
     canManageOrders: true,
@@ -144,7 +154,7 @@ export const ROLE_DEFINITIONS: Record<UserRole, RolePermissions> = {
     canManageUsers: false,
     canDeleteUsers: false,
     canApprovePromotions: false,
-    canAddExpenses: false,
+    canAddExpenses: true,
     canApproveExpenses: false,
   },
 };
@@ -170,12 +180,15 @@ export interface ShopProfile {
   currencyRates: Record<CurrencyCode, number>;
   autoBackupDaily: boolean;
   lastAutoBackupAt: string;
+  expenseApprovalMode?: 'ALL' | 'ABOVE_LIMIT';
   expenseApprovalLimitUsd?: number;
   openingCapitalUsd?: number;
   openingCashUsd?: number;
   openingBankUsd?: number;
   openingMobileMoneyUsd?: number;
   drawingsUsd?: number;
+  allowNegativeStock?: boolean;
+  visibleReports?: string[];
 }
 
 export interface StaffUser {
@@ -243,6 +256,8 @@ export interface SaleLineItem {
   unitPrice: number;
   originalUnitPrice?: number;
   promoName?: string;
+  discountType?: 'AMOUNT' | 'PERCENT';
+  discountValue?: number;
   lineDiscountUsd?: number;
   unitCost: number;
   lineTotal: number;
@@ -268,7 +283,10 @@ export interface Sale {
   customerName: string;
   items: SaleLineItem[];
   subtotalUsd: number;
+  cartDiscountType?: 'AMOUNT' | 'PERCENT';
+  cartDiscountValue?: number;
   discountUsd: number;
+  vatUsd?: number;
   totalUsd: number;
   tenders: SaleTender[];
   paidUsd: number;
@@ -278,6 +296,9 @@ export interface Sale {
   profitUsd: number;
   discountApprovedBy?: string;
   discountApprovedById?: string;
+  note?: string;
+  noteEditedBy?: string;
+  noteEditedAt?: string;
   shiftId: string;
   createdAt: string;
 }
@@ -317,12 +338,16 @@ export interface HeldDiscountSale {
   customerName: string;
   items: SaleLineItem[];
   subtotalUsd: number;
+  cartDiscountType?: 'AMOUNT' | 'PERCENT';
+  cartDiscountValue?: number;
   cartDiscountUsd: number;
   totalDiscountUsd: number;
+  vatUsd?: number;
   totalUsd: number;
   tenders: SaleTender[];
   creditChargedUsd: number;
   depositUsedUsd: number;
+  note?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -387,7 +412,13 @@ export interface Customer {
 export interface CustomerTransaction {
   id: string;
   customerId: string;
-  type: 'CREDIT_SALE' | 'DEBT_PAYMENT' | 'DEPOSIT_TOPUP' | 'DEPOSIT_USE';
+  type:
+    | 'CREDIT_SALE'
+    | 'DEBT_PAYMENT'
+    | 'DEPOSIT_TOPUP'
+    | 'DEPOSIT_USE'
+    | 'CREDIT_NOTE'
+    | 'RETURN';
   amountUsd: number;
   method: string;
   reference: string;
@@ -410,7 +441,7 @@ export interface Supplier {
 export interface SupplierTransaction {
   id: string;
   supplierId: string;
-  type: 'GRV_CREDIT' | 'DEBT_PAYMENT' | 'ADJUSTMENT';
+  type: 'GRV_CREDIT' | 'DEBT_PAYMENT' | 'ADJUSTMENT' | 'CREDIT_NOTE' | 'RETURN';
   amountUsd: number;
   method: string;
   reference: string;
@@ -432,6 +463,10 @@ export interface PurchaseOrderLine {
   packCost: number;
   unitCost: number;
   sellingPrice?: number;
+  discountType?: 'AMOUNT' | 'PERCENT';
+  discountValue?: number;
+  lineDiscountUsd?: number;
+  netLineTotalUsd?: number;
   receivedUnits: number;
 }
 
@@ -442,8 +477,13 @@ export interface PurchaseOrder {
   referenceNumber?: string;
   supplierId: string;
   supplierName: string;
-  status: 'DRAFT' | 'SENT' | 'PENDING' | 'PARTIAL' | 'RECEIVED' | 'ORDERED';
+  status: 'DRAFT' | 'SENT' | 'PENDING' | 'PARTIAL' | 'RECEIVED' | 'ORDERED' | 'CANCELLED';
   items: PurchaseOrderLine[];
+  subtotalUsd?: number;
+  discountType?: 'AMOUNT' | 'PERCENT';
+  discountValue?: number;
+  discountUsd?: number;
+  vatUsd?: number;
   totalCostUsd: number;
   notes: string;
   createdBy: string;
@@ -521,26 +561,107 @@ export interface StockAdjustment {
   unitCost: number;
   valueUsd: number;
   reason: string;
+  source?: 'MANUAL' | 'PRODUCTION' | 'STOCKTAKE';
+  batchId?: string;
+  recordedBy: string;
+  createdAt: string;
+}
+
+export interface ProductionIngredient {
+  productId: string;
+  productName: string;
+  baseUnit: UomUnitType;
+  qtyPerUnit: number;
+  unitCostAtSave: number;
+}
+
+export interface ProductionRecipe {
+  id: string;
+  name: string;
+  finishedProductId: string;
+  department: string;
+  sellPrice: number;
+  standardUnitCost: number;
+  ingredients: ProductionIngredient[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProductionBatch {
+  id: string;
+  recipeId: string;
+  recipeName: string;
+  finishedProductId: string;
+  finishedProductName: string;
+  department: string;
+  qtyMade: number;
+  standardUnitCost: number;
+  actualUnitCost: number;
+  totalStandardCostUsd: number;
+  totalActualCostUsd: number;
+  varianceCostUsd: number;
+  sellPriceAtProduction: number;
+  priceScope?: 'THIS_BATCH' | 'ALL_STOCK';
+  ingredientsUsed: Array<{
+    productId: string;
+    productName: string;
+    department: string;
+    qtyUsed: number;
+    unitCost: number;
+    totalCostUsd: number;
+  }>;
+  madeBy: string;
+  createdAt: string;
+}
+
+export type ProductionVarianceReason =
+  | 'Production Variance'
+  | 'Wastage'
+  | 'Breakage'
+  | 'Spillage'
+  | 'Theft'
+  | 'Extra Used'
+  | 'Counting Error';
+
+export interface ProductionVarianceRecord {
+  id: string;
+  batchId?: string;
+  recipeName?: string;
+  productId: string;
+  productName: string;
+  department: string;
+  subDepartment?: string;
+  qtyVariance: number;
+  costVarianceUsd: number;
+  reason: ProductionVarianceReason;
+  notes?: string;
   recordedBy: string;
   createdAt: string;
 }
 
 export interface ShiftSession {
   id: string;
+  businessDate?: string;
   cashierId: string;
   cashierName: string;
   openedAt: string;
   closedAt: string;
+  closedBy?: string;
+  openingCashInDrawerUsd?: number;
+  floatChangeUsd?: number;
   openingFloatUsd: number;
   closingCountedUsd: number;
   expectedCashUsd: number;
+  expectedClosingCashUsd?: number;
+  shortageReason?: string;
   salesCount: number;
   salesTotalUsd: number;
   status: 'OPEN' | 'CLOSED';
 }
 
 export type ExpensePaymentMethod = PaymentMethod | 'Bank' | 'Mobile Money';
-export type ExpenseApprovalStatus = 'APPROVED' | 'PENDING' | 'REJECTED';
+export type ExpenseApprovalStatus = 'APPROVED' | 'PENDING' | 'REJECTED' | 'VOIDED';
 
 export interface ExpenseCode {
   id: string;
@@ -570,11 +691,37 @@ export interface ExpenseRecord {
   approvedBy?: string;
   approvedById?: string;
   approvedAt?: string;
+  rejectedBy?: string;
+  rejectedById?: string;
+  rejectedAt?: string;
   rejectionReason?: string;
+  voidedBy?: string;
+  voidedById?: string;
+  voidedAt?: string;
+  voidReason?: string;
   recordedBy: string;
   recordedById?: string;
   createdAt: string;
   updatedAt?: string;
+}
+
+export type AppNotificationType =
+  | 'EXPENSE_REQUEST'
+  | 'EXPENSE_APPROVED'
+  | 'EXPENSE_REJECTED'
+  | 'EXPENSE_VOIDED';
+
+export interface AppNotification {
+  id: string;
+  type: AppNotificationType;
+  title: string;
+  message: string;
+  expenseId?: string;
+  targetUserIds?: string[];
+  forApprovers?: boolean;
+  readByUserIds: string[];
+  createdByName?: string;
+  createdAt: string;
 }
 
 export interface PendingSyncItem {
@@ -597,6 +744,9 @@ export interface PendingSyncItem {
     | 'PROMOTION'
     | 'QUOTATION'
     | 'HELD_SALE'
+    | 'RECIPE'
+    | 'PRODUCTION'
+    | 'VARIANCE'
     | 'USER'
     | 'SHOP';
   entityId: string;

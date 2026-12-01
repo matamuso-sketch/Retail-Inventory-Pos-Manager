@@ -2,6 +2,7 @@ import {
   Customer,
   CustomerTransaction,
   GrnRecord,
+  Product,
   Sale,
   Supplier,
   SupplierTransaction,
@@ -18,6 +19,7 @@ export interface BalanceLedgerLine {
   type: string;
   reference: string;
   description: string;
+  note?: string;
   inAmount: number;
   outAmount: number;
   runningBalance: number;
@@ -67,6 +69,7 @@ interface RawLedgerEvent {
   type: string;
   reference: string;
   description: string;
+  note?: string;
   inAmount: number;
   outAmount: number;
 }
@@ -74,16 +77,29 @@ interface RawLedgerEvent {
 function buildCustomerEvents(
   customer: Customer,
   sales: Sale[],
-  customerTransactions: CustomerTransaction[]
+  customerTransactions: CustomerTransaction[],
+  deptFilterClean?: string,
+  productDeptMap?: Map<string, string>
 ): RawLedgerEvent[] {
   const events: RawLedgerEvent[] = [];
   const custSales = sales.filter((s) => s.customerId === customer.id);
   const saleReceiptRefs = new Set(custSales.map((s) => s.receiptNumber));
 
   custSales.forEach((s) => {
-    const total = round2(Number(s.totalUsd) || 0);
-    const credit = round2(Number(s.creditChargedUsd) || 0);
-    const depUsed = round2(Number(s.depositUsedUsd) || 0);
+    let ratio = 1;
+    if (deptFilterClean && deptFilterClean !== 'all' && productDeptMap) {
+      const totalItems = s.items.reduce((sum, it) => sum + (Number(it.lineTotal) || 0), 0);
+      const deptItems = s.items.reduce((sum, it) => {
+        const d = productDeptMap.get(it.productId) || 'other';
+        return d === deptFilterClean ? sum + (Number(it.lineTotal) || 0) : sum;
+      }, 0);
+      if (deptItems <= 0) return;
+      ratio = totalItems > 0 ? deptItems / totalItems : 0;
+    }
+
+    const total = round2((Number(s.totalUsd) || 0) * ratio);
+    const credit = round2((Number(s.creditChargedUsd) || 0) * ratio);
+    const depUsed = round2((Number(s.depositUsedUsd) || 0) * ratio);
     const cashPaidAtSale = round2(Math.max(0, total - credit - depUsed));
 
     events.push({
@@ -93,6 +109,7 @@ function buildCustomerEvents(
       type: credit > 0 ? 'Credit Sale / Invoice' : 'Sale / Invoice',
       reference: s.receiptNumber,
       description: `${s.items.length} item(s) · ${s.cashierName}`,
+      note: s.note?.trim() || undefined,
       inAmount: total,
       outAmount: cashPaidAtSale,
     });
@@ -117,9 +134,20 @@ function buildCustomerEvents(
           dateKey: toLocalDateKey(tx.createdAt),
           type: 'Payment Received',
           reference: tx.reference || tx.method,
-          description: tx.note || `Debt payment (${tx.method})`,
+          description: tx.note || `Payment received (${tx.method})`,
           inAmount: 0,
-          outAmount: round2(Number(tx.amountUsd) || 0),
+          outAmount: round2(Math.abs(Number(tx.amountUsd) || 0)),
+        });
+      } else if (tx.type === 'CREDIT_NOTE' || tx.type === 'RETURN') {
+        events.push({
+          id: `ctx-${tx.id}`,
+          createdAt: tx.createdAt,
+          dateKey: toLocalDateKey(tx.createdAt),
+          type: 'Credit Note / Return',
+          reference: tx.reference || tx.method,
+          description: tx.note || `Credit note / return (${tx.method || 'Account'})`,
+          inAmount: 0,
+          outAmount: round2(Math.abs(Number(tx.amountUsd) || 0)),
         });
       } else if (tx.type === 'DEPOSIT_TOPUP') {
         events.push({
@@ -130,7 +158,7 @@ function buildCustomerEvents(
           reference: tx.reference || tx.method,
           description: tx.note || `Deposit top-up (${tx.method})`,
           inAmount: 0,
-          outAmount: round2(Number(tx.amountUsd) || 0),
+          outAmount: round2(Math.abs(Number(tx.amountUsd) || 0)),
         });
       } else if (tx.type === 'CREDIT_SALE') {
         events.push({
@@ -164,20 +192,33 @@ function buildCustomerEvents(
 function buildSupplierEvents(
   supplier: Supplier,
   grns: GrnRecord[],
-  supplierTransactions: SupplierTransaction[]
+  supplierTransactions: SupplierTransaction[],
+  deptFilterClean?: string,
+  productDeptMap?: Map<string, string>
 ): RawLedgerEvent[] {
   const events: RawLedgerEvent[] = [];
 
   grns
     .filter((g) => g.supplierId === supplier.id)
     .forEach((g) => {
-      const total = round2(Number(g.totalCostUsd) || 0);
-      const paidAtGrn = round2(Number(g.paidUsd) || 0);
+      let ratio = 1;
+      if (deptFilterClean && deptFilterClean !== 'all' && productDeptMap) {
+        const totalCost = g.items.reduce((sum, it) => sum + (Number(it.lineTotalUsd) || 0), 0);
+        const deptCost = g.items.reduce((sum, it) => {
+          const d = productDeptMap.get(it.productId) || 'other';
+          return d === deptFilterClean ? sum + (Number(it.lineTotalUsd) || 0) : sum;
+        }, 0);
+        if (deptCost <= 0) return;
+        ratio = totalCost > 0 ? deptCost / totalCost : 0;
+      }
+
+      const total = round2((Number(g.totalCostUsd) || 0) * ratio);
+      const paidAtGrn = round2((Number(g.paidUsd) || 0) * ratio);
       events.push({
         id: `grn-${g.id}`,
         createdAt: g.createdAt,
         dateKey: toLocalDateKey(g.createdAt),
-        type: 'GRV / Invoice',
+        type: 'GRV / Purchase',
         reference: g.invoiceNumber || g.paymentReference || g.grnNumber,
         description: `${g.grnNumber} (${g.items.length} lines · ${g.paymentType})`,
         inAmount: total,
@@ -197,11 +238,22 @@ function buildSupplierEvents(
           id: `stx-${tx.id}`,
           createdAt: tx.createdAt,
           dateKey: toLocalDateKey(tx.createdAt),
-          type: 'Supplier Payment',
+          type: 'Payment Made',
           reference: tx.reference || tx.method,
-          description: tx.note || `Payment (${tx.method})`,
+          description: tx.note || `Payment made (${tx.method})`,
           inAmount: 0,
-          outAmount: round2(Number(tx.amountUsd) || 0),
+          outAmount: round2(Math.abs(Number(tx.amountUsd) || 0)),
+        });
+      } else if (tx.type === 'CREDIT_NOTE' || tx.type === 'RETURN') {
+        events.push({
+          id: `stx-${tx.id}`,
+          createdAt: tx.createdAt,
+          dateKey: toLocalDateKey(tx.createdAt),
+          type: 'Credit Note / Return',
+          reference: tx.reference || tx.method,
+          description: tx.note || `Supplier credit note / return`,
+          inAmount: 0,
+          outAmount: round2(Math.abs(Number(tx.amountUsd) || 0)),
         });
       } else {
         const amt = round2(Number(tx.amountUsd) || 0);
@@ -209,9 +261,9 @@ function buildSupplierEvents(
           id: `stx-${tx.id}`,
           createdAt: tx.createdAt,
           dateKey: toLocalDateKey(tx.createdAt),
-          type: 'Adjustment',
+          type: amt < 0 ? 'Credit Note / Return' : 'Adjustment',
           reference: tx.reference || tx.method,
-          description: tx.note || 'Balance adjustment',
+          description: tx.note || (amt < 0 ? 'Credit note / balance adjustment' : 'Balance adjustment'),
           inAmount: amt >= 0 ? amt : 0,
           outAmount: amt < 0 ? Math.abs(amt) : 0,
         });
@@ -262,6 +314,7 @@ function computeEntityPeriod(
         type: ev.type,
         reference: ev.reference,
         description: ev.description,
+        note: ev.note,
         inAmount: ev.inAmount,
         outAmount: ev.outAmount,
         runningBalance: running,
@@ -289,6 +342,8 @@ export function computeIndividualBalanceReport({
   customerTransactions,
   grns,
   supplierTransactions,
+  products = [],
+  departmentFilter = 'ALL',
   dateFrom,
   dateTo,
 }: {
@@ -300,14 +355,29 @@ export function computeIndividualBalanceReport({
   customerTransactions: CustomerTransaction[];
   grns: GrnRecord[];
   supplierTransactions: SupplierTransaction[];
+  products?: Product[];
+  departmentFilter?: string;
   dateFrom: string;
   dateTo: string;
 }): IndividualBalanceReport | null {
+  const deptClean = (departmentFilter || 'ALL').trim().toLowerCase();
+  const prodDeptMap = new Map<string, string>();
+  products.forEach((p) => prodDeptMap.set(p.id, (p.category || 'Other').trim().toLowerCase()));
+
   if (entityType === 'CUSTOMER') {
     const cust = customers.find((c) => c.id === entityId);
     if (!cust) return null;
-    const events = buildCustomerEvents(cust, sales, customerTransactions);
-    const liveNet = round2(cust.balanceOwedUsd - cust.advanceDepositUsd);
+    const events = buildCustomerEvents(
+      cust,
+      sales,
+      customerTransactions,
+      deptClean,
+      prodDeptMap
+    );
+    const liveNet =
+      deptClean !== 'all'
+        ? round2(events.reduce((s, e) => s + e.inAmount - e.outAmount, 0))
+        : round2(cust.balanceOwedUsd - cust.advanceDepositUsd);
     const res = computeEntityPeriod(events, liveNet, dateFrom, dateTo);
     return {
       entityType,
@@ -322,7 +392,7 @@ export function computeIndividualBalanceReport({
 
   const supp = suppliers.find((s) => s.id === entityId);
   if (!supp) return null;
-  const events = buildSupplierEvents(supp, grns, supplierTransactions);
+  const events = buildSupplierEvents(supp, grns, supplierTransactions, deptClean, prodDeptMap);
   const allNet = round2(events.reduce((sum, ev) => sum + ev.inAmount - ev.outAmount, 0));
   const res = computeEntityPeriod(events, Math.max(0, allNet), dateFrom, dateTo);
   return {
@@ -344,6 +414,8 @@ export function computeSummarisedBalanceReport({
   customerTransactions,
   grns,
   supplierTransactions,
+  products = [],
+  departmentFilter = 'ALL',
   dateFrom,
   dateTo,
 }: {
@@ -354,41 +426,68 @@ export function computeSummarisedBalanceReport({
   customerTransactions: CustomerTransaction[];
   grns: GrnRecord[];
   supplierTransactions: SupplierTransaction[];
+  products?: Product[];
+  departmentFilter?: string;
   dateFrom: string;
   dateTo: string;
 }): SummarisedBalanceReport {
+  const deptClean = (departmentFilter || 'ALL').trim().toLowerCase();
+  const prodDeptMap = new Map<string, string>();
+  products.forEach((p) => prodDeptMap.set(p.id, (p.category || 'Other').trim().toLowerCase()));
+
   const rows: SummarisedBalanceRow[] =
     entityType === 'CUSTOMER'
-      ? customers.map((cust) => {
-          const events = buildCustomerEvents(cust, sales, customerTransactions);
-          const liveNet = round2(cust.balanceOwedUsd - cust.advanceDepositUsd);
-          const res = computeEntityPeriod(events, liveNet, dateFrom, dateTo);
-          return {
-            entityId: cust.id,
-            entityName: cust.name,
-            phone: cust.phone,
-            openingBalance: res.openingBalance,
-            totalIn: res.totalIn,
-            totalOut: res.totalOut,
-            closingBalance: res.closingBalance,
-          };
-        })
-      : suppliers.map((supp) => {
-          const events = buildSupplierEvents(supp, grns, supplierTransactions);
-          const allNet = round2(
-            events.reduce((sum, ev) => sum + ev.inAmount - ev.outAmount, 0)
-          );
-          const res = computeEntityPeriod(events, Math.max(0, allNet), dateFrom, dateTo);
-          return {
-            entityId: supp.id,
-            entityName: supp.name,
-            phone: supp.phone,
-            openingBalance: res.openingBalance,
-            totalIn: res.totalIn,
-            totalOut: res.totalOut,
-            closingBalance: res.closingBalance,
-          };
-        });
+      ? customers
+          .map((cust) => {
+            const events = buildCustomerEvents(
+              cust,
+              sales,
+              customerTransactions,
+              deptClean,
+              prodDeptMap
+            );
+            if (deptClean !== 'all' && events.length === 0) return null;
+            const liveNet =
+              deptClean !== 'all'
+                ? round2(events.reduce((s, e) => s + e.inAmount - e.outAmount, 0))
+                : round2(cust.balanceOwedUsd - cust.advanceDepositUsd);
+            const res = computeEntityPeriod(events, liveNet, dateFrom, dateTo);
+            return {
+              entityId: cust.id,
+              entityName: cust.name,
+              phone: cust.phone,
+              openingBalance: res.openingBalance,
+              totalIn: res.totalIn,
+              totalOut: res.totalOut,
+              closingBalance: res.closingBalance,
+            };
+          })
+          .filter((r): r is SummarisedBalanceRow => Boolean(r))
+      : suppliers
+          .map((supp) => {
+            const events = buildSupplierEvents(
+              supp,
+              grns,
+              supplierTransactions,
+              deptClean,
+              prodDeptMap
+            );
+            if (deptClean !== 'all' && events.length === 0) return null;
+            const allNet = round2(
+              events.reduce((sum, ev) => sum + ev.inAmount - ev.outAmount, 0)
+            );
+            const res = computeEntityPeriod(events, Math.max(0, allNet), dateFrom, dateTo);
+            return {
+              entityId: supp.id,
+              entityName: supp.name,
+              phone: supp.phone,
+              openingBalance: res.openingBalance,
+              totalIn: res.totalIn,
+              totalOut: res.totalOut,
+              closingBalance: res.closingBalance,
+            };
+          })
+          .filter((r): r is SummarisedBalanceRow => Boolean(r));
 
   rows.sort((a, b) => a.entityName.localeCompare(b.entityName));
 

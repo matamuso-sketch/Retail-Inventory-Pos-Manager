@@ -1,11 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Barcode,
   CheckCircle2,
-  FileDown,
-  FileSpreadsheet,
-  Plus,
-  Printer,
+  Search,
   Trash2,
   Truck,
   X,
@@ -19,27 +17,59 @@ import {
   formatUsd,
   getOrderGrvUnitOptions,
   isDecimalUom,
+  normalizeUomDisplay,
   round2,
   round4,
   roundQtyForUom,
 } from '../../utils/packUtils';
-import { downloadOrderPdf, getPoStatusLabel } from '../../utils/pdfExport';
-import { toLocalDateKey } from '../../utils/stockReport';
 import {
-  EMPTY_SEARCH_FILTERS,
-  PaginationBar,
-  SearchFilterState,
-  SearchPanel,
-} from '../common/SearchPanel';
+  computeLineDiscount,
+  computeTotalDiscount,
+  DiscountType,
+  formatDiscountTag,
+} from '../../utils/discountUtils';
+import { downloadOrderPdf, getPoStatusLabel } from '../../utils/pdfExport';
+import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
+import { FixedTotalsBar } from '../common/FixedTotalsBar';
+import { PaginationBar } from '../common/SearchPanel';
 import { ProductModal } from '../inventory/ProductModal';
+import { ReportExportBar } from '../reports/ReportExportBar';
 
 const PAGE_SIZE = 10;
+
+interface EditableOrderLine extends PurchaseOrderLine {
+  qtyInput: string;
+  costInput: string;
+  sellingInput: string;
+  discountType: DiscountType;
+  discountInput: string;
+}
+
+const PO_LAST_DISC_KEY = 'muso_po_last_discount_type';
+
+function readRememberedOrderDiscountType(): DiscountType {
+  try {
+    return sessionStorage.getItem(PO_LAST_DISC_KEY) === 'AMOUNT' ? 'AMOUNT' : 'PERCENT';
+  } catch {
+    return 'PERCENT';
+  }
+}
+
+type PoStatusChip = 'ALL' | 'DRAFT' | 'SENT' | 'PARTIAL' | 'RECEIVED' | 'CANCELLED';
+
+const PO_STATUS_CHIPS: { value: PoStatusChip; label: string }[] = [
+  { value: 'ALL', label: 'All' },
+  { value: 'DRAFT', label: 'Draft' },
+  { value: 'SENT', label: 'Sent' },
+  { value: 'PARTIAL', label: 'Partially Received' },
+  { value: 'RECEIVED', label: 'Received' },
+  { value: 'CANCELLED', label: 'Cancelled' },
+];
 
 export const PurchaseOrdersView: React.FC = () => {
   const {
     products,
     suppliers,
-    departments,
     purchaseOrders,
     shopProfile,
     addProduct,
@@ -50,23 +80,42 @@ export const PurchaseOrdersView: React.FC = () => {
   } = useRetail();
 
   const [supplierId, setSupplierId] = useState('');
-  const [invoiceNumber, setInvoiceNumber] = useState('');
-  const [referenceNumber, setReferenceNumber] = useState('');
-  const [orderStatus, setOrderStatus] = useState<'DRAFT' | 'SENT' | 'PENDING'>('PENDING');
+  const [supplierDocRef, setSupplierDocRef] = useState('');
+  const [orderStatus, setOrderStatus] = useState<'DRAFT' | 'SENT'>('DRAFT');
   const [notes, setNotes] = useState('');
   const [selectedProdId, setSelectedProdId] = useState('');
   const [selectedUnitId, setSelectedUnitId] = useState('');
   const [qtyPacks, setQtyPacks] = useState('1');
   const [packCostInput, setPackCostInput] = useState('');
-  const [lines, setLines] = useState<PurchaseOrderLine[]>([]);
+  const [sellingPriceInput, setSellingPriceInput] = useState('');
+  const [lines, setLines] = useState<EditableOrderLine[]>([]);
   const [isNewProdOpen, setIsNewProdOpen] = useState(false);
+  const [newProdInitialBarcode, setNewProdInitialBarcode] = useState('');
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [notFoundBarcode, setNotFoundBarcode] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [limitUpgradePrompt, setLimitUpgradePrompt] = useState<string | null>(null);
+  const [lastDiscountType, setLastDiscountType] = useState<DiscountType>(
+    readRememberedOrderDiscountType
+  );
+  const [orderDiscountType, setOrderDiscountType] = useState<DiscountType>(
+    readRememberedOrderDiscountType
+  );
+  const [orderDiscountInput, setOrderDiscountInput] = useState('');
 
-  // Search Panel state (no full list on load)
-  const [draftFilters, setDraftFilters] = useState<SearchFilterState>(EMPTY_SEARCH_FILTERS);
-  const [appliedFilters, setAppliedFilters] = useState<SearchFilterState | null>(null);
+  const updatePreferredDiscountType = (next: DiscountType) => {
+    setLastDiscountType(next);
+    try {
+      sessionStorage.setItem(PO_LAST_DISC_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Live filter: Search + Status chips only (no Department filter)
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<PoStatusChip>('ALL');
   const [page, setPage] = useState(1);
 
   // Detail modal for Print / PDF / Excel
@@ -78,40 +127,13 @@ export const PurchaseOrdersView: React.FC = () => {
     return map;
   }, [products]);
 
-  const departmentOptions = useMemo(() => {
-    const set = new Set<string>();
-    departments.forEach((d) => {
-      if (d.name.trim()) set.add(d.name.trim());
-    });
-    products.forEach((p) => {
-      if (p.category.trim()) set.add(p.category.trim());
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [departments, products]);
-
   const filteredOrders = useMemo(() => {
-    if (!appliedFilters) return [];
-    const q = appliedFilters.query.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     return purchaseOrders.filter((po) => {
-      const dateKey = toLocalDateKey(po.createdAt);
-      if (appliedFilters.dateFrom && dateKey < appliedFilters.dateFrom) return false;
-      if (appliedFilters.dateTo && dateKey > appliedFilters.dateTo) return false;
-
-      if (appliedFilters.status !== 'ALL') {
-        const normalizedStatus = po.status === 'ORDERED' ? 'PENDING' : po.status;
-        if (normalizedStatus !== appliedFilters.status) return false;
-      }
-
-      if (appliedFilters.partyId !== 'ALL' && po.supplierId !== appliedFilters.partyId) {
-        return false;
-      }
-
-      if (appliedFilters.department !== 'ALL') {
-        const hasDept = po.items.some(
-          (it) =>
-            (productMap.get(it.productId)?.category || '').trim() === appliedFilters.department
-        );
-        if (!hasDept) return false;
+      if (statusFilter !== 'ALL') {
+        const normalizedStatus =
+          po.status === 'ORDERED' || po.status === 'PENDING' ? 'SENT' : po.status;
+        if (normalizedStatus !== statusFilter) return false;
       }
 
       if (q) {
@@ -130,20 +152,21 @@ export const PurchaseOrdersView: React.FC = () => {
 
       return true;
     });
-  }, [appliedFilters, purchaseOrders, productMap]);
+  }, [searchQuery, statusFilter, purchaseOrders]);
 
   const pagedOrders = useMemo(() => {
     const start = (page - 1) * PAGE_SIZE;
     return filteredOrders.slice(start, start + PAGE_SIZE);
   }, [filteredOrders, page]);
 
-  const handleOpenNewProduct = () => {
+  const handleOpenNewProduct = (prefillBarcode = '') => {
     const limit = checkProductLimit();
     if (!limit.allowed) {
       setLimitUpgradePrompt(limit.upgradeMessage || 'Product limit reached.');
       return;
     }
     setLimitUpgradePrompt(null);
+    setNewProdInitialBarcode(prefillBarcode);
     setIsNewProdOpen(true);
   };
 
@@ -151,7 +174,8 @@ export const PurchaseOrdersView: React.FC = () => {
     prod: Product,
     qtyInUnit: number,
     customUnitCost?: number,
-    unitIdOverride?: string
+    unitIdOverride?: string,
+    customSellingPrice?: number
   ) => {
     const unitOptions = getOrderGrvUnitOptions(prod);
     const chosenUnit =
@@ -173,6 +197,11 @@ export const PurchaseOrdersView: React.FC = () => {
       customUnitCost !== undefined && customUnitCost >= 0 ? customUnitCost : defaultCostForUnit
     );
     const baseUnitCost = round4(unitOrderCost / factor);
+    const resolvedSellingPrice = round2(
+      customSellingPrice !== undefined && Number.isFinite(customSellingPrice) && customSellingPrice >= 0
+        ? customSellingPrice
+        : Number(prod.sellingPrice) || 0
+    );
 
     setLines((prev) => [
       ...prev,
@@ -187,8 +216,13 @@ export const PurchaseOrdersView: React.FC = () => {
         displayQty: safeDisplayQty,
         packCost: unitOrderCost,
         unitCost: baseUnitCost,
-        sellingPrice: round2(Number(prod.sellingPrice) || 0),
+        sellingPrice: resolvedSellingPrice,
         receivedUnits: 0,
+        qtyInput: String(safeDisplayQty),
+        costInput: String(unitOrderCost),
+        sellingInput: String(resolvedSellingPrice),
+        discountType: lastDiscountType,
+        discountInput: '',
       },
     ]);
   };
@@ -196,47 +230,237 @@ export const PurchaseOrdersView: React.FC = () => {
   const handleAddSelected = () => {
     const prod = products.find((p) => p.id === selectedProdId);
     if (!prod) return;
-    const customCost = packCostInput ? Number(packCostInput) : undefined;
-    addProductLine(prod, Number(qtyPacks) || 1, customCost, selectedUnitId);
+    const customCost = packCostInput !== '' ? Number(packCostInput) : undefined;
+    const customSelling = sellingPriceInput !== '' ? Number(sellingPriceInput) : undefined;
+    addProductLine(prod, Number(qtyPacks) || 1, customCost, selectedUnitId, customSelling);
     setSelectedProdId('');
     setSelectedUnitId('');
     setQtyPacks('1');
     setPackCostInput('');
+    setSellingPriceInput('');
   };
 
-  const handleSubmitPo = (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-    if (lines.length === 0) {
-      setFormError('Add at least one product to the Purchase Order.');
+  const handleBarcodeDetected = (code: string) => {
+    const clean = code.trim();
+    if (!clean) return;
+    const found = products.find(
+      (p) =>
+        (p.barcode && p.barcode.toLowerCase() === clean.toLowerCase()) ||
+        (p.sku && p.sku.toLowerCase() === clean.toLowerCase())
+    );
+    if (!found) {
+      setNotFoundBarcode(clean);
       return;
     }
+    const opts = getOrderGrvUnitOptions(found);
+    const defUnit = opts.find((u) => u.unitName === 'Packs') || opts[0];
+    const defCost =
+      defUnit && defUnit.conversionFactor === found.packSize && found.packCost > 0
+        ? found.packCost
+        : round2(found.unitCost * (defUnit?.conversionFactor || 1));
+    addProductLine(found, 1, defCost, defUnit?.id, found.sellingPrice);
+    setBanner(`Scanned & added "${found.name}" to order.`);
+  };
+
+  const updateLineQty = (idx: number, rawQty: string) => {
+    setLines((prev) =>
+      prev.map((l, i) => {
+        if (i !== idx) return l;
+        const prod = productMap.get(l.productId);
+        const unitLabel = l.unitName || 'Packs';
+        const allowsDec = isDecimalUom(unitLabel);
+        if (
+          rawQty === '' ||
+          (allowsDec && (rawQty.endsWith('.') || rawQty === '0'))
+        ) {
+          return { ...l, qtyInput: rawQty };
+        }
+        const parsed = Number(rawQty);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          return { ...l, qtyInput: rawQty };
+        }
+        const displayQty = allowsDec
+          ? Math.max(0.01, Math.round(parsed * 1000) / 1000)
+          : Math.max(1, Math.round(parsed));
+        const factor = Math.max(0.001, Number(l.conversionFactor || l.packSize) || 1);
+        return {
+          ...l,
+          qtyInput: allowsDec ? rawQty : String(displayQty),
+          qtyPacks: displayQty,
+          displayQty,
+          qtyUnits: roundQtyForUom(displayQty * factor, prod?.baseUnit),
+        };
+      })
+    );
+  };
+
+  const updateLineCost = (idx: number, rawCost: string) => {
+    setLines((prev) =>
+      prev.map((l, i) => {
+        if (i !== idx) return l;
+        if (rawCost === '') {
+          return { ...l, costInput: '' };
+        }
+        const parsed = Number(rawCost);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          return { ...l, costInput: rawCost };
+        }
+        const nextPackCost = round2(parsed);
+        const factor = Math.max(0.001, Number(l.conversionFactor || l.packSize) || 1);
+        return {
+          ...l,
+          costInput: rawCost,
+          packCost: nextPackCost,
+          unitCost: round4(nextPackCost / factor),
+        };
+      })
+    );
+  };
+
+  const updateLineSellingPrice = (idx: number, rawSelling: string) => {
+    setLines((prev) =>
+      prev.map((l, i) => {
+        if (i !== idx) return l;
+        if (rawSelling === '') {
+          return { ...l, sellingInput: '' };
+        }
+        const parsed = Number(rawSelling);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          return { ...l, sellingInput: rawSelling };
+        }
+        return {
+          ...l,
+          sellingInput: rawSelling,
+          sellingPrice: round2(parsed),
+        };
+      })
+    );
+  };
+
+  const computedLines = useMemo(
+    () =>
+      lines.map((l) => {
+        const grossTotal = round2(l.qtyPacks * l.packCost);
+        const rawVal = l.discountInput.trim() === '' ? 0 : Number(l.discountInput);
+        const discountResult = computeLineDiscount(grossTotal, l.discountType, rawVal);
+        const netLineTotal = discountResult.netTotal;
+        const effectiveUnitCost =
+          l.qtyUnits > 0 ? round4(netLineTotal / l.qtyUnits) : l.unitCost;
+        return {
+          ...l,
+          grossTotal,
+          rawDiscountValue: rawVal,
+          discountResult,
+          lineDiscountUsd: discountResult.discountUsd,
+          netLineTotal,
+          effectiveUnitCost,
+        };
+      }),
+    [lines]
+  );
+
+  const subtotalAfterLineDiscounts = round2(
+    computedLines.reduce((s, l) => s + l.netLineTotal, 0)
+  );
+  const rawOrderDiscountVal =
+    orderDiscountInput.trim() === '' ? 0 : Number(orderDiscountInput);
+  const orderDiscountResult = computeTotalDiscount(
+    subtotalAfterLineDiscounts,
+    orderDiscountType,
+    rawOrderDiscountVal
+  );
+  const orderDiscountUsd = orderDiscountResult.discountUsd;
+  const orderVatUsd = 0;
+  const draftTotal = round2(orderDiscountResult.netTotal + orderVatUsd);
+
+  const lineDiscountValidationError =
+    computedLines.find((r) => !r.discountResult.valid)?.discountResult.error || null;
+  const orderDiscountValidationError = !orderDiscountResult.valid
+    ? orderDiscountResult.error || 'Invalid order discount.'
+    : null;
+  const discountValidationError =
+    lineDiscountValidationError || orderDiscountValidationError || null;
+
+  const orderDiscountDisplayValue = useMemo(() => {
+    if (orderDiscountUsd <= 0) return formatUsd(0);
+    if (orderDiscountType === 'PERCENT' && rawOrderDiscountVal > 0) {
+      return `${formatDiscountTag('PERCENT', rawOrderDiscountVal, orderDiscountUsd)} (-${formatUsd(
+        orderDiscountUsd
+      )})`;
+    }
+    return `-${formatUsd(orderDiscountUsd)}`;
+  }, [orderDiscountUsd, orderDiscountType, rawOrderDiscountVal]);
+
+  const handleSubmitPo = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setFormError(null);
+    if (lines.length === 0) {
+      setFormError('Add 1 product to save');
+      return;
+    }
+    if (discountValidationError) {
+      setFormError(discountValidationError);
+      return;
+    }
+    const cleanItems: PurchaseOrderLine[] = computedLines.map((row) => {
+      const {
+        qtyInput: _q,
+        costInput: _c,
+        sellingInput: _s,
+        discountType: rowDiscType,
+        discountInput: _di,
+        grossTotal: _gt,
+        rawDiscountValue,
+        discountResult: _dr,
+        lineDiscountUsd: _ld,
+        netLineTotal,
+        effectiveUnitCost: _euc,
+        ...rest
+      } = row;
+      return {
+        ...rest,
+        ...(row.lineDiscountUsd > 0
+          ? {
+              discountType: rowDiscType,
+              discountValue: round2(rawDiscountValue),
+              lineDiscountUsd: row.lineDiscountUsd,
+            }
+          : {}),
+        netLineTotalUsd: netLineTotal,
+      };
+    });
     const supp = suppliers.find((s) => s.id === supplierId);
+    const docRef = supplierDocRef.trim();
     try {
       const po = createPurchaseOrder({
-        invoiceNumber: invoiceNumber.trim(),
-        referenceNumber: referenceNumber.trim(),
+        invoiceNumber: docRef,
+        referenceNumber: docRef,
         status: orderStatus,
         supplierId: supp?.id || '',
         supplierName: supp?.name || 'General Supplier',
-        items: lines,
+        items: cleanItems,
+        subtotalUsd: subtotalAfterLineDiscounts,
+        discountType: orderDiscountUsd > 0 ? orderDiscountType : undefined,
+        discountValue: orderDiscountUsd > 0 ? round2(rawOrderDiscountVal) : undefined,
+        discountUsd: orderDiscountUsd,
+        vatUsd: orderVatUsd,
+        totalCostUsd: draftTotal,
         notes,
       });
       setLines([]);
       setNotes('');
-      setInvoiceNumber('');
-      setReferenceNumber('');
+      setSupplierDocRef('');
       setSupplierId('');
-      setOrderStatus('PENDING');
+      setOrderStatus('DRAFT');
+      setOrderDiscountInput('');
       setBanner(`Created ${po.poNumber} (${formatUsd(po.totalCostUsd)}).`);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save Purchase Order.');
     }
   };
 
-  const draftTotal = round2(lines.reduce((s, l) => s + l.qtyPacks * l.packCost, 0));
   const draftSellingTotal = round2(
-    lines.reduce((s, l) => {
+    computedLines.reduce((s, l) => {
       const selling =
         l.sellingPrice ?? products.find((p) => p.id === l.productId)?.sellingPrice ?? 0;
       return s + l.qtyUnits * selling;
@@ -270,8 +494,14 @@ export const PurchaseOrdersView: React.FC = () => {
   const previewUnitCost = selectedProduct
     ? computeUnitCost(previewPackCost, previewFactor)
     : 0;
+  const previewSellingPrice =
+    selectedProduct && sellingPriceInput !== ''
+      ? Math.max(0, Number(sellingPriceInput) || 0)
+      : selectedProduct
+      ? round2(selectedProduct.sellingPrice)
+      : 0;
   const previewGp = selectedProduct
-    ? computeGrossProfitStats(previewUnitCost, selectedProduct.sellingPrice)
+    ? computeGrossProfitStats(previewUnitCost, previewSellingPrice)
     : null;
 
   const getStatusBadgeClass = (status: PurchaseOrder['status']) => {
@@ -282,6 +512,8 @@ export const PurchaseOrdersView: React.FC = () => {
         return 'bg-sky-950 text-sky-300 border border-sky-700/60';
       case 'SENT':
         return 'bg-indigo-950 text-indigo-300 border border-indigo-700/60';
+      case 'CANCELLED':
+        return 'bg-rose-950 text-rose-300 border border-rose-700/60';
       case 'DRAFT':
         return 'bg-neutral-800 text-neutral-300 border border-neutral-700';
       default:
@@ -291,39 +523,62 @@ export const PurchaseOrdersView: React.FC = () => {
 
   const detailMetrics = useMemo(() => {
     if (!detailPo) return null;
-    let totalCost = 0;
+    let sumLineNetCost = 0;
     let totalSell = 0;
     const rows = detailPo.items.map((l) => {
       const selling = l.sellingPrice ?? productMap.get(l.productId)?.sellingPrice ?? 0;
-      const lineTotal = round2(l.qtyPacks * l.packCost);
-      const gp = computeGrossProfitStats(l.unitCost, selling);
-      totalCost = round2(totalCost + lineTotal);
+      const grossLine = round2(l.qtyPacks * l.packCost);
+      const lineDisc = round2(Number(l.lineDiscountUsd) || 0);
+      const lineTotal =
+        l.netLineTotalUsd !== undefined
+          ? round2(l.netLineTotalUsd)
+          : round2(Math.max(0, grossLine - lineDisc));
+      const discTag = formatDiscountTag(l.discountType, l.discountValue, lineDisc);
+      const effectiveCostPerUnit = l.qtyUnits > 0 ? lineTotal / l.qtyUnits : l.unitCost;
+      const gp = computeGrossProfitStats(effectiveCostPerUnit, selling);
+      sumLineNetCost = round2(sumLineNetCost + lineTotal);
       totalSell = round2(totalSell + l.qtyUnits * selling);
-      return { ...l, selling, lineTotal, gpPct: gp.grossProfitPct };
+      return { ...l, selling, grossLine, lineDisc, discTag, lineTotal, gpPct: gp.grossProfitPct };
     });
+    const subtotalCost = round2(detailPo.subtotalUsd ?? sumLineNetCost);
+    const orderDisc = round2(Number(detailPo.discountUsd) || 0);
+    const orderDiscTag = formatDiscountTag(
+      detailPo.discountType,
+      detailPo.discountValue,
+      orderDisc
+    );
+    const vatUsd = round2(Number(detailPo.vatUsd) || 0);
+    const totalCost = round2(
+      detailPo.totalCostUsd ?? Math.max(0, subtotalCost - orderDisc + vatUsd)
+    );
     const totalGpPct = computeGrossProfitStats(totalCost, totalSell).grossProfitPct;
-    return { rows, totalCost, totalSell, totalGpPct };
+    return {
+      rows,
+      subtotalCost,
+      orderDisc,
+      orderDiscTag,
+      vatUsd,
+      totalCost,
+      totalSell,
+      totalGpPct,
+    };
   }, [detailPo, productMap]);
 
   return (
     <>
-      <div className={detailPo ? 'space-y-3 print:hidden' : 'space-y-3'}>
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h1 className="text-[18px] font-bold text-white">Purchase Orders</h1>
-            <p className="text-[12px] text-neutral-400">
-              Orders never post stock. Only GRV can receive stock and finalise an Order.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleOpenNewProduct}
-            className="h-9 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>New Product</span>
-          </button>
+      <div
+        className={`${
+          detailPo ? 'print:hidden ' : ''
+        }flex flex-col h-screen max-h-full print:h-auto print:overflow-visible`}
+      >
+        <div className="shrink-0 pb-2">
+          <h1 className="text-[18px] font-bold text-white">Purchase Orders</h1>
+          <p className="text-[12px] text-neutral-400">
+            Orders never post stock. Only GRV can receive stock and finalise an Order.
+          </p>
         </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-0.5 pb-3">
 
         {limitUpgradePrompt && (
           <div className="bg-amber-950/60 border border-amber-700 text-amber-200 rounded-xl px-3 py-2 text-[12px] flex justify-between items-center gap-2">
@@ -381,7 +636,7 @@ export const PurchaseOrdersView: React.FC = () => {
           onSubmit={handleSubmitPo}
           className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 space-y-3 text-[13px]"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div>
               <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
                 Supplier
@@ -406,37 +661,23 @@ export const PurchaseOrdersView: React.FC = () => {
               </label>
               <select
                 value={orderStatus}
-                onChange={(e) => setOrderStatus(e.target.value as 'DRAFT' | 'SENT' | 'PENDING')}
+                onChange={(e) => setOrderStatus(e.target.value as 'DRAFT' | 'SENT')}
                 className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white"
               >
-                <option value="PENDING">Pending</option>
-                <option value="SENT">Sent</option>
                 <option value="DRAFT">Draft</option>
+                <option value="SENT">Sent</option>
               </select>
             </div>
 
             <div>
               <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
-                Invoice Number <span className="text-neutral-500 text-[11px]">(Optional)</span>
+                Supplier Invoice / Reference #
               </label>
               <input
                 type="text"
-                value={invoiceNumber}
-                onChange={(e) => setInvoiceNumber(e.target.value)}
+                value={supplierDocRef}
+                onChange={(e) => setSupplierDocRef(e.target.value)}
                 placeholder="e.g. INV-2026-014"
-                className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono"
-              />
-            </div>
-
-            <div>
-              <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
-                Reference Number <span className="text-neutral-500 text-[11px]">(Optional)</span>
-              </label>
-              <input
-                type="text"
-                value={referenceNumber}
-                onChange={(e) => setReferenceNumber(e.target.value)}
-                placeholder="e.g. REF-9081"
                 className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-white font-mono"
               />
             </div>
@@ -455,192 +696,422 @@ export const PurchaseOrdersView: React.FC = () => {
             />
           </div>
 
-          {/* Add Product Line */}
+          {/* Add Product Line (ONLY + New Product button lives here, plus Scan Barcode) */}
           <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[12px] font-bold text-neutral-300">Add Product to Order</span>
-              <button
-                type="button"
-                onClick={handleOpenNewProduct}
-                className="text-[12px] font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
-              >
-                + New Product
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsScannerOpen(true)}
+                  className="px-2.5 py-1 bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-100 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Barcode className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Scan Barcode</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenNewProduct('')}
+                  className="text-[12px] font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                >
+                  + New Product
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-              <select
-                value={selectedProdId}
-                onChange={(e) => {
-                  const pid = e.target.value;
-                  setSelectedProdId(pid);
-                  const found = products.find((p) => p.id === pid);
-                  if (found) {
-                    const opts = getOrderGrvUnitOptions(found);
-                    const defUnit = opts.find((u) => u.unitName === 'Packs') || opts[0];
-                    setSelectedUnitId(defUnit?.id || '');
-                    const defCost =
-                      defUnit && defUnit.conversionFactor === found.packSize && found.packCost > 0
-                        ? found.packCost
-                        : round2(found.unitCost * (defUnit?.conversionFactor || 1));
-                    setPackCostInput(String(defCost));
-                  } else {
-                    setSelectedUnitId('');
-                    setPackCostInput('');
-                  }
-                }}
-                className="sm:col-span-4 min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white"
-              >
-                <option value="">Select existing product...</option>
-                {products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.baseUnit || 'Units'})
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={activeOrderUnit?.id || ''}
-                disabled={!selectedProduct}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setSelectedUnitId(nextId);
-                  const chosen = selectedProdUnits.find((u) => u.id === nextId);
-                  if (selectedProduct && chosen) {
-                    const defCost =
-                      chosen.conversionFactor === selectedProduct.packSize &&
-                      selectedProduct.packCost > 0
-                        ? selectedProduct.packCost
-                        : round2(selectedProduct.unitCost * chosen.conversionFactor);
-                    setPackCostInput(String(defCost));
-                  }
-                }}
-                className="sm:col-span-2 min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2 text-[12px] text-white disabled:opacity-50"
-              >
-                {!selectedProduct ? (
-                  <option value="">Unit</option>
-                ) : (
-                  selectedProdUnits.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.unitName} ({u.conversionFactor} {selectedProduct.baseUnit || 'u'})
+            <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-end">
+              <div className="col-span-2 sm:col-span-4">
+                <label className="text-[10px] text-neutral-400 font-semibold block mb-0.5">
+                  Product
+                </label>
+                <select
+                  value={selectedProdId}
+                  onChange={(e) => {
+                    const pid = e.target.value;
+                    setSelectedProdId(pid);
+                    const found = products.find((p) => p.id === pid);
+                    if (found) {
+                      const opts = getOrderGrvUnitOptions(found);
+                      const defUnit = opts.find((u) => u.unitName === 'Packs') || opts[0];
+                      setSelectedUnitId(defUnit?.id || '');
+                      const defCost =
+                        defUnit && defUnit.conversionFactor === found.packSize && found.packCost > 0
+                          ? found.packCost
+                          : round2(found.unitCost * (defUnit?.conversionFactor || 1));
+                      setPackCostInput(String(defCost));
+                      setSellingPriceInput(String(round2(found.sellingPrice || 0)));
+                    } else {
+                      setSelectedUnitId('');
+                      setPackCostInput('');
+                      setSellingPriceInput('');
+                    }
+                  }}
+                  className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white"
+                >
+                  <option value="">Select existing product...</option>
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
                     </option>
-                  ))
-                )}
-              </select>
+                  ))}
+                </select>
+              </div>
 
-              <input
-                type="number"
-                step={activeOrderUnit && isDecimalUom(activeOrderUnit.unitName) ? '0.01' : '1'}
-                min={activeOrderUnit && isDecimalUom(activeOrderUnit.unitName) ? '0.01' : '1'}
-                value={qtyPacks}
-                onChange={(e) => setQtyPacks(e.target.value)}
-                placeholder="Qty"
-                className="sm:col-span-2 min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white font-mono"
-              />
+              {selectedProduct && selectedProdUnits.length > 0 && (
+                <div className="sm:col-span-2">
+                  <label className="text-[10px] text-neutral-400 font-semibold block mb-0.5">
+                    Unit
+                  </label>
+                  <select
+                    value={activeOrderUnit?.id || ''}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedUnitId(nextId);
+                      const chosen = selectedProdUnits.find((u) => u.id === nextId);
+                      if (selectedProduct && chosen) {
+                        const defCost =
+                          chosen.conversionFactor === selectedProduct.packSize &&
+                          selectedProduct.packCost > 0
+                            ? selectedProduct.packCost
+                            : round2(selectedProduct.unitCost * chosen.conversionFactor);
+                        setPackCostInput(String(defCost));
+                      }
+                    }}
+                    className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2 text-[12px] text-white"
+                  >
+                    {selectedProdUnits.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.unitName} ({u.conversionFactor}x)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={packCostInput}
-                onChange={(e) => setPackCostInput(e.target.value)}
-                placeholder="Cost $"
-                className="sm:col-span-2 min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white font-mono"
-              />
+              <div className="sm:col-span-2">
+                <label className="text-[10px] text-neutral-400 font-semibold block mb-0.5">
+                  Qty ({normalizeUomDisplay(activeOrderUnit?.unitName || selectedProduct?.baseUnit)})
+                </label>
+                <input
+                  type="number"
+                  step={activeOrderUnit && isDecimalUom(activeOrderUnit.unitName) ? '0.01' : '1'}
+                  min={activeOrderUnit && isDecimalUom(activeOrderUnit.unitName) ? '0.01' : '1'}
+                  value={qtyPacks}
+                  onChange={(e) => setQtyPacks(e.target.value)}
+                  placeholder="Qty"
+                  className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white font-mono"
+                />
+              </div>
 
+              <div className="sm:col-span-2">
+                <label className="text-[10px] text-neutral-400 font-semibold block mb-0.5">
+                  Cost / {normalizeUomDisplay(activeOrderUnit?.unitName)} ($)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={packCostInput}
+                  onChange={(e) => setPackCostInput(e.target.value)}
+                  placeholder="Cost $"
+                  className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white font-mono"
+                />
+              </div>
+
+              <div className="col-span-2 sm:col-span-2">
+                <label className="text-[10px] text-neutral-400 font-semibold block mb-0.5">
+                  Selling / {normalizeUomDisplay(selectedProduct?.baseUnit)} ($)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={sellingPriceInput}
+                  onChange={(e) => setSellingPriceInput(e.target.value)}
+                  placeholder="Selling $"
+                  className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-neutral-800">
+              {selectedProduct && previewGp ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono">
+                  <span className="text-neutral-400">
+                    Cost / {normalizeUomDisplay(selectedProduct.baseUnit)}:{' '}
+                    <span className="text-neutral-200">{formatUsd(previewUnitCost)}</span> · Selling:{' '}
+                    <span className="text-white">{formatUsd(previewSellingPrice)}</span>
+                  </span>
+                  <span
+                    className={`font-bold ${
+                      previewGp.grossProfitPct > 0
+                        ? 'text-emerald-400'
+                        : previewGp.grossProfitPct < 0
+                        ? 'text-rose-400'
+                        : 'text-neutral-300'
+                    }`}
+                  >
+                    Gross Profit: {previewGp.grossProfitPct.toFixed(1)}% (
+                    {formatUsd(previewGp.grossProfitDollar)}/{normalizeUomDisplay(selectedProduct.baseUnit)})
+                  </span>
+                </div>
+              ) : (
+                <span className="text-[11px] text-neutral-500">
+                  Select or scan a product to set Cost Price &amp; Selling Price
+                </span>
+              )}
               <button
                 type="button"
                 onClick={handleAddSelected}
-                className="sm:col-span-2 min-h-[38px] bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl text-[12px] font-bold cursor-pointer"
+                disabled={!selectedProduct}
+                className="min-h-[36px] px-4 bg-neutral-800 hover:bg-neutral-700 disabled:opacity-50 text-white rounded-xl text-[12px] font-bold cursor-pointer ml-auto"
               >
                 Add Line
               </button>
             </div>
-
-            {selectedProduct && previewGp && (
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-neutral-800 text-[11px] font-mono">
-                <span className="text-neutral-400">
-                  Cost / {selectedProduct.baseUnit || 'u'}:{' '}
-                  <span className="text-neutral-200">{formatUsd(previewUnitCost)}</span> · Selling:{' '}
-                  <span className="text-white">{formatUsd(selectedProduct.sellingPrice)}</span>
-                </span>
-                <span
-                  className={`font-bold ${
-                    previewGp.grossProfitPct > 0
-                      ? 'text-emerald-400'
-                      : previewGp.grossProfitPct < 0
-                      ? 'text-rose-400'
-                      : 'text-neutral-300'
-                  }`}
-                >
-                  Gross Profit: {previewGp.grossProfitPct.toFixed(1)}% (
-                  {formatUsd(previewGp.grossProfitDollar)}/{selectedProduct.baseUnit || 'u'})
-                </span>
-              </div>
-            )}
           </div>
 
           {/* Order Lines */}
-          {lines.length > 0 && (
+          {computedLines.length > 0 && (
             <div className="space-y-1.5">
-              {lines.map((l, idx) => {
+              {computedLines.map((l, idx) => {
                 const prod = productMap.get(l.productId);
-                const baseUnit = prod?.baseUnit || 'Units';
+                const baseUnit = normalizeUomDisplay(prod?.baseUnit);
                 const selling = l.sellingPrice ?? prod?.sellingPrice ?? 0;
-                const { grossProfitPct } = computeGrossProfitStats(l.unitCost, selling);
-                const unitDisplay = l.unitName || 'Packs';
+                const { grossProfitPct } = computeGrossProfitStats(l.effectiveUnitCost, selling);
+                const unitDisplay = normalizeUomDisplay(l.unitName || 'Packs');
                 const qtyDisplay = l.displayQty ?? l.qtyPacks;
+                const allowsDec = isDecimalUom(unitDisplay);
+                const lineDiscTag = formatDiscountTag(
+                  l.discountType,
+                  l.rawDiscountValue,
+                  l.lineDiscountUsd
+                );
                 return (
                   <div
                     key={`${l.productId}-${idx}`}
-                    className="bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[12px]"
+                    className="bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2.5 space-y-2 text-[12px]"
                   >
-                    <div className="min-w-0">
-                      <div className="font-bold text-white truncate">{l.productName}</div>
-                      <div className="text-neutral-400 font-mono text-[11px]">
-                        {qtyDisplay} {unitDisplay} ({l.qtyUnits} {baseUnit}) · Cost{' '}
-                        {formatUsd(l.unitCost)}/{baseUnit} · Sell {formatUsd(selling)}/{baseUnit} ·{' '}
-                        <span
-                          className={`font-bold ${
-                            grossProfitPct > 0
-                              ? 'text-emerald-400'
-                              : grossProfitPct < 0
-                              ? 'text-rose-400'
-                              : 'text-neutral-300'
-                          }`}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-white truncate">{l.productName}</div>
+                        <div className="text-neutral-400 font-mono text-[11px]">
+                          {qtyDisplay} {unitDisplay} ({l.qtyUnits} {baseUnit}) · Cost{' '}
+                          {formatUsd(l.effectiveUnitCost)}/{baseUnit} · Sell {formatUsd(selling)}/
+                          {baseUnit} ·{' '}
+                          <span
+                            className={`font-bold ${
+                              grossProfitPct > 0
+                                ? 'text-emerald-400'
+                                : grossProfitPct < 0
+                                ? 'text-rose-400'
+                                : 'text-neutral-300'
+                            }`}
+                          >
+                            GP {grossProfitPct.toFixed(1)}%
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right font-mono">
+                          <span className="font-bold text-emerald-400 block">
+                            {formatUsd(l.netLineTotal)}
+                          </span>
+                          {l.lineDiscountUsd > 0 && lineDiscTag && (
+                            <span className="text-[10px] font-bold text-amber-300 block">
+                              {lineDiscTag}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-neutral-400 hover:text-rose-400 cursor-pointer"
                         >
-                          GP {grossProfitPct.toFixed(1)}%
-                        </span>
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="font-mono font-bold text-emerald-400">
-                        {formatUsd(l.qtyPacks * l.packCost)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
-                        className="text-neutral-400 hover:text-rose-400 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px]">
+                      <div>
+                        <label className="text-[10px] font-sans text-neutral-400 block mb-0.5">
+                          Qty ({unitDisplay})
+                        </label>
+                        <input
+                          type="number"
+                          step={allowsDec ? '0.01' : '1'}
+                          min={allowsDec ? '0.01' : '1'}
+                          aria-label={`Quantity in ${unitDisplay} for ${l.productName}`}
+                          value={l.qtyInput}
+                          onChange={(e) => updateLineQty(idx, e.target.value)}
+                          onBlur={() => {
+                            const parsed = Number(l.qtyInput);
+                            if (!Number.isFinite(parsed) || parsed <= 0) {
+                              setLines((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx
+                                    ? { ...row, qtyInput: String(row.displayQty ?? row.qtyPacks) }
+                                    : row
+                                )
+                              );
+                            }
+                          }}
+                          className="w-full min-h-[34px] bg-neutral-900 border border-neutral-700 rounded-lg px-2 text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-sans text-neutral-400 block mb-0.5">
+                          Cost / {unitDisplay} ($)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          aria-label={`Cost price for ${l.productName}`}
+                          value={l.costInput}
+                          onChange={(e) => updateLineCost(idx, e.target.value)}
+                          onBlur={() => {
+                            if (l.costInput === '') updateLineCost(idx, String(l.packCost));
+                          }}
+                          className="w-full min-h-[34px] bg-neutral-900 border border-neutral-700 rounded-lg px-2 text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-sans text-neutral-400 block mb-0.5">
+                          Selling / {baseUnit} ($)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          aria-label={`Selling price for ${l.productName}`}
+                          value={l.sellingInput}
+                          onChange={(e) => updateLineSellingPrice(idx, e.target.value)}
+                          onBlur={() => {
+                            if (l.sellingInput === '') updateLineSellingPrice(idx, String(selling));
+                          }}
+                          className="w-full min-h-[34px] bg-neutral-900 border border-neutral-700 rounded-lg px-2 text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-sans text-neutral-400 flex items-center justify-between mb-0.5">
+                          <span>Discount</span>
+                          {l.lineDiscountUsd > 0 && (
+                            <span className="text-amber-300 font-mono">
+                              -{formatUsd(l.lineDiscountUsd)}
+                            </span>
+                          )}
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <div className="flex rounded-lg overflow-hidden border border-neutral-700 shrink-0 h-[34px]">
+                            {(['AMOUNT', 'PERCENT'] as DiscountType[]).map((dt) => (
+                              <button
+                                key={dt}
+                                type="button"
+                                onClick={() => {
+                                  updatePreferredDiscountType(dt);
+                                  setLines((prev) =>
+                                    prev.map((row, i) =>
+                                      i === idx ? { ...row, discountType: dt } : row
+                                    )
+                                  );
+                                }}
+                                className={`px-1.5 text-[10px] font-sans font-extrabold cursor-pointer ${
+                                  l.discountType === dt
+                                    ? 'bg-amber-500 text-neutral-950'
+                                    : 'bg-neutral-900 text-neutral-400 hover:text-white'
+                                }`}
+                              >
+                                {dt === 'AMOUNT' ? '$' : '%'}
+                              </button>
+                            ))}
+                          </div>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            aria-label={`Line discount for ${l.productName}`}
+                            value={l.discountInput}
+                            onChange={(e) =>
+                              setLines((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx ? { ...row, discountInput: e.target.value } : row
+                                )
+                              )
+                            }
+                            placeholder={l.discountType === 'PERCENT' ? '0%' : '$0'}
+                            className={`w-full min-w-0 min-h-[34px] bg-neutral-900 border rounded-lg px-2 text-amber-300 ${
+                              l.discountResult.valid ? 'border-neutral-700' : 'border-rose-500'
+                            }`}
+                          />
+                        </div>
+                      </div>
                     </div>
+                    {!l.discountResult.valid && (
+                      <div className="text-[11px] font-semibold text-rose-400 flex items-center gap-1">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{l.discountResult.error}</span>
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-neutral-800/80">
-            <div className="space-y-0.5">
-              <div className="text-[13px]">
-                <span className="text-neutral-400">Order Total (Cost): </span>
-                <span className="font-mono font-extrabold text-emerald-400">
-                  {formatUsd(draftTotal)}
-                </span>
+          {lines.length > 0 && (
+            <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 space-y-2 text-[12px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <label className="text-[11px] font-semibold text-neutral-300 block">
+                    Order Total Discount ($ or %)
+                  </label>
+                  <span className="text-[10px] text-neutral-500">
+                    Applied on subtotal ({formatUsd(subtotalAfterLineDiscounts)})
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <div className="flex rounded-lg overflow-hidden border border-neutral-700 h-[34px]">
+                    {(['AMOUNT', 'PERCENT'] as DiscountType[]).map((dt) => (
+                      <button
+                        key={dt}
+                        type="button"
+                        onClick={() => {
+                          updatePreferredDiscountType(dt);
+                          setOrderDiscountType(dt);
+                        }}
+                        className={`px-2.5 text-[11px] font-extrabold cursor-pointer ${
+                          orderDiscountType === dt
+                            ? 'bg-amber-500 text-neutral-950'
+                            : 'bg-neutral-900 text-neutral-400 hover:text-white'
+                        }`}
+                      >
+                        {dt === 'AMOUNT' ? '$' : '%'}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={orderDiscountInput}
+                    onChange={(e) => setOrderDiscountInput(e.target.value)}
+                    placeholder={orderDiscountType === 'PERCENT' ? '0%' : '$0.00'}
+                    className={`w-28 min-h-[34px] bg-neutral-900 border rounded-lg px-2 text-amber-300 font-mono ${
+                      orderDiscountResult.valid ? 'border-neutral-700' : 'border-rose-500'
+                    }`}
+                  />
+                </div>
               </div>
-              <div className="text-[12px]">
-                <span className="text-neutral-400">Total Gross Profit %: </span>
+              {orderDiscountValidationError && (
+                <div className="text-[11px] font-semibold text-rose-400 flex items-center gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{orderDiscountValidationError}</span>
+                </div>
+              )}
+              <div className="text-[12px] pt-1.5 border-t border-neutral-800/80 flex items-center justify-between">
+                <span className="text-neutral-400">Estimated Gross Profit %:</span>
                 <span
                   className={`font-mono font-extrabold ${
                     orderGrossProfitPct > 0
@@ -654,140 +1125,241 @@ export const PurchaseOrdersView: React.FC = () => {
                 </span>
               </div>
             </div>
-            <button
-              type="submit"
-              className="min-h-[40px] px-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[13px] font-bold flex items-center gap-1.5 cursor-pointer"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>Save Purchase Order</span>
-            </button>
-          </div>
+          )}
         </form>
 
-        {/* Search Panel (do not show full list on load) */}
-        <SearchPanel
-          title="Search Purchase Orders"
-          filters={draftFilters}
-          onChange={setDraftFilters}
-          onSearch={() => {
-            setAppliedFilters({ ...draftFilters });
-            setPage(1);
-          }}
-          onClear={() => {
-            setDraftFilters(EMPTY_SEARCH_FILTERS);
-            setAppliedFilters(null);
-            setPage(1);
-          }}
-          statusOptions={[
-            { value: 'DRAFT', label: 'Draft' },
-            { value: 'SENT', label: 'Sent' },
-            { value: 'PENDING', label: 'Pending' },
-            { value: 'PARTIAL', label: 'Partially Received' },
-            { value: 'RECEIVED', label: 'Received / Closed' },
-          ]}
-          departmentOptions={departmentOptions}
-          partyLabel="Supplier"
-          partyOptions={suppliers.map((s) => ({ value: s.id, label: s.name }))}
-          searchPlaceholder="Search PO #, Invoice #, Reference #, Supplier, Product..."
-        />
-
-        {/* Paginated Results shown ONLY after user clicks Search */}
-        {appliedFilters !== null && (
-          <div className="space-y-2">
-            <PaginationBar
-              totalResults={filteredOrders.length}
-              page={page}
-              pageSize={PAGE_SIZE}
-              onPageChange={setPage}
+        {/* Live Search + Status Chips ONLY (No Department filter) */}
+        <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3 space-y-2.5 text-[12px]">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search PO #, Supplier, Product..."
+              className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl pl-8 pr-8 text-white focus:border-emerald-500 focus:outline-hidden"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setPage(1);
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
 
-            {pagedOrders.length === 0 ? (
-              <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 text-center text-[12px] text-neutral-400">
-                <Truck className="w-6 h-6 mx-auto mb-1 text-neutral-500" />
-                No purchase orders match your search filters.
-              </div>
-            ) : (
-              pagedOrders.map((po) => {
-                const isOpen =
-                  po.status === 'DRAFT' ||
-                  po.status === 'SENT' ||
-                  po.status === 'PENDING' ||
-                  po.status === 'ORDERED';
-                return (
-                  <div
-                    key={po.id}
-                    className="bg-neutral-900 border border-neutral-800 hover:border-neutral-700 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12px]"
+          <div className="flex flex-wrap gap-1.5">
+            {PO_STATUS_CHIPS.map((chip) => (
+              <button
+                key={chip.value}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(chip.value);
+                  setPage(1);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer whitespace-nowrap ${
+                  statusFilter === chip.value
+                    ? 'bg-emerald-600 border-emerald-500 text-white'
+                    : 'bg-neutral-950 border-neutral-800 text-neutral-300 hover:text-white'
+                }`}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Live Purchase Orders List */}
+        <div className="space-y-2">
+          <PaginationBar
+            totalResults={filteredOrders.length}
+            page={page}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPage}
+          />
+
+          {pagedOrders.length === 0 ? (
+            <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 text-center text-[12px] text-neutral-400">
+              <Truck className="w-6 h-6 mx-auto mb-1 text-neutral-500" />
+              {purchaseOrders.length === 0
+                ? 'No purchase orders created yet.'
+                : 'No purchase orders match your filter.'}
+            </div>
+          ) : (
+            pagedOrders.map((po) => {
+              const isOpen =
+                po.status === 'DRAFT' ||
+                po.status === 'SENT' ||
+                po.status === 'PENDING' ||
+                po.status === 'ORDERED' ||
+                po.status === 'CANCELLED';
+              const docNum = po.invoiceNumber || po.referenceNumber;
+              return (
+                <div
+                  key={po.id}
+                  className="bg-neutral-900 border border-neutral-800 hover:border-neutral-700 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12px]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setDetailPo(po)}
+                    className="text-left flex-1 min-w-0 cursor-pointer"
                   >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-bold text-white">{po.poNumber}</span>
+                      <span className="text-neutral-300 font-semibold">{po.supplierName}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-bold ${getStatusBadgeClass(
+                          po.status
+                        )}`}
+                      >
+                        {getPoStatusLabel(po.status)}
+                      </span>
+                    </div>
+                    <div className="text-neutral-400 mt-0.5 font-mono text-[11px]">
+                      {docNum ? `Inv/Ref: ${docNum} · ` : ''}
+                      {po.items.length} lines · {new Date(po.createdAt).toLocaleDateString()}
+                    </div>
+                  </button>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <span className="font-mono font-bold text-emerald-400 text-[14px]">
+                      {formatUsd(po.totalCostUsd)}
+                    </span>
+                    {isOpen && (
+                      <select
+                        aria-label={`Status for ${po.poNumber}`}
+                        value={
+                          po.status === 'ORDERED' || po.status === 'PENDING'
+                            ? 'SENT'
+                            : po.status
+                        }
+                        onChange={(e) =>
+                          updatePurchaseOrderStatus(
+                            po.id,
+                            e.target.value as 'DRAFT' | 'SENT' | 'CANCELLED'
+                          )
+                        }
+                        className="h-8 bg-neutral-950 border border-neutral-700 rounded-lg px-2 text-[11px] text-neutral-200 cursor-pointer"
+                      >
+                        <option value="DRAFT">Draft</option>
+                        <option value="SENT">Sent</option>
+                        <option value="CANCELLED">Cancelled</option>
+                      </select>
+                    )}
                     <button
                       type="button"
                       onClick={() => setDetailPo(po)}
-                      className="text-left flex-1 min-w-0 cursor-pointer"
+                      className="h-8 px-2.5 bg-neutral-800 hover:bg-neutral-700 text-white rounded-lg text-[11px] font-bold cursor-pointer whitespace-nowrap"
                     >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-bold text-white">{po.poNumber}</span>
-                        <span className="text-neutral-300 font-semibold">{po.supplierName}</span>
-                        <span
-                          className={`px-2 py-0.5 rounded text-[11px] font-bold ${getStatusBadgeClass(
-                            po.status
-                          )}`}
-                        >
-                          {getPoStatusLabel(po.status)}
-                        </span>
-                      </div>
-                      <div className="text-neutral-400 mt-0.5 font-mono text-[11px]">
-                        {po.invoiceNumber ? `Inv: ${po.invoiceNumber}` : ''}{' '}
-                        {po.referenceNumber ? `Ref: ${po.referenceNumber}` : ''} · {po.items.length}{' '}
-                        lines · {new Date(po.createdAt).toLocaleDateString()}
-                      </div>
+                      View / Export
                     </button>
-
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <span className="font-mono font-bold text-emerald-400 text-[14px]">
-                        {formatUsd(po.totalCostUsd)}
-                      </span>
-                      {isOpen && (
-                        <select
-                          aria-label={`Status for ${po.poNumber}`}
-                          value={po.status === 'ORDERED' ? 'PENDING' : po.status}
-                          onChange={(e) =>
-                            updatePurchaseOrderStatus(
-                              po.id,
-                              e.target.value as 'DRAFT' | 'SENT' | 'PENDING'
-                            )
-                          }
-                          className="h-8 bg-neutral-950 border border-neutral-700 rounded-lg px-2 text-[11px] text-neutral-200 cursor-pointer"
-                        >
-                          <option value="DRAFT">Draft</option>
-                          <option value="SENT">Sent</option>
-                          <option value="PENDING">Pending</option>
-                        </select>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setDetailPo(po)}
-                        className="h-8 px-2.5 bg-neutral-800 hover:bg-neutral-700 text-white rounded-lg text-[11px] font-bold cursor-pointer"
-                      >
-                        View / Export
-                      </button>
-                    </div>
                   </div>
-                );
-              })
-            )}
-          </div>
-        )}
+                </div>
+              );
+            })
+          )}
+        </div>
+        </div>
 
-        <ProductModal
-          isOpen={isNewProdOpen}
-          defaultSupplierId={supplierId}
-          onClose={() => setIsNewProdOpen(false)}
-          onSave={(data) => {
-            const created = addProduct(data);
-            addProductLine(created, 1, created.packCost);
-            setBanner(`Created "${created.name}" and added 1 pack to current order.`);
-          }}
+        <FixedTotalsBar
+          errorMessage={discountValidationError || formError}
+          metrics={[
+            {
+              label: 'Total Items',
+              value: String(lines.length),
+            },
+            {
+              label: 'Subtotal',
+              value: formatUsd(subtotalAfterLineDiscounts),
+            },
+            {
+              label: 'Discount',
+              value: orderDiscountDisplayValue,
+              tone: orderDiscountUsd > 0 ? 'negative' : 'default',
+            },
+            {
+              label: 'VAT',
+              value: formatUsd(orderVatUsd),
+            },
+            {
+              label: 'Total Cost',
+              value: formatUsd(draftTotal),
+              tone: 'total',
+            },
+          ]}
+          actionLabel={lines.length === 0 ? 'Add 1 product' : 'PLACE ORDER'}
+          actionDisabled={lines.length === 0 || Boolean(discountValidationError)}
+          actionIcon={<CheckCircle2 className="w-4 h-4" />}
+          onAction={() => handleSubmitPo()}
         />
       </div>
+
+      <BarcodeScannerModal
+        isOpen={isScannerOpen}
+        title="Scan Product for Purchase Order"
+        onClose={() => setIsScannerOpen(false)}
+        onDetected={handleBarcodeDetected}
+      />
+
+      {notFoundBarcode && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3"
+          onClick={() => setNotFoundBarcode(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3 text-[13px]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-[15px] font-bold text-white">Barcode Not Found</h3>
+            <p className="text-neutral-300 text-[12px]">
+              No product matched barcode <strong className="font-mono">{notFoundBarcode}</strong>. Add as a new product?
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setNotFoundBarcode(null)}
+                className="flex-1 min-h-[38px] bg-neutral-800 text-neutral-200 rounded-xl font-semibold cursor-pointer"
+              >
+                No
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const code = notFoundBarcode;
+                  setNotFoundBarcode(null);
+                  handleOpenNewProduct(code);
+                }}
+                className="flex-1 min-h-[38px] bg-emerald-600 text-white rounded-xl font-bold cursor-pointer"
+              >
+                Yes, Add Product
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ProductModal
+        isOpen={isNewProdOpen}
+        initialBarcode={newProdInitialBarcode}
+        defaultSupplierId={supplierId}
+        onClose={() => {
+          setIsNewProdOpen(false);
+          setNewProdInitialBarcode('');
+        }}
+        onSave={(data) => {
+          const created = addProduct(data);
+          addProductLine(created, 1, created.packCost, undefined, created.sellingPrice);
+          setBanner(`Created "${created.name}" and added 1 pack to current order.`);
+        }}
+      />
 
       {/* ORDER DETAIL MODAL (Print / Save as PDF / Save as Excel) */}
       {detailPo && detailMetrics && (
@@ -815,8 +1387,8 @@ export const PurchaseOrdersView: React.FC = () => {
                   </strong>
                 </div>
                 <div className="text-neutral-400 print:text-black font-mono text-[11px] mt-0.5">
-                  Invoice #: {detailPo.invoiceNumber || '-'} · Ref #:{' '}
-                  {detailPo.referenceNumber || '-'} · {new Date(detailPo.createdAt).toLocaleString()}
+                  Supplier Inv / Ref #: {detailPo.invoiceNumber || detailPo.referenceNumber || '-'} ·{' '}
+                  {new Date(detailPo.createdAt).toLocaleString()}
                 </div>
               </div>
               <button
@@ -828,34 +1400,34 @@ export const PurchaseOrdersView: React.FC = () => {
               </button>
             </div>
 
-            <div className="print:hidden flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Print</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => downloadOrderPdf(detailPo, shopProfile, products)}
-                className="min-h-[36px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <FileDown className="w-3.5 h-3.5" />
-                <span>Save as PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadOrderToExcel(detailPo, shopProfile.shopName || 'Muso Pos', products)
-                }
-                className="min-h-[36px] px-3 bg-neutral-800 hover:bg-neutral-700 border border-emerald-700/60 text-emerald-300 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>Save as Excel</span>
-              </button>
-            </div>
+            <ReportExportBar
+              onExportPdf={() => downloadOrderPdf(detailPo, shopProfile, products)}
+              onExportExcel={() =>
+                downloadOrderToExcel(detailPo, shopProfile.shopName || 'Muso Pos', products)
+              }
+              getThermalPrintData={() => ({
+                title: `PURCHASE ORDER ${detailPo.poNumber}`,
+                subtitle: `Supplier: ${detailPo.supplierName}`,
+                shopName: shopProfile.shopName || 'Muso Pos',
+                shopAddress: shopProfile.address,
+                shopPhone: shopProfile.phone,
+                lines: [
+                  { left: 'Date', right: new Date(detailPo.createdAt).toLocaleDateString() },
+                  { left: 'Status', right: getPoStatusLabel(detailPo.status) },
+                  { separator: true, left: '' },
+                  ...detailMetrics.rows.map((r) => ({
+                    left: `${r.productName} (${r.displayQty ?? r.qtyPacks} ${normalizeUomDisplay(r.unitName || 'Packs')})`,
+                    right: formatUsd(r.lineTotal),
+                  })),
+                  { separator: true, left: '' },
+                  { left: 'Subtotal', right: formatUsd(detailMetrics.subtotalCost) },
+                  ...(detailMetrics.orderDisc > 0
+                    ? [{ left: 'Discount', right: `-${formatUsd(detailMetrics.orderDisc)}` }]
+                    : []),
+                  { left: 'ORDER TOTAL', right: formatUsd(detailMetrics.totalCost), bold: true },
+                ],
+              })}
+            />
 
             <div className="overflow-x-auto border border-neutral-800 print:border-black rounded-xl">
               <table className="w-full text-left text-[12px]">
@@ -864,6 +1436,7 @@ export const PurchaseOrdersView: React.FC = () => {
                     <th className="py-2 px-2.5">Product</th>
                     <th className="py-2 px-2.5 text-right">Qty</th>
                     <th className="py-2 px-2.5 text-right">Unit Cost</th>
+                    <th className="py-2 px-2.5 text-right">Discount</th>
                     <th className="py-2 px-2.5 text-right">Selling</th>
                     <th className="py-2 px-2.5 text-right">GP %</th>
                     <th className="py-2 px-2.5 text-right">Line Total</th>
@@ -876,10 +1449,13 @@ export const PurchaseOrdersView: React.FC = () => {
                         {r.productName}
                       </td>
                       <td className="py-2 px-2.5 text-right">
-                        {r.displayQty ?? r.qtyPacks} {r.unitName || 'Packs'} ({r.qtyUnits}{' '}
-                        {productMap.get(r.productId)?.baseUnit || 'u'})
+                        {r.displayQty ?? r.qtyPacks} {normalizeUomDisplay(r.unitName || 'Packs')} ({r.qtyUnits}{' '}
+                        {normalizeUomDisplay(productMap.get(r.productId)?.baseUnit)})
                       </td>
                       <td className="py-2 px-2.5 text-right">{formatUsd(r.unitCost)}</td>
+                      <td className="py-2 px-2.5 text-right text-amber-300 print:text-black">
+                        {r.lineDisc > 0 ? `${r.discTag} (${formatUsd(r.lineDisc)})` : '-'}
+                      </td>
                       <td className="py-2 px-2.5 text-right">{formatUsd(r.selling)}</td>
                       <td
                         className={`py-2 px-2.5 text-right font-bold ${
@@ -899,7 +1475,25 @@ export const PurchaseOrdersView: React.FC = () => {
               </table>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-neutral-950 print:bg-neutral-100 border border-neutral-800 print:border-black rounded-xl p-3 font-mono">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 bg-neutral-950 print:bg-neutral-100 border border-neutral-800 print:border-black rounded-xl p-3 font-mono">
+              <div>
+                <div className="text-[11px] font-sans text-neutral-400 print:text-black">
+                  Subtotal
+                </div>
+                <div className="text-[14px] font-bold text-white print:text-black">
+                  {formatUsd(detailMetrics.subtotalCost)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] font-sans text-neutral-400 print:text-black">
+                  Order Discount
+                </div>
+                <div className="text-[14px] font-bold text-amber-300 print:text-black">
+                  {detailMetrics.orderDisc > 0
+                    ? `${detailMetrics.orderDiscTag} (-${formatUsd(detailMetrics.orderDisc)})`
+                    : formatUsd(0)}
+                </div>
+              </div>
               <div>
                 <div className="text-[11px] font-sans text-neutral-400 print:text-black">
                   Order Total (Cost)
@@ -912,7 +1506,7 @@ export const PurchaseOrdersView: React.FC = () => {
                 <div className="text-[11px] font-sans text-neutral-400 print:text-black">
                   Est. Selling Total
                 </div>
-                <div className="text-[15px] font-extrabold text-white print:text-black">
+                <div className="text-[14px] font-bold text-white print:text-black">
                   {formatUsd(detailMetrics.totalSell)}
                 </div>
               </div>

@@ -101,6 +101,7 @@ service cloud.firestore {
         request.resource.data.shopCode is string &&
         request.resource.data.shopCode.size() >= 1 &&
         request.resource.data.shopCode.size() <= 32 &&
+        (!('shopCode' in resource.data) || resource.data.shopCode == '' || request.resource.data.shopCode == resource.data.shopCode) &&
         request.resource.data.shopName is string &&
         request.resource.data.shopName.size() >= 1 &&
         request.resource.data.shopName.size() <= 140;
@@ -143,7 +144,12 @@ service cloud.firestore {
         allow create, update: if isValidId(shopId) && isValidId(docId) && isAllowedSubCol(subCol) &&
           canAccessShop(shopId) &&
           isValidId(request.resource.data.id) &&
-          request.resource.data.id == docId;
+          request.resource.data.id == docId &&
+          request.resource.data.shopId == shopId &&
+          request.resource.data.shopCode is string &&
+          request.resource.data.shopCode.size() >= 1 &&
+          request.resource.data.shopCode.size() <= 32 &&
+          request.resource.data.shopCode == get(/databases/$(database)/documents/shops/$(shopId)).data.shopCode;
         allow delete: if isValidId(shopId) && isValidId(docId) && isAllowedSubCol(subCol) &&
           canAccessShop(shopId);
       }

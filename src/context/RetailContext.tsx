@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AppNotification,
   BillingCycle,
   CurrencyCode,
   Customer,
@@ -18,6 +19,11 @@ import {
   PlanTier,
   Product,
   ProductSellingUnit,
+  ProductionBatch,
+  ProductionIngredient,
+  ProductionRecipe,
+  ProductionVarianceReason,
+  ProductionVarianceRecord,
   Promotion,
   PromotionStatus,
   PromotionType,
@@ -45,24 +51,47 @@ import {
   UomUnitType,
   UserRole,
 } from '../types/retail';
-import { computeUnitCost, isDecimalUom, round2, roundQtyForUom } from '../utils/packUtils';
+import {
+  computeUnitCost,
+  isDecimalUom,
+  round2,
+  roundQtyForUom,
+  roundSignedQtyForUom,
+} from '../utils/packUtils';
+import {
+  cleanProductName,
+  fixBusinessText,
+  isBannedSupplierName,
+  normalizeWorkspaceData,
+} from '../utils/dataCleanup';
+import { computeCashFlowStatement } from '../utils/financialReports';
+import { getTodayLocalDateKey, toLocalDateKey } from '../utils/stockReport';
 import {
   formatReceiptNumber,
   getUserInitials,
   resolveUniqueReceiptNumber,
 } from '../utils/receiptNumbering';
 import {
+  loadVisibleReportsFromStorage,
+  sanitizeVisibleReportIds,
+  saveVisibleReportsToStorage,
+} from '../utils/reportCatalog';
+import {
   auth,
   clearShopOperationalDataInCloud,
   CloudDeletion,
+  CloudShopSummary,
   deleteShopCompletelyFromCloud,
   fbSignOut,
   findUserCloudShopId,
+  findUserCloudShops,
   generateShopCode,
   generateShopId,
   googleProvider,
+  isFirestoreQuotaError,
   joinShopByCodeAndPin,
   mergeWithConflictResolution,
+  normalizeShopCode,
   onAuthStateChanged,
   pullShopFromCloud,
   RetailCloudPayload,
@@ -105,6 +134,10 @@ interface WorkspacePersistedState {
   shifts: ShiftSession[];
   expenses: ExpenseRecord[];
   expenseCodes: ExpenseCode[];
+  productionRecipes: ProductionRecipe[];
+  productionBatches: ProductionBatch[];
+  productionVariances: ProductionVarianceRecord[];
+  notifications: AppNotification[];
   pendingSync: PendingSyncItem[];
   syncLogs: SyncLogEntry[];
   lastSyncedAt: string;
@@ -199,12 +232,15 @@ function createEmptyWorkspace(): WorkspacePersistedState {
       currencyRates: { USD: 1, ZiG: 27.5, ZAR: 18.5, BWP: 13.6 },
       autoBackupDaily: true,
       lastAutoBackupAt: '',
-      expenseApprovalLimitUsd: 100,
+      expenseApprovalMode: 'ALL',
+      expenseApprovalLimitUsd: 20,
       openingCapitalUsd: 0,
       openingCashUsd: 0,
       openingBankUsd: 0,
       openingMobileMoneyUsd: 0,
       drawingsUsd: 0,
+      allowNegativeStock: false,
+      visibleReports: [],
     },
     subscription: {
       plan: 'TRIAL',
@@ -240,6 +276,10 @@ function createEmptyWorkspace(): WorkspacePersistedState {
     shifts: [],
     expenses: [],
     expenseCodes: buildInitialExpenseCodes(),
+    productionRecipes: [],
+    productionBatches: [],
+    productionVariances: [],
+    notifications: [],
     pendingSync: [],
     syncLogs: [],
     lastSyncedAt: '',
@@ -261,11 +301,14 @@ function loadSavedWorkspace(): WorkspacePersistedState {
         mergedProfile.shopCode = generateShopCode(mergedProfile.shopName || 'Muso');
       }
     }
+    mergedProfile.visibleReports = Array.isArray(parsed.shopProfile?.visibleReports)
+      ? sanitizeVisibleReportIds(parsed.shopProfile.visibleReports)
+      : loadVisibleReportsFromStorage(mergedProfile.shopId) ?? [];
     const savedProducts = Array.isArray(parsed.products) ? parsed.products : [];
     const savedDepts = Array.isArray(parsed.departments)
       ? parsed.departments
       : buildInitialDepartments(savedProducts);
-    return {
+    const rawWorkspace: WorkspacePersistedState = {
       ...empty,
       ...parsed,
       shopProfile: mergedProfile,
@@ -296,9 +339,16 @@ function loadSavedWorkspace(): WorkspacePersistedState {
         Array.isArray(parsed.expenseCodes) && parsed.expenseCodes.length > 0
           ? parsed.expenseCodes
           : empty.expenseCodes,
+      productionRecipes: Array.isArray(parsed.productionRecipes) ? parsed.productionRecipes : [],
+      productionBatches: Array.isArray(parsed.productionBatches) ? parsed.productionBatches : [],
+      productionVariances: Array.isArray(parsed.productionVariances)
+        ? parsed.productionVariances
+        : [],
+      notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
       pendingSync: Array.isArray(parsed.pendingSync) ? parsed.pendingSync : [],
       syncLogs: Array.isArray(parsed.syncLogs) ? parsed.syncLogs : [],
     };
+    return normalizeWorkspaceData(rawWorkspace);
   } catch {
     return createEmptyWorkspace();
   }
@@ -359,6 +409,10 @@ interface RetailContextValue {
   activeShift: ShiftSession | null;
   expenses: ExpenseRecord[];
   expenseCodes: ExpenseCode[];
+  productionRecipes: ProductionRecipe[];
+  productionBatches: ProductionBatch[];
+  productionVariances: ProductionVarianceRecord[];
+  notifications: AppNotification[];
   pendingSync: PendingSyncItem[];
   syncLogs: SyncLogEntry[];
   isOnline: boolean;
@@ -450,32 +504,42 @@ interface RetailContextValue {
   // Products
   addProduct: (input: NewProductInput) => Product;
   updateProduct: (id: string, patch: Partial<Product>) => void;
+  bulkRenameProducts: (updates: Array<{ id: string; name: string }>) => number;
   deleteProduct: (id: string) => void;
   importProductsBatch: (rows: NewProductInput[]) => number;
 
   // Sales / POS & Discount Approval
   recordSale: (params: {
     items: SaleLineItem[];
+    cartDiscountType?: 'AMOUNT' | 'PERCENT';
+    cartDiscountValue?: number;
     discountUsd: number;
+    vatUsd?: number;
     tenders: SaleTender[];
     customerId?: string;
     creditChargedUsd?: number;
     depositUsedUsd?: number;
     discountApprovedBy?: string;
     discountApprovedById?: string;
+    note?: string;
   }) => Sale;
+  updateSaleNote: (saleId: string, newNote: string) => { ok: boolean; error?: string };
   verifyApproverPin: (pin: string) => { ok: boolean; approver?: StaffUser; error?: string };
   holdSaleForDiscountApproval: (params: {
     customerId: string;
     customerName: string;
     items: SaleLineItem[];
     subtotalUsd: number;
+    cartDiscountType?: 'AMOUNT' | 'PERCENT';
+    cartDiscountValue?: number;
     cartDiscountUsd: number;
     totalDiscountUsd: number;
+    vatUsd?: number;
     totalUsd: number;
     tenders: SaleTender[];
     creditChargedUsd: number;
     depositUsedUsd: number;
+    note?: string;
   }) => HeldDiscountSale;
   approveHeldSaleWithPin: (params: {
     heldSaleId: string;
@@ -574,13 +638,22 @@ interface RetailContextValue {
   createPurchaseOrder: (params: {
     invoiceNumber?: string;
     referenceNumber?: string;
-    status?: 'DRAFT' | 'SENT' | 'PENDING';
+    status?: 'DRAFT' | 'SENT' | 'PENDING' | 'CANCELLED';
     supplierId: string;
     supplierName: string;
     items: PurchaseOrderLine[];
+    subtotalUsd?: number;
+    discountType?: 'AMOUNT' | 'PERCENT';
+    discountValue?: number;
+    discountUsd?: number;
+    vatUsd?: number;
+    totalCostUsd?: number;
     notes?: string;
   }) => PurchaseOrder;
-  updatePurchaseOrderStatus: (poId: string, status: 'DRAFT' | 'SENT' | 'PENDING') => void;
+  updatePurchaseOrderStatus: (
+    poId: string,
+    status: 'DRAFT' | 'SENT' | 'PENDING' | 'CANCELLED'
+  ) => void;
   createGrn: (params: {
     poId?: string;
     invoiceNumber?: string;
@@ -604,9 +677,60 @@ interface RetailContextValue {
     reason: string;
   }) => StockAdjustment | null;
 
+  // Production, Recipes & Variances
+  verifyAdminPin: (pin: string) => boolean;
+  createProductionRecipe: (params: {
+    name: string;
+    department: string;
+    sellPrice: number;
+    ingredients: Array<{ productId: string; qtyPerUnit: number }>;
+    sku?: string;
+    barcode?: string;
+  }) => { ok: boolean; recipe?: ProductionRecipe; error?: string };
+  updateProductionRecipe: (
+    recipeId: string,
+    patch: {
+      name?: string;
+      department?: string;
+      sellPrice?: number;
+      ingredients?: Array<{ productId: string; qtyPerUnit: number }>;
+    }
+  ) => { ok: boolean; error?: string };
+  deleteProductionRecipe: (recipeId: string) => void;
+  produceRecipeBatch: (params: {
+    recipeId: string;
+    qtyToMake: number;
+    actualUnitCostOverride?: number;
+  }) => { ok: boolean; batch?: ProductionBatch; error?: string };
+  applyBatchPriceCostEdit: (params: {
+    batchId: string;
+    newActualUnitCost: number;
+    newSellPrice: number;
+    scope: 'THIS_BATCH' | 'ALL_STOCK';
+  }) => { ok: boolean; error?: string };
+  addManualVariance: (params: {
+    productId: string;
+    qtyVariance: number;
+    costVarianceUsd: number;
+    reason: ProductionVarianceReason;
+    notes?: string;
+  }) => { ok: boolean; variance?: ProductionVarianceRecord; error?: string };
+  deleteProductionVariance: (
+    varianceId: string,
+    adminPin: string
+  ) => { ok: boolean; error?: string };
+
   // Shifts, Expenses & Expense Codes
-  openShift: (openingFloatUsd: number) => ShiftSession;
-  closeShift: (shiftId: string, closingCountedUsd: number) => void;
+  openShift: (
+    arg:
+      | number
+      | {
+          openingCashInDrawerUsd: number;
+          floatChangeUsd: number;
+          businessDate?: string;
+        }
+  ) => ShiftSession;
+  closeShift: (shiftId: string, closingCountedUsd: number, shortageReason?: string) => void;
   addExpenseCode: (params: {
     code: string;
     name: string;
@@ -641,16 +765,27 @@ interface RetailContextValue {
     reason?: string,
     approverPin?: string
   ) => { ok: boolean; error?: string };
+  voidExpense: (
+    expenseId: string,
+    reason: string
+  ) => { ok: boolean; error?: string };
   markExpensePaid: (
     expenseId: string,
     paymentMethod: ExpensePaymentMethod
   ) => void;
+  markNotificationRead: (notificationId: string) => void;
+  markAllNotificationsRead: () => void;
 
   // Offline Sync & Backups
   syncNow: () => Promise<{ ok: boolean; message: string }>;
   signInWithGoogleCloud: () => Promise<void>;
   signOutCloud: () => Promise<void>;
-  pullCloudWorkspace: () => Promise<{ ok: boolean; message: string }>;
+  pullCloudWorkspace: (requestedShopCode?: string) => Promise<{
+    ok: boolean;
+    message: string;
+    needsShopCode?: boolean;
+    availableShops?: CloudShopSummary[];
+  }>;
   exportBackupJson: (useAutoBackup?: boolean) => void;
   createBackupNow: () => void;
   restoreFromBackupJson: (jsonText: string) => { ok: boolean; message: string };
@@ -691,6 +826,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const syncingRef = useRef(false);
   const lastAutoSyncFailedSigRef = useRef<string | null>(null);
   const suppressRealtimeUntilRef = useRef<number>(0);
+  const quotaCooldownUntilRef = useRef<number>(0);
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -784,6 +920,10 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         heldSales: state.heldSales,
         shifts: state.shifts,
         expenses: state.expenses,
+        expenseCodes: state.expenseCodes,
+        productionRecipes: state.productionRecipes,
+        productionBatches: state.productionBatches,
+        productionVariances: state.productionVariances,
       },
     };
     try {
@@ -965,6 +1105,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           },
         ],
       };
+      lastAutoSyncFailedSigRef.current = null;
       setState(nextState);
       setActiveUserId(adminId);
     },
@@ -984,9 +1125,10 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         const nowIso = new Date().toISOString();
         const empty = createEmptyWorkspace();
+        const cleanedPayload = normalizeWorkspaceData(res.payload);
         setState({
           ...empty,
-          ...res.payload,
+          ...cleanedPayload,
           isShopInitialized: true,
           pendingSync: [],
           lastSyncedAt: nowIso,
@@ -996,11 +1138,12 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               timestamp: nowIso,
               status: 'SYNCED',
               entityType: 'CLOUD',
-              summary: `Joined Shop ${res.payload.shopProfile.shopCode}`,
-              detail: `Synced ${res.payload.products.length} products, ${res.payload.staffUsers.length} users.`,
+              summary: `Joined Shop ${cleanedPayload.shopProfile.shopCode}`,
+              detail: `Synced ${cleanedPayload.products.length} products, ${cleanedPayload.staffUsers.length} users.`,
             },
           ],
         });
+        lastAutoSyncFailedSigRef.current = null;
         setActiveUserId('');
         return { ok: true };
       } catch (err) {
@@ -1295,11 +1438,24 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const updateShopProfile = useCallback((patch: Partial<ShopProfile>) => {
-    setState((prev) => ({
-      ...prev,
-      shopProfile: { ...prev.shopProfile, ...patch },
-      pendingSync: enqueueSync(prev, 'SHOP', 'root', 'Updated shop profile'),
-    }));
+    setState((prev) => {
+      const nextVisibleReports =
+        patch.visibleReports !== undefined
+          ? sanitizeVisibleReportIds(patch.visibleReports)
+          : prev.shopProfile.visibleReports;
+      if (patch.visibleReports !== undefined) {
+        saveVisibleReportsToStorage(nextVisibleReports || [], prev.shopProfile.shopId);
+      }
+      return {
+        ...prev,
+        shopProfile: {
+          ...prev.shopProfile,
+          ...patch,
+          ...(nextVisibleReports !== undefined ? { visibleReports: nextVisibleReports } : {}),
+        },
+        pendingSync: enqueueSync(prev, 'SHOP', 'root', 'Updated shop profile'),
+      };
+    });
   }, []);
 
   const isTrialExpired = useMemo(() => {
@@ -1341,27 +1497,40 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         message: `Restored active ${state.subscription.plan} subscription.`,
       };
     }
-    if (cloudUser && isOnline) {
-      const targetShopId =
-        state.shopProfile.shopId || (await findUserCloudShopId(cloudUser.uid)) || cloudUser.uid;
-      const remote = await pullShopFromCloud(targetShopId);
-      if (remote && remote.subscription.plan !== 'TRIAL') {
-        setState((prev) => ({
-          ...prev,
-          subscription: remote.subscription,
-        }));
-        setIsPaywallOpen(false);
-        return {
-          ok: true,
-          message: `Restored ${remote.subscription.plan} purchase from cloud account.`,
-        };
+    if (cloudUser && isOnline && state.shopProfile.shopId && state.shopProfile.shopCode) {
+      try {
+        const targetShopCode = normalizeShopCode(state.shopProfile.shopCode);
+        const targetShopId =
+          state.shopProfile.shopId || (await findUserCloudShopId(cloudUser.uid, targetShopCode));
+        if (targetShopId && targetShopCode) {
+          const remote = await pullShopFromCloud(targetShopId, targetShopCode);
+          if (remote && remote.subscription.plan !== 'TRIAL') {
+            setState((prev) => ({
+              ...prev,
+              subscription: remote.subscription,
+            }));
+            setIsPaywallOpen(false);
+            return {
+              ok: true,
+              message: `Restored ${remote.subscription.plan} purchase from cloud account.`,
+            };
+          }
+        }
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          quotaCooldownUntilRef.current = Date.now() + 5 * 60 * 1000;
+          return {
+            ok: false,
+            message: 'Cloud quota limit reached temporarily. Please try again in a few minutes.',
+          };
+        }
       }
     }
     return {
       ok: false,
       message: 'No existing Google Play subscription found for this account.',
     };
-  }, [state.subscription.plan, state.shopProfile.shopId, cloudUser, isOnline]);
+  }, [state.subscription.plan, state.shopProfile.shopId, state.shopProfile.shopCode, cloudUser, isOnline]);
 
   const unlockForTesting = useCallback((code: string): { ok: boolean; error?: string } => {
     if (code.trim() !== '123456') {
@@ -1647,7 +1816,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const unitCost = computeUnitCost(packCost, packSize);
       const prod: Product = {
         id: makeId('prd'),
-        name: input.name.trim(),
+        name: cleanProductName(input.name),
         sku:
           input.sku?.trim() ||
           `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
@@ -1690,11 +1859,14 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const packSize = Math.max(1, Math.floor(Number(patch.packSize ?? existing.packSize) || 1));
         const packCost = Math.max(0, Number(patch.packCost ?? existing.packCost) || 0);
         const unitCost = computeUnitCost(packCost, packSize);
+        const cleanedName =
+          patch.name !== undefined ? cleanProductName(patch.name) : existing.name;
         const nextStockUnits =
           patch.stockUnits !== undefined
-            ? roundQtyForUom(Number(patch.stockUnits) || 0, baseUnit)
+            ? prev.shopProfile.allowNegativeStock
+              ? roundSignedQtyForUom(Number(patch.stockUnits) || 0, baseUnit)
+              : roundQtyForUom(Number(patch.stockUnits) || 0, baseUnit)
             : existing.stockUnits;
-        const stockDelta = roundQtyForUom(nextStockUnits - existing.stockUnits, baseUnit);
 
         let nextAdjustments = prev.stockAdjustments;
         let nextSync = enqueueSync(prev, 'PRODUCT', id, 'Updated product');
@@ -1705,13 +1877,14 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const adj: StockAdjustment = {
             id: makeId('adj'),
             productId: existing.id,
-            productName: String(patch.name ?? existing.name),
+            productName: cleanedName,
             category: String(patch.category ?? existing.category) || 'Other',
             subCategory: String(patch.subCategory ?? existing.subCategory ?? ''),
             qtyDeltaUnits: signedDelta,
             unitCost,
             valueUsd: round2(signedDelta * unitCost),
             reason: 'Manual stock edit',
+            source: 'MANUAL',
             recordedBy: activeUser?.displayName || 'Admin',
             createdAt: now,
           };
@@ -1724,8 +1897,6 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           );
         }
 
-        void stockDelta;
-
         return {
           ...prev,
           products: prev.products.map((p) => {
@@ -1733,6 +1904,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             return {
               ...p,
               ...patch,
+              name: cleanedName,
               baseUnit,
               packSize,
               packCost: round2(packCost),
@@ -1751,6 +1923,47 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [activeUser]
   );
 
+  const bulkRenameProducts = useCallback(
+    (updates: Array<{ id: string; name: string }>): number => {
+      const cleanedMap = new Map<string, string>();
+      updates.forEach((u) => {
+        const cleaned = cleanProductName(u.name);
+        if (cleaned) cleanedMap.set(u.id, cleaned);
+      });
+      if (cleanedMap.size === 0) return 0;
+
+      const now = new Date().toISOString();
+      let changedCount = 0;
+      setState((prev) => {
+        let nextSync = prev.pendingSync;
+        const nextProducts = prev.products.map((p) => {
+          const nextName = cleanedMap.get(p.id);
+          if (!nextName || nextName === p.name) return p;
+          changedCount += 1;
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'PRODUCT',
+            p.id,
+            `Renamed product to ${nextName}`
+          );
+          return {
+            ...p,
+            name: nextName,
+            updatedAt: now,
+            updatedBy: activeUser?.displayName || 'Admin',
+          };
+        });
+        return {
+          ...prev,
+          products: nextProducts,
+          pendingSync: nextSync,
+        };
+      });
+      return changedCount || cleanedMap.size;
+    },
+    [activeUser]
+  );
+
   const deleteProduct = useCallback((id: string) => {
     setState((prev) => ({
       ...prev,
@@ -1763,14 +1976,15 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     (rows: NewProductInput[]): number => {
       const now = new Date().toISOString();
       const created: Product[] = rows
-        .filter((r) => r.name.trim().length > 0)
+        .map((r) => ({ ...r, cleanName: cleanProductName(r.name) }))
+        .filter((r) => r.cleanName.length > 0)
         .map((r, idx) => {
           const baseUnit: UomUnitType = r.baseUnit || 'Units';
           const packSize = Math.max(1, Math.floor(Number(r.packSize) || 1));
           const packCost = Math.max(0, Number(r.packCost) || 0);
           return {
             id: `${makeId('prd')}-${idx}`,
-            name: r.name.trim(),
+            name: r.cleanName,
             sku: r.sku?.trim() || `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
             barcode: r.barcode?.trim() || '',
             category: r.category?.trim() || 'Other',
@@ -1811,23 +2025,48 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const recordSale = useCallback(
     ({
       items,
+      cartDiscountType,
+      cartDiscountValue,
       discountUsd,
+      vatUsd = 0,
       tenders,
       customerId = '',
       creditChargedUsd = 0,
       depositUsedUsd = 0,
       discountApprovedBy,
       discountApprovedById,
+      note = '',
     }: {
       items: SaleLineItem[];
+      cartDiscountType?: 'AMOUNT' | 'PERCENT';
+      cartDiscountValue?: number;
       discountUsd: number;
+      vatUsd?: number;
       tenders: SaleTender[];
       customerId?: string;
       creditChargedUsd?: number;
       depositUsedUsd?: number;
       discountApprovedBy?: string;
       discountApprovedById?: string;
+      note?: string;
     }): Sale => {
+      const cur = stateRef.current;
+      const allowNeg = Boolean(cur.shopProfile.allowNegativeStock);
+      const qtyCheckMap = new Map<string, number>();
+      items.forEach((it) => {
+        qtyCheckMap.set(it.productId, (qtyCheckMap.get(it.productId) || 0) + it.qtyUnits);
+      });
+      if (!allowNeg) {
+        for (const [prodId, needed] of qtyCheckMap.entries()) {
+          const prod = cur.products.find((p) => p.id === prodId);
+          if (prod && needed > prod.stockUnits + 1e-6) {
+            throw new Error(
+              `Not enough stock - Have ${Math.max(0, prod.stockUnits)}, Need ${needed}`
+            );
+          }
+        }
+      }
+
       const now = new Date().toISOString();
       const user = activeUser || state.staffUsers[0];
       const initials = user ? user.initials || getUserInitials(user.displayName) : 'MP';
@@ -1837,18 +2076,21 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const { receiptNumber } = resolveUniqueReceiptNumber(candidateReceipt, existingReceipts);
 
       const subtotalUsd = round2(items.reduce((s, it) => s + it.lineTotal, 0));
-      const totalUsd = round2(Math.max(0, subtotalUsd - (Number(discountUsd) || 0)));
+      const cleanDiscount = round2(Math.max(0, Number(discountUsd) || 0));
+      const cleanVat = round2(Math.max(0, Number(vatUsd) || 0));
+      const totalUsd = round2(Math.max(0, subtotalUsd - cleanDiscount + cleanVat));
       const paidUsd = round2(tenders.reduce((s, t) => s + t.amountUsd, 0));
       const changeUsd = round2(
         Math.max(0, paidUsd + depositUsedUsd + creditChargedUsd - totalUsd)
       );
       const profitUsd = round2(
-        items.reduce((s, it) => s + it.lineProfit, 0) - (Number(discountUsd) || 0)
+        items.reduce((s, it) => s + it.lineProfit, 0) - cleanDiscount
       );
 
       const customer = customerId
         ? state.customers.find((c) => c.id === customerId)
         : undefined;
+      const cleanNote = (note || '').trim();
 
       const sale: Sale = {
         id: makeId('sale'),
@@ -1861,7 +2103,12 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         customerName: customer?.name || '',
         items,
         subtotalUsd,
-        discountUsd: round2(discountUsd),
+        ...(cleanDiscount > 0 && cartDiscountType ? { cartDiscountType } : {}),
+        ...(cleanDiscount > 0 && cartDiscountValue !== undefined
+          ? { cartDiscountValue: Number(cartDiscountValue) || 0 }
+          : {}),
+        discountUsd: cleanDiscount,
+        ...(cleanVat > 0 ? { vatUsd: cleanVat } : {}),
         totalUsd,
         tenders,
         paidUsd,
@@ -1871,6 +2118,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         profitUsd,
         discountApprovedBy: discountApprovedBy || undefined,
         discountApprovedById: discountApprovedById || undefined,
+        ...(cleanNote ? { note: cleanNote } : {}),
         shiftId: activeShift?.id || '',
         createdAt: now,
       };
@@ -1884,9 +2132,12 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const nextProducts = prev.products.map((p) => {
           const soldQty = qtyByProd.get(p.id);
           if (!soldQty) return p;
+          const nextUnits = prev.shopProfile.allowNegativeStock
+            ? roundSignedQtyForUom(p.stockUnits - soldQty, p.baseUnit)
+            : roundQtyForUom(Math.max(0, p.stockUnits - soldQty), p.baseUnit);
           return {
             ...p,
-            stockUnits: roundQtyForUom(Math.max(0, p.stockUnits - soldQty), p.baseUnit),
+            stockUnits: nextUnits,
             updatedAt: now,
             updatedBy: user?.displayName || 'POS',
           };
@@ -1966,6 +2217,37 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [activeUser, state.staffUsers, state.sales, state.customers, activeShift]
   );
 
+  const updateSaleNote = useCallback(
+    (saleId: string, newNote: string): { ok: boolean; error?: string } => {
+      if (!activeUser || activeUser.role !== 'ADMIN') {
+        return { ok: false, error: 'Only Admin can edit a sale note after checkout.' };
+      }
+      const cleanNote = newNote.trim();
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        sales: prev.sales.map((s) =>
+          s.id === saleId
+            ? {
+                ...s,
+                note: cleanNote,
+                noteEditedBy: activeUser.displayName,
+                noteEditedAt: now,
+              }
+            : s
+        ),
+        pendingSync: enqueueSync(
+          prev,
+          'SALE',
+          saleId,
+          `Edited sale note by ${activeUser.displayName}`
+        ),
+      }));
+      return { ok: true };
+    },
+    [activeUser]
+  );
+
   const verifyApproverPin = useCallback(
     (pin: string): { ok: boolean; approver?: StaffUser; error?: string } => {
       const cleanPin = pin.trim();
@@ -2002,23 +2284,31 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       customerName,
       items,
       subtotalUsd,
+      cartDiscountType,
+      cartDiscountValue,
       cartDiscountUsd,
       totalDiscountUsd,
+      vatUsd = 0,
       totalUsd,
       tenders,
       creditChargedUsd,
       depositUsedUsd,
+      note = '',
     }: {
       customerId: string;
       customerName: string;
       items: SaleLineItem[];
       subtotalUsd: number;
+      cartDiscountType?: 'AMOUNT' | 'PERCENT';
+      cartDiscountValue?: number;
       cartDiscountUsd: number;
       totalDiscountUsd: number;
+      vatUsd?: number;
       totalUsd: number;
       tenders: SaleTender[];
       creditChargedUsd: number;
       depositUsedUsd: number;
+      note?: string;
     }): HeldDiscountSale => {
       const now = new Date().toISOString();
       const held: HeldDiscountSale = {
@@ -2030,12 +2320,16 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         customerName,
         items,
         subtotalUsd: round2(subtotalUsd),
+        ...(cartDiscountType ? { cartDiscountType } : {}),
+        ...(cartDiscountValue !== undefined ? { cartDiscountValue } : {}),
         cartDiscountUsd: round2(cartDiscountUsd),
         totalDiscountUsd: round2(totalDiscountUsd),
+        ...(vatUsd > 0 ? { vatUsd: round2(vatUsd) } : {}),
         totalUsd: round2(totalUsd),
         tenders,
         creditChargedUsd: round2(creditChargedUsd),
         depositUsedUsd: round2(depositUsedUsd),
+        ...(note.trim() ? { note: note.trim() } : {}),
         createdAt: now,
         updatedAt: now,
       };
@@ -2071,16 +2365,28 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return { ok: false, error: authRes.error || 'Approver verification failed.' };
       }
 
-      const sale = recordSale({
-        items: held.items,
-        discountUsd: held.cartDiscountUsd,
-        tenders: held.tenders,
-        customerId: held.customerId,
-        creditChargedUsd: held.creditChargedUsd,
-        depositUsedUsd: held.depositUsedUsd,
-        discountApprovedBy: authRes.approver.displayName,
-        discountApprovedById: authRes.approver.id,
-      });
+      let sale: Sale;
+      try {
+        sale = recordSale({
+          items: held.items,
+          cartDiscountType: held.cartDiscountType,
+          cartDiscountValue: held.cartDiscountValue,
+          discountUsd: held.cartDiscountUsd,
+          vatUsd: held.vatUsd,
+          tenders: held.tenders,
+          customerId: held.customerId,
+          creditChargedUsd: held.creditChargedUsd,
+          depositUsedUsd: held.depositUsedUsd,
+          discountApprovedBy: authRes.approver.displayName,
+          discountApprovedById: authRes.approver.id,
+          note: held.note,
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Insufficient stock for held sale.',
+        };
+      }
 
       setState((prev) => ({
         ...prev,
@@ -2394,14 +2700,22 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             },
           ];
 
-      const sale = recordSale({
-        items: saleItems,
-        discountUsd: 0,
-        tenders,
-        customerId: quotation.customerId,
-        creditChargedUsd: isCredit ? totalUsd : 0,
-        depositUsedUsd: 0,
-      });
+      let sale: Sale;
+      try {
+        sale = recordSale({
+          items: saleItems,
+          discountUsd: 0,
+          tenders,
+          customerId: quotation.customerId,
+          creditChargedUsd: isCredit ? totalUsd : 0,
+          depositUsedUsd: 0,
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Insufficient stock to convert quotation.',
+        };
+      }
 
       const now = new Date().toISOString();
       setState((prev) => ({
@@ -2528,10 +2842,14 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       address?: string;
       notes?: string;
     }): Supplier => {
+      const cleanedName = fixBusinessText(input.name);
+      if (isBannedSupplierName(cleanedName)) {
+        throw new Error('Bakers Inn Bread is a product, not a supplier.');
+      }
       const now = new Date().toISOString();
       const supplier: Supplier = {
         id: makeId('sup'),
-        name: input.name.trim(),
+        name: cleanedName,
         phone: input.phone.trim(),
         email: input.email?.trim() || '',
         address: input.address?.trim() || '',
@@ -2550,10 +2868,21 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const updateSupplier = useCallback((id: string, patch: Partial<Supplier>) => {
+    const cleanedName = patch.name !== undefined ? fixBusinessText(patch.name) : undefined;
+    if (cleanedName && isBannedSupplierName(cleanedName)) {
+      throw new Error('Bakers Inn Bread is a product, not a supplier.');
+    }
     setState((prev) => ({
       ...prev,
       suppliers: prev.suppliers.map((s) =>
-        s.id === id ? { ...s, ...patch, updatedAt: new Date().toISOString() } : s
+        s.id === id
+          ? {
+              ...s,
+              ...patch,
+              ...(cleanedName !== undefined ? { name: cleanedName } : {}),
+              updatedAt: new Date().toISOString(),
+            }
+          : s
       ),
       pendingSync: enqueueSync(prev, 'SUPPLIER', id, 'Updated supplier'),
     }));
@@ -2973,29 +3302,57 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     ({
       invoiceNumber = '',
       referenceNumber = '',
-      status = 'PENDING',
+      status = 'DRAFT',
       supplierId,
       supplierName,
       items,
+      subtotalUsd,
+      discountType,
+      discountValue,
+      discountUsd = 0,
+      vatUsd = 0,
+      totalCostUsd: explicitTotalCostUsd,
       notes = '',
     }: {
       invoiceNumber?: string;
       referenceNumber?: string;
-      status?: 'DRAFT' | 'SENT' | 'PENDING';
+      status?: 'DRAFT' | 'SENT' | 'PENDING' | 'CANCELLED';
       supplierId: string;
       supplierName: string;
       items: PurchaseOrderLine[];
+      subtotalUsd?: number;
+      discountType?: 'AMOUNT' | 'PERCENT';
+      discountValue?: number;
+      discountUsd?: number;
+      vatUsd?: number;
+      totalCostUsd?: number;
       notes?: string;
     }): PurchaseOrder => {
       const cleanInv = invoiceNumber.trim();
-      const cleanRef = referenceNumber.trim();
+      const cleanRef = referenceNumber.trim() || cleanInv;
 
       const now = new Date().toISOString();
-      const totalCostUsd = round2(
-        items.reduce((s, it) => s + it.qtyPacks * it.packCost, 0)
+      const computedSubtotal = round2(
+        subtotalUsd !== undefined
+          ? subtotalUsd
+          : items.reduce(
+              (s, it) =>
+                s +
+                (it.netLineTotalUsd !== undefined
+                  ? it.netLineTotalUsd
+                  : Math.max(0, it.qtyPacks * it.packCost - (it.lineDiscountUsd || 0))),
+              0
+            )
       );
-      const safeStatus: 'DRAFT' | 'SENT' | 'PENDING' =
-        status === 'DRAFT' || status === 'SENT' ? status : 'PENDING';
+      const cleanDiscountUsd = round2(Math.max(0, Number(discountUsd) || 0));
+      const cleanVatUsd = round2(Math.max(0, Number(vatUsd) || 0));
+      const totalCostUsd = round2(
+        explicitTotalCostUsd !== undefined
+          ? explicitTotalCostUsd
+          : Math.max(0, computedSubtotal - cleanDiscountUsd + cleanVatUsd)
+      );
+      const safeStatus: 'DRAFT' | 'SENT' | 'PENDING' | 'CANCELLED' =
+        status === 'DRAFT' || status === 'SENT' || status === 'CANCELLED' ? status : 'PENDING';
 
       const po: PurchaseOrder = {
         id: makeId('po'),
@@ -3003,9 +3360,14 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         invoiceNumber: cleanInv,
         referenceNumber: cleanRef,
         supplierId,
-        supplierName,
+        supplierName: fixBusinessText(supplierName),
         status: safeStatus,
-        items,
+        items: items.map((it) => ({ ...it, productName: cleanProductName(it.productName) })),
+        subtotalUsd: computedSubtotal,
+        ...(cleanDiscountUsd > 0 && discountType ? { discountType } : {}),
+        ...(cleanDiscountUsd > 0 && discountValue !== undefined ? { discountValue } : {}),
+        ...(cleanDiscountUsd > 0 ? { discountUsd: cleanDiscountUsd } : {}),
+        ...(cleanVatUsd > 0 ? { vatUsd: cleanVatUsd } : {}),
         totalCostUsd,
         notes: notes.trim(),
         createdBy: activeUser?.displayName || 'Staff',
@@ -3023,8 +3385,13 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const updatePurchaseOrderStatus = useCallback(
-    (poId: string, status: 'DRAFT' | 'SENT' | 'PENDING') => {
-      if (status !== 'DRAFT' && status !== 'SENT' && status !== 'PENDING') {
+    (poId: string, status: 'DRAFT' | 'SENT' | 'PENDING' | 'CANCELLED') => {
+      if (
+        status !== 'DRAFT' &&
+        status !== 'SENT' &&
+        status !== 'PENDING' &&
+        status !== 'CANCELLED'
+      ) {
         return;
       }
       setState((prev) => ({
@@ -3090,7 +3457,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         poId: poId || '',
         invoiceNumber: cleanInvoiceNumber,
         supplierId: supplierId || '',
-        supplierName: supplierName.trim() || 'Direct Supplier',
+        supplierName: fixBusinessText(supplierName) || 'Direct Supplier',
         paymentType,
         paymentReference: (paymentReference || '').trim(),
         paidUsd: safePaid,
@@ -3306,6 +3673,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         unitCost: target.unitCost,
         valueUsd: round2(actualDelta * target.unitCost),
         reason: reason.trim() || (actualDelta > 0 ? 'Stock In Adjustment' : 'Shrinkage / Damage'),
+        source: 'MANUAL',
         recordedBy: activeUser?.displayName || 'Staff',
         createdAt: now,
       };
@@ -3346,19 +3714,802 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [activeUser]
   );
 
-  // Shifts & Expenses
-  const openShift = useCallback(
-    (openingFloatUsd: number): ShiftSession => {
+  // Shifts, Production & Expenses
+  const verifyAdminPin = useCallback((pin: string): boolean => {
+    const cleanPin = pin.trim();
+    if (!cleanPin) return false;
+    return stateRef.current.staffUsers.some(
+      (u) => u.role === 'ADMIN' && u.status === 'ACTIVE' && u.pin === cleanPin
+    );
+  }, []);
+
+  const createProductionRecipe = useCallback(
+    ({
+      name,
+      department,
+      sellPrice,
+      ingredients,
+      sku,
+      barcode,
+    }: {
+      name: string;
+      department: string;
+      sellPrice: number;
+      ingredients: Array<{ productId: string; qtyPerUnit: number }>;
+      sku?: string;
+      barcode?: string;
+    }): { ok: boolean; recipe?: ProductionRecipe; error?: string } => {
+      const cleanName = cleanProductName(name);
+      if (!cleanName) {
+        return { ok: false, error: 'Enter a Recipe Name.' };
+      }
+      if (!ingredients || ingredients.length === 0) {
+        return { ok: false, error: 'Add at least 1 ingredient from stock.' };
+      }
+      const cur = stateRef.current;
+      const prodMap = new Map(cur.products.map((p) => [p.id, p]));
+      const builtIngredients: ProductionIngredient[] = [];
+      for (const ing of ingredients) {
+        const prod = prodMap.get(ing.productId);
+        const qty = Math.max(0, Number(ing.qtyPerUnit) || 0);
+        if (!prod) {
+          return { ok: false, error: 'One or more selected ingredients could not be found.' };
+        }
+        if (qty <= 0) {
+          return { ok: false, error: `Quantity for ${prod.name} must be greater than 0.` };
+        }
+        builtIngredients.push({
+          productId: prod.id,
+          productName: prod.name,
+          baseUnit: prod.baseUnit || 'Units',
+          qtyPerUnit: Math.round(qty * 1000) / 1000,
+          unitCostAtSave: Number(prod.unitCost) || 0,
+        });
+      }
+
+      const standardUnitCost = round2(
+        builtIngredients.reduce((sum, ing) => {
+          const live = prodMap.get(ing.productId);
+          return sum + ing.qtyPerUnit * (Number(live?.unitCost ?? ing.unitCostAtSave) || 0);
+        }, 0)
+      );
+      const cleanDept = (department || 'Other').trim() || 'Other';
+      const cleanSell = round2(Math.max(0, Number(sellPrice) || 0));
       const now = new Date().toISOString();
+
+      // Create or reuse finished Product so it appears in POS & Stock like any normal product
+      const existingFinished = cur.products.find(
+        (p) => cleanProductName(p.name).toLowerCase() === cleanName.toLowerCase()
+      );
+      let finishedProduct: Product;
+      let createdNewProduct = false;
+      if (existingFinished) {
+        finishedProduct = {
+          ...existingFinished,
+          category: cleanDept,
+          packSize: 1,
+          packCost: standardUnitCost,
+          unitCost: standardUnitCost,
+          sellingPrice: cleanSell > 0 ? cleanSell : existingFinished.sellingPrice,
+          updatedAt: now,
+          updatedBy: activeUser?.displayName || 'Production',
+        };
+      } else {
+        createdNewProduct = true;
+        finishedProduct = {
+          id: makeId('prd'),
+          name: cleanName,
+          sku: sku?.trim() || `PROD-${Math.floor(1000 + Math.random() * 9000)}`,
+          barcode: barcode?.trim() || '',
+          category: cleanDept,
+          departmentId: '',
+          subCategory: '',
+          subDepartmentId: '',
+          packSize: 1,
+          packCost: standardUnitCost,
+          unitCost: standardUnitCost,
+          sellingPrice: cleanSell,
+          stockUnits: 0,
+          reorderLevel: 5,
+          supplierId: '',
+          baseUnit: 'Units',
+          sellingUnits: [],
+          createdAt: now,
+          updatedAt: now,
+          updatedBy: activeUser?.displayName || 'Production',
+        };
+      }
+
+      const recipe: ProductionRecipe = {
+        id: makeId('rcp'),
+        name: cleanName,
+        finishedProductId: finishedProduct.id,
+        department: cleanDept,
+        sellPrice: cleanSell,
+        standardUnitCost,
+        ingredients: builtIngredients,
+        createdBy: activeUser?.displayName || 'Admin',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setState((prev) => {
+        const nextProducts = createdNewProduct
+          ? [finishedProduct, ...prev.products]
+          : prev.products.map((p) => (p.id === finishedProduct.id ? finishedProduct : p));
+        const q1 = enqueueSync(
+          prev,
+          'PRODUCT',
+          finishedProduct.id,
+          `${createdNewProduct ? 'Added' : 'Updated'} produced item ${finishedProduct.name}`
+        );
+        const q2 = enqueueSync(
+          { ...prev, pendingSync: q1 },
+          'RECIPE',
+          recipe.id,
+          `Created recipe ${recipe.name}`
+        );
+        return {
+          ...prev,
+          products: nextProducts,
+          productionRecipes: [recipe, ...prev.productionRecipes],
+          pendingSync: q2,
+        };
+      });
+
+      return { ok: true, recipe };
+    },
+    [activeUser]
+  );
+
+  const updateProductionRecipe = useCallback(
+    (
+      recipeId: string,
+      patch: {
+        name?: string;
+        department?: string;
+        sellPrice?: number;
+        ingredients?: Array<{ productId: string; qtyPerUnit: number }>;
+      }
+    ): { ok: boolean; error?: string } => {
+      const cur = stateRef.current;
+      const target = cur.productionRecipes.find((r) => r.id === recipeId);
+      if (!target) return { ok: false, error: 'Recipe not found.' };
+      const prodMap = new Map(cur.products.map((p) => [p.id, p]));
+
+      let nextIngredients = target.ingredients;
+      if (patch.ingredients) {
+        if (patch.ingredients.length === 0) {
+          return { ok: false, error: 'Recipe needs at least 1 ingredient.' };
+        }
+        const rebuilt: ProductionIngredient[] = [];
+        for (const ing of patch.ingredients) {
+          const prod = prodMap.get(ing.productId);
+          const qty = Math.max(0, Number(ing.qtyPerUnit) || 0);
+          if (!prod || qty <= 0) {
+            return { ok: false, error: 'All ingredients need a valid product and qty > 0.' };
+          }
+          rebuilt.push({
+            productId: prod.id,
+            productName: prod.name,
+            baseUnit: prod.baseUnit || 'Units',
+            qtyPerUnit: Math.round(qty * 1000) / 1000,
+            unitCostAtSave: Number(prod.unitCost) || 0,
+          });
+        }
+        nextIngredients = rebuilt;
+      }
+
+      const nextStdCost = round2(
+        nextIngredients.reduce((s, ing) => {
+          const live = prodMap.get(ing.productId);
+          return s + ing.qtyPerUnit * (Number(live?.unitCost ?? ing.unitCostAtSave) || 0);
+        }, 0)
+      );
+      const nextName = patch.name !== undefined ? cleanProductName(patch.name) : target.name;
+      const nextDept =
+        patch.department !== undefined ? patch.department.trim() || 'Other' : target.department;
+      const nextSell =
+        patch.sellPrice !== undefined ? round2(Math.max(0, Number(patch.sellPrice) || 0)) : target.sellPrice;
+      const now = new Date().toISOString();
+
+      setState((prev) => ({
+        ...prev,
+        productionRecipes: prev.productionRecipes.map((r) =>
+          r.id === recipeId
+            ? {
+                ...r,
+                name: nextName,
+                department: nextDept,
+                sellPrice: nextSell,
+                standardUnitCost: nextStdCost,
+                ingredients: nextIngredients,
+                updatedAt: now,
+              }
+            : r
+        ),
+        products: prev.products.map((p) =>
+          p.id === target.finishedProductId
+            ? {
+                ...p,
+                name: nextName,
+                category: nextDept,
+                sellingPrice: nextSell,
+                packCost: nextStdCost,
+                unitCost: nextStdCost,
+                updatedAt: now,
+              }
+            : p
+        ),
+        pendingSync: enqueueSync(prev, 'RECIPE', recipeId, `Updated recipe ${nextName}`),
+      }));
+
+      return { ok: true };
+    },
+    []
+  );
+
+  const deleteProductionRecipe = useCallback((recipeId: string) => {
+    setState((prev) => ({
+      ...prev,
+      productionRecipes: prev.productionRecipes.filter((r) => r.id !== recipeId),
+      pendingSync: enqueueSync(prev, 'RECIPE', recipeId, 'Deleted recipe', 'DELETE'),
+    }));
+  }, []);
+
+  const produceRecipeBatch = useCallback(
+    ({
+      recipeId,
+      qtyToMake,
+      actualUnitCostOverride,
+    }: {
+      recipeId: string;
+      qtyToMake: number;
+      actualUnitCostOverride?: number;
+    }): { ok: boolean; batch?: ProductionBatch; error?: string } => {
+      const cur = stateRef.current;
+      const recipe = cur.productionRecipes.find((r) => r.id === recipeId);
+      if (!recipe) {
+        return { ok: false, error: 'Recipe not found.' };
+      }
+      const cleanQty = Math.round((Number(qtyToMake) || 0) * 1000) / 1000;
+      if (cleanQty <= 0) {
+        return { ok: false, error: 'Quantity to make must be greater than 0.' };
+      }
+
+      const prodMap = new Map(cur.products.map((p) => [p.id, p]));
+      const finishedProd = prodMap.get(recipe.finishedProductId);
+
+      // Strictly block insufficient ingredient stock (NEVER allow negative stock via production)
+      const neededByIng = new Map<string, number>();
+      recipe.ingredients.forEach((ing) => {
+        const req = Math.round(ing.qtyPerUnit * cleanQty * 1000) / 1000;
+        neededByIng.set(ing.productId, (neededByIng.get(ing.productId) || 0) + req);
+      });
+
+      for (const [ingId, totalNeeded] of neededByIng.entries()) {
+        const ingProd = prodMap.get(ingId);
+        const have = Number(ingProd?.stockUnits) || 0;
+        if (!ingProd || have < totalNeeded - 1e-6) {
+          const name = ingProd?.name || 'Ingredient';
+          return {
+            ok: false,
+            error: `Not enough ${name} - Have ${have}, Need ${totalNeeded}`,
+          };
+        }
+      }
+
+      const now = new Date().toISOString();
+      const batchId = makeId('pbt');
+      const liveStdCost = round2(
+        recipe.ingredients.reduce((sum, ing) => {
+          const ingProd = prodMap.get(ing.productId);
+          return sum + ing.qtyPerUnit * (Number(ingProd?.unitCost ?? ing.unitCostAtSave) || 0);
+        }, 0)
+      );
+      const actualUnitCost =
+        actualUnitCostOverride !== undefined && actualUnitCostOverride >= 0
+          ? round2(actualUnitCostOverride)
+          : liveStdCost;
+
+      const totalStandardCostUsd = round2(liveStdCost * cleanQty);
+      const totalActualCostUsd = round2(actualUnitCost * cleanQty);
+      // Variance = Standard Cost - Actual Cost (negative when Actual > Standard => drops Dept & Shop Profit!)
+      const varianceCostUsd = round2(totalStandardCostUsd - totalActualCostUsd);
+
+      const ingredientsUsed = recipe.ingredients.map((ing) => {
+        const ingProd = prodMap.get(ing.productId)!;
+        const usedQty = Math.round(ing.qtyPerUnit * cleanQty * 1000) / 1000;
+        const unitCost = Number(ingProd.unitCost) || 0;
+        return {
+          productId: ingProd.id,
+          productName: ingProd.name,
+          department: ingProd.category || 'Other',
+          qtyUsed: usedQty,
+          unitCost,
+          totalCostUsd: round2(usedQty * unitCost),
+        };
+      });
+
+      const finishedName = finishedProd?.name || recipe.name;
+      const finishedDept = recipe.department || finishedProd?.category || 'Other';
+
+      const batch: ProductionBatch = {
+        id: batchId,
+        recipeId: recipe.id,
+        recipeName: recipe.name,
+        finishedProductId: finishedProd?.id || recipe.finishedProductId,
+        finishedProductName: finishedName,
+        department: finishedDept,
+        qtyMade: cleanQty,
+        standardUnitCost: liveStdCost,
+        actualUnitCost,
+        totalStandardCostUsd,
+        totalActualCostUsd,
+        varianceCostUsd,
+        sellPriceAtProduction: finishedProd?.sellingPrice ?? recipe.sellPrice,
+        priceScope: 'ALL_STOCK',
+        ingredientsUsed,
+        madeBy: activeUser?.displayName || 'Staff',
+        createdAt: now,
+      };
+
+      // Stock Adjustments:
+      // 1. Negative deductions for ingredients in ingredient's Department
+      const ingredientAdjustments: StockAdjustment[] = [];
+      neededByIng.forEach((totalNeeded, ingId) => {
+        const ingProd = prodMap.get(ingId)!;
+        const uCost = Number(ingProd.unitCost) || 0;
+        ingredientAdjustments.push({
+          id: makeId('adj'),
+          productId: ingProd.id,
+          productName: ingProd.name,
+          category: ingProd.category || 'Other',
+          subCategory: ingProd.subCategory || '',
+          qtyDeltaUnits: -totalNeeded,
+          unitCost: uCost,
+          valueUsd: round2(-totalNeeded * uCost),
+          reason: `Production - ${recipe.name} x${cleanQty}`,
+          source: 'PRODUCTION',
+          batchId,
+          recordedBy: activeUser?.displayName || 'Staff',
+          createdAt: now,
+        });
+      });
+
+      // 2. Positive addition for finished product in finished product's Department
+      const madeAdjustment: StockAdjustment = {
+        id: makeId('adj'),
+        productId: batch.finishedProductId,
+        productName: finishedName,
+        category: finishedDept,
+        subCategory: finishedProd?.subCategory || '',
+        qtyDeltaUnits: cleanQty,
+        unitCost: actualUnitCost,
+        valueUsd: round2(cleanQty * actualUnitCost),
+        reason: `Production - Made ${finishedName} x${cleanQty}`,
+        source: 'PRODUCTION',
+        batchId,
+        recordedBy: activeUser?.displayName || 'Staff',
+        createdAt: now,
+      };
+
+      const varianceRecord: ProductionVarianceRecord | null =
+        Math.abs(varianceCostUsd) >= 0.01
+          ? {
+              id: makeId('pvar'),
+              batchId,
+              recipeName: recipe.name,
+              productId: batch.finishedProductId,
+              productName: finishedName,
+              department: finishedDept,
+              subDepartment: finishedProd?.subCategory || '',
+              qtyVariance: 0,
+              costVarianceUsd: varianceCostUsd,
+              reason: 'Production Variance',
+              notes: `Standard $${liveStdCost.toFixed(2)} vs Actual $${actualUnitCost.toFixed(2)} (x${cleanQty})`,
+              recordedBy: activeUser?.displayName || 'Staff',
+              createdAt: now,
+            }
+          : null;
+
+      setState((prev) => {
+        let nextSync = enqueueSync(
+          prev,
+          'PRODUCTION',
+          batch.id,
+          `Made ${cleanQty}x ${finishedName}`
+        );
+
+        let nextProducts = prev.products.map((p) => {
+          const used = neededByIng.get(p.id);
+          if (used) {
+            nextSync = enqueueSync(
+              { ...prev, pendingSync: nextSync },
+              'PRODUCT',
+              p.id,
+              `Production used ${used} ${p.name}`
+            );
+            return {
+              ...p,
+              stockUnits: roundQtyForUom(Math.max(0, p.stockUnits - used), p.baseUnit),
+              updatedAt: now,
+              updatedBy: activeUser?.displayName || 'Production',
+            };
+          }
+          if (p.id === batch.finishedProductId) {
+            nextSync = enqueueSync(
+              { ...prev, pendingSync: nextSync },
+              'PRODUCT',
+              p.id,
+              `Production added ${cleanQty} ${p.name}`
+            );
+            return {
+              ...p,
+              packCost: actualUnitCost,
+              unitCost: actualUnitCost,
+              stockUnits: roundQtyForUom(Math.max(0, p.stockUnits + cleanQty), p.baseUnit),
+              updatedAt: now,
+              updatedBy: activeUser?.displayName || 'Production',
+            };
+          }
+          return p;
+        });
+
+        // Edge case: if linked finished product had been deleted, recreate it so it appears in POS
+        if (!nextProducts.some((p) => p.id === batch.finishedProductId)) {
+          const restoredProd: Product = {
+            id: batch.finishedProductId,
+            name: finishedName,
+            sku: `PROD-${Math.floor(1000 + Math.random() * 9000)}`,
+            barcode: '',
+            category: finishedDept,
+            packSize: 1,
+            packCost: actualUnitCost,
+            unitCost: actualUnitCost,
+            sellingPrice: recipe.sellPrice,
+            stockUnits: roundQtyForUom(cleanQty, 'Units'),
+            reorderLevel: 5,
+            supplierId: '',
+            baseUnit: 'Units',
+            sellingUnits: [],
+            createdAt: now,
+            updatedAt: now,
+            updatedBy: activeUser?.displayName || 'Production',
+          };
+          nextProducts = [restoredProd, ...nextProducts];
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'PRODUCT',
+            restoredProd.id,
+            `Restored produced product ${restoredProd.name}`
+          );
+        }
+
+        const allAdjs = [madeAdjustment, ...ingredientAdjustments];
+        allAdjs.forEach((adj) => {
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'STOCK_ADJUSTMENT',
+            adj.id,
+            adj.reason
+          );
+        });
+
+        if (varianceRecord) {
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'VARIANCE',
+            varianceRecord.id,
+            `Production variance on ${finishedName}`
+          );
+        }
+
+        return {
+          ...prev,
+          products: nextProducts,
+          productionBatches: [batch, ...prev.productionBatches],
+          stockAdjustments: [...allAdjs, ...prev.stockAdjustments],
+          productionVariances: varianceRecord
+            ? [varianceRecord, ...prev.productionVariances]
+            : prev.productionVariances,
+          pendingSync: nextSync,
+        };
+      });
+
+      return { ok: true, batch };
+    },
+    [activeUser]
+  );
+
+  const applyBatchPriceCostEdit = useCallback(
+    ({
+      batchId,
+      newActualUnitCost,
+      newSellPrice,
+      scope,
+    }: {
+      batchId: string;
+      newActualUnitCost: number;
+      newSellPrice: number;
+      scope: 'THIS_BATCH' | 'ALL_STOCK';
+    }): { ok: boolean; error?: string } => {
+      const cur = stateRef.current;
+      const batch = cur.productionBatches.find((b) => b.id === batchId);
+      if (!batch) return { ok: false, error: 'Production batch not found.' };
+
+      const cleanCost = round2(Math.max(0, Number(newActualUnitCost) || 0));
+      const cleanSell = round2(Math.max(0, Number(newSellPrice) || 0));
+      const now = new Date().toISOString();
+
+      const totalActualCostUsd = round2(cleanCost * batch.qtyMade);
+      const varianceCostUsd = round2(batch.totalStandardCostUsd - totalActualCostUsd);
+
+      setState((prev) => {
+        const targetProd = prev.products.find((p) => p.id === batch.finishedProductId);
+        let nextProducts = prev.products;
+        let nextSync = enqueueSync(
+          prev,
+          'PRODUCTION',
+          batchId,
+          `Updated cost/sell price for ${batch.finishedProductName}`
+        );
+
+        if (targetProd) {
+          let nextUnitCost = cleanCost;
+          let nextSell = cleanSell;
+          if (scope === 'THIS_BATCH') {
+            const priorQty = Math.max(0, targetProd.stockUnits - batch.qtyMade);
+            const totalQty = priorQty + batch.qtyMade;
+            nextUnitCost =
+              totalQty > 0
+                ? round2(
+                    (priorQty * (Number(targetProd.unitCost) || 0) +
+                      batch.qtyMade * cleanCost) /
+                      totalQty
+                  )
+                : cleanCost;
+            nextSell = priorQty > 0 ? targetProd.sellingPrice : cleanSell;
+          }
+          nextProducts = prev.products.map((p) =>
+            p.id === targetProd.id
+              ? {
+                  ...p,
+                  unitCost: nextUnitCost,
+                  packCost: round2(nextUnitCost * Math.max(1, p.packSize)),
+                  sellingPrice: nextSell,
+                  updatedAt: now,
+                  updatedBy: activeUser?.displayName || 'Production',
+                }
+              : p
+          );
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'PRODUCT',
+            targetProd.id,
+            `Updated pricing for ${targetProd.name} (${scope})`
+          );
+        }
+
+        const nextBatches = prev.productionBatches.map((b) =>
+          b.id === batchId
+            ? {
+                ...b,
+                actualUnitCost: cleanCost,
+                totalActualCostUsd,
+                varianceCostUsd,
+                sellPriceAtProduction: cleanSell,
+                priceScope: scope,
+              }
+            : b
+        );
+
+        // Update positive "Production - Made" adjustment cost so Stockwalk aligns
+        const nextAdjustments = prev.stockAdjustments.map((adj) =>
+          adj.batchId === batchId && adj.productId === batch.finishedProductId && adj.qtyDeltaUnits > 0
+            ? {
+                ...adj,
+                unitCost: cleanCost,
+                valueUsd: round2(adj.qtyDeltaUnits * cleanCost),
+              }
+            : adj
+        );
+
+        // Upsert linked automatic Production Variance record
+        const existingVar = prev.productionVariances.find(
+          (v) => v.batchId === batchId && v.reason === 'Production Variance'
+        );
+        let nextVariances = prev.productionVariances;
+        if (Math.abs(varianceCostUsd) >= 0.01) {
+          if (existingVar) {
+            nextVariances = prev.productionVariances.map((v) =>
+              v.id === existingVar.id
+                ? {
+                    ...v,
+                    costVarianceUsd: varianceCostUsd,
+                    notes: `Standard $${batch.standardUnitCost.toFixed(2)} vs Actual $${cleanCost.toFixed(2)} (x${batch.qtyMade}) [${scope === 'THIS_BATCH' ? 'Batch Only' : 'All Stock'}]`,
+                  }
+                : v
+            );
+          } else {
+            const newVar: ProductionVarianceRecord = {
+              id: makeId('pvar'),
+              batchId,
+              recipeName: batch.recipeName,
+              productId: batch.finishedProductId,
+              productName: batch.finishedProductName,
+              department: batch.department,
+              subDepartment: targetProd?.subCategory || '',
+              qtyVariance: 0,
+              costVarianceUsd: varianceCostUsd,
+              reason: 'Production Variance',
+              notes: `Standard $${batch.standardUnitCost.toFixed(2)} vs Actual $${cleanCost.toFixed(2)} (x${batch.qtyMade}) [${scope === 'THIS_BATCH' ? 'Batch Only' : 'All Stock'}]`,
+              recordedBy: activeUser?.displayName || 'Staff',
+              createdAt: batch.createdAt,
+            };
+            nextVariances = [newVar, ...prev.productionVariances];
+          }
+        } else if (existingVar) {
+          nextVariances = prev.productionVariances.filter((v) => v.id !== existingVar.id);
+        }
+
+        return {
+          ...prev,
+          products: nextProducts,
+          productionBatches: nextBatches,
+          stockAdjustments: nextAdjustments,
+          productionVariances: nextVariances,
+          pendingSync: nextSync,
+        };
+      });
+
+      return { ok: true };
+    },
+    [activeUser]
+  );
+
+  const addManualVariance = useCallback(
+    ({
+      productId,
+      qtyVariance,
+      costVarianceUsd,
+      reason,
+      notes = '',
+    }: {
+      productId: string;
+      qtyVariance: number;
+      costVarianceUsd: number;
+      reason: ProductionVarianceReason;
+      notes?: string;
+    }): { ok: boolean; variance?: ProductionVarianceRecord; error?: string } => {
+      const cur = stateRef.current;
+      const prod = cur.products.find((p) => p.id === productId);
+      if (!prod) return { ok: false, error: 'Select a product.' };
+      const cleanQty = Math.round((Number(qtyVariance) || 0) * 1000) / 1000;
+      const cleanCostVar = round2(Number(costVarianceUsd) || 0);
+      if (cleanQty === 0 && cleanCostVar === 0) {
+        return { ok: false, error: 'Enter a Qty Variance or Cost Variance.' };
+      }
+      if (cleanQty < 0 && prod.stockUnits + cleanQty < -1e-6) {
+        return {
+          ok: false,
+          error: `Stock cannot go below 0 (${prod.name} has ${prod.stockUnits}).`,
+        };
+      }
+
+      const now = new Date().toISOString();
+      const computedCostVar =
+        cleanCostVar !== 0 ? cleanCostVar : round2(cleanQty * (Number(prod.unitCost) || 0));
+
+      const variance: ProductionVarianceRecord = {
+        id: makeId('pvar'),
+        productId: prod.id,
+        productName: prod.name,
+        department: prod.category || 'Other',
+        subDepartment: prod.subCategory || '',
+        qtyVariance: cleanQty,
+        costVarianceUsd: computedCostVar,
+        reason,
+        notes: notes.trim(),
+        recordedBy: activeUser?.displayName || 'Staff',
+        createdAt: now,
+      };
+
+      setState((prev) => {
+        const nextProducts =
+          cleanQty !== 0
+            ? prev.products.map((p) =>
+                p.id === prod.id
+                  ? {
+                      ...p,
+                      stockUnits: roundQtyForUom(Math.max(0, p.stockUnits + cleanQty), p.baseUnit),
+                      updatedAt: now,
+                      updatedBy: activeUser?.displayName || 'Variance',
+                    }
+                  : p
+              )
+            : prev.products;
+
+        return {
+          ...prev,
+          products: nextProducts,
+          productionVariances: [variance, ...prev.productionVariances],
+          pendingSync: enqueueSync(
+            prev,
+            'VARIANCE',
+            variance.id,
+            `Logged ${reason} variance for ${prod.name}`
+          ),
+        };
+      });
+
+      return { ok: true, variance };
+    },
+    [activeUser]
+  );
+
+  const deleteProductionVariance = useCallback(
+    (varianceId: string, adminPin: string): { ok: boolean; error?: string } => {
+      if (!verifyAdminPin(adminPin)) {
+        return { ok: false, error: 'Incorrect Admin PIN. Only Admin can delete variances.' };
+      }
+      const target = stateRef.current.productionVariances.find((v) => v.id === varianceId);
+      if (!target) {
+        return { ok: false, error: 'Variance record not found.' };
+      }
+      setState((prev) => ({
+        ...prev,
+        productionVariances: prev.productionVariances.filter((v) => v.id !== varianceId),
+        pendingSync: enqueueSync(
+          prev,
+          'VARIANCE',
+          varianceId,
+          `Deleted variance (${target.reason})`,
+          'DELETE'
+        ),
+      }));
+      return { ok: true };
+    },
+    [verifyAdminPin]
+  );
+
+  const openShift = useCallback(
+    (
+      arg:
+        | number
+        | {
+            openingCashInDrawerUsd: number;
+            floatChangeUsd: number;
+            businessDate?: string;
+          }
+    ): ShiftSession => {
+      const now = new Date().toISOString();
+      const drawer =
+        typeof arg === 'number'
+          ? round2(Math.max(0, arg))
+          : round2(Math.max(0, Number(arg.openingCashInDrawerUsd) || 0));
+      const floatChange =
+        typeof arg === 'number'
+          ? 0
+          : round2(Math.max(0, Number(arg.floatChangeUsd) || 0));
+      const totalOpening = round2(drawer + floatChange);
+      const businessDate =
+        typeof arg === 'object' && arg.businessDate
+          ? arg.businessDate
+          : getTodayLocalDateKey();
+
       const shift: ShiftSession = {
         id: makeId('shf'),
+        businessDate,
         cashierId: activeUser?.id || 'staff',
         cashierName: activeUser?.displayName || 'Staff',
         openedAt: now,
         closedAt: '',
-        openingFloatUsd: round2(openingFloatUsd),
+        openingCashInDrawerUsd: drawer,
+        floatChangeUsd: floatChange,
+        openingFloatUsd: totalOpening,
         closingCountedUsd: 0,
-        expectedCashUsd: round2(openingFloatUsd),
+        expectedCashUsd: totalOpening,
         salesCount: 0,
         salesTotalUsd: 0,
         status: 'OPEN',
@@ -3366,30 +4517,60 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setState((prev) => ({
         ...prev,
         shifts: [shift, ...prev.shifts],
-        pendingSync: enqueueSync(prev, 'SHIFT', shift.id, `Opened shift (${shift.cashierName})`),
+        pendingSync: enqueueSync(
+          prev,
+          'SHIFT',
+          shift.id,
+          `SOD ${businessDate} (${shift.cashierName})`
+        ),
       }));
       return shift;
     },
     [activeUser]
   );
 
-  const closeShift = useCallback((shiftId: string, closingCountedUsd: number) => {
-    const now = new Date().toISOString();
-    setState((prev) => ({
-      ...prev,
-      shifts: prev.shifts.map((s) =>
-        s.id === shiftId
-          ? {
-              ...s,
-              closedAt: now,
-              closingCountedUsd: round2(closingCountedUsd),
-              status: 'CLOSED',
-            }
-          : s
-      ),
-      pendingSync: enqueueSync(prev, 'SHIFT', shiftId, 'Closed shift (Z-Read)'),
-    }));
-  }, []);
+  const closeShift = useCallback(
+    (shiftId: string, closingCountedUsd: number, shortageReason = '') => {
+      const now = new Date().toISOString();
+      const cur = stateRef.current;
+      const targetShift = cur.shifts.find((s) => s.id === shiftId);
+      const bDate = targetShift
+        ? targetShift.businessDate || toLocalDateKey(targetShift.openedAt)
+        : getTodayLocalDateKey();
+
+      const cf = computeCashFlowStatement({
+        dateFrom: bDate,
+        dateTo: bDate,
+        shifts: cur.shifts,
+        sales: cur.sales,
+        customerTransactions: cur.customerTransactions,
+        grns: cur.grns,
+        supplierTransactions: cur.supplierTransactions,
+        expenses: cur.expenses,
+        productionVariances: cur.productionVariances,
+        products: cur.products,
+      });
+
+      setState((prev) => ({
+        ...prev,
+        shifts: prev.shifts.map((s) =>
+          s.id === shiftId
+            ? {
+                ...s,
+                closedAt: now,
+                closedBy: activeUser?.displayName || s.cashierName,
+                closingCountedUsd: round2(closingCountedUsd),
+                expectedClosingCashUsd: cf.closingCashShouldBeUsd,
+                shortageReason: shortageReason.trim() || undefined,
+                status: 'CLOSED',
+              }
+            : s
+        ),
+        pendingSync: enqueueSync(prev, 'SHIFT', shiftId, `Closed EOD (${bDate})`),
+      }));
+    },
+    [activeUser]
+  );
 
   const addExpenseCode = useCallback(
     ({
@@ -3570,10 +4751,11 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       const now = new Date().toISOString();
-      const limit = Number(stateRef.current.shopProfile.expenseApprovalLimitUsd ?? 100);
-      const overLimit = limit > 0 && cleanAmt > limit;
-      const autoApprove = !overLimit || activePermissions.canApproveExpenses;
-      const approvalStatus: ExpenseApprovalStatus = autoApprove ? 'APPROVED' : 'PENDING';
+      const approvalMode = stateRef.current.shopProfile.expenseApprovalMode || 'ALL';
+      const limit = Math.max(0, Number(stateRef.current.shopProfile.expenseApprovalLimitUsd ?? 20));
+      const requiresApproval = approvalMode !== 'ABOVE_LIMIT' || cleanAmt > limit;
+      const approvalStatus: ExpenseApprovalStatus = requiresApproval ? 'PENDING' : 'APPROVED';
+      const requesterName = activeUser?.displayName || 'Staff';
 
       // Ensure matched or new code exists in master expenseCodes if custom entered
       let linkedCodeId = expenseCodeId;
@@ -3611,14 +4793,40 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         note: note.trim(),
         attachmentDataUrl: attachmentDataUrl || '',
         approvalStatus,
-        approvedBy: autoApprove && overLimit ? activeUser?.displayName || 'Approver' : undefined,
-        approvedById: autoApprove && overLimit ? activeUser?.id : undefined,
-        approvedAt: autoApprove && overLimit ? now : undefined,
-        recordedBy: activeUser?.displayName || 'Staff',
+        approvedBy: !requiresApproval ? 'Auto-approved (Below Limit)' : undefined,
+        approvedAt: !requiresApproval ? now : undefined,
+        recordedBy: requesterName,
         recordedById: activeUser?.id,
         createdAt: now,
         updatedAt: now,
       };
+
+      const approverIds = stateRef.current.staffUsers
+        .filter((u) => {
+          if (u.status !== 'ACTIVE') return false;
+          if (u.role === 'ADMIN') return true;
+          const canApprove =
+            u.canApproveExpenses !== undefined
+              ? u.canApproveExpenses
+              : ROLE_DEFINITIONS[u.role]?.canApproveExpenses;
+          return Boolean(canApprove);
+        })
+        .map((u) => u.id);
+
+      const newNotification: AppNotification | null = requiresApproval
+        ? {
+            id: makeId('notif'),
+            type: 'EXPENSE_REQUEST',
+            title: 'New Expense Request',
+            message: `New Expense Request - $${cleanAmt.toFixed(2)} ${resolvedName} by ${requesterName} - Tap to Approve`,
+            expenseId: exp.id,
+            forApprovers: true,
+            targetUserIds: approverIds,
+            readByUserIds: [],
+            createdByName: requesterName,
+            createdAt: now,
+          }
+        : null;
 
       setState((prev) => {
         let nextSync: PendingSyncItem[] = enqueueSync(
@@ -3644,13 +4852,16 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ? [...prev.expenseCodes, newMasterCode]
             : prev.expenseCodes,
           expenses: [exp, ...prev.expenses],
+          notifications: newNotification
+            ? [newNotification, ...prev.notifications].slice(0, 200)
+            : prev.notifications,
           pendingSync: nextSync,
         };
       });
 
       return { ok: true, expense: exp };
     },
-    [activeUser, activePermissions.canAddExpenses, activePermissions.canApproveExpenses]
+    [activeUser, activePermissions.canAddExpenses]
   );
 
   const verifyExpenseApprover = useCallback(
@@ -3658,6 +4869,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (approverPin && approverPin.trim()) {
         const matched = stateRef.current.staffUsers.find((u) => {
           if (u.status !== 'ACTIVE' || u.pin !== approverPin.trim()) return false;
+          if (u.role === 'ADMIN') return true;
           const canApprove =
             u.canApproveExpenses !== undefined
               ? u.canApproveExpenses
@@ -3672,10 +4884,10 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         return { ok: true, approver: matched };
       }
-      if (!activeUser || !activePermissions.canApproveExpenses) {
+      if (!activeUser || (!activePermissions.canApproveExpenses && activeUser.role !== 'ADMIN')) {
         return {
           ok: false,
-          error: 'Only a user with "Approve Expenses" permission can approve.',
+          error: 'Only an Expense Approver or Admin can approve expenses.',
         };
       }
       return { ok: true, approver: activeUser };
@@ -3689,8 +4901,30 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!check.ok || !check.approver) {
         return { ok: false, error: check.error || 'Approval denied.' };
       }
+      const target = stateRef.current.expenses.find((e) => e.id === expenseId);
+      if (!target) return { ok: false, error: 'Expense not found.' };
+      if (target.approvalStatus === 'VOIDED') {
+        return { ok: false, error: 'Voided expenses cannot be approved.' };
+      }
+
       const approver = check.approver;
       const now = new Date().toISOString();
+      const targetName = target.expenseName || target.title || 'Expense';
+      const requesterNotif: AppNotification | null = target.recordedById
+        ? {
+            id: makeId('notif'),
+            type: 'EXPENSE_APPROVED',
+            title: 'Expense Approved',
+            message: `Your $${Number(target.amountUsd || 0).toFixed(2)} ${targetName} expense was approved by ${approver.displayName}`,
+            expenseId: target.id,
+            forApprovers: false,
+            targetUserIds: [target.recordedById],
+            readByUserIds: [],
+            createdByName: approver.displayName,
+            createdAt: now,
+          }
+        : null;
+
       setState((prev) => ({
         ...prev,
         expenses: prev.expenses.map((ex) =>
@@ -3705,6 +4939,17 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               }
             : ex
         ),
+        notifications: [
+          ...(requesterNotif ? [requesterNotif] : []),
+          ...prev.notifications.map((n) =>
+            n.expenseId === expenseId && n.type === 'EXPENSE_REQUEST'
+              ? {
+                  ...n,
+                  readByUserIds: Array.from(new Set([...(n.readByUserIds || []), approver.id])),
+                }
+              : n
+          ),
+        ].slice(0, 200),
         pendingSync: enqueueSync(
           prev,
           'EXPENSE',
@@ -3723,8 +4968,31 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!check.ok || !check.approver) {
         return { ok: false, error: check.error || 'Rejection denied.' };
       }
+      const cleanReason = reason.trim();
+      if (!cleanReason) {
+        return { ok: false, error: 'Rejection reason is required.' };
+      }
+      const target = stateRef.current.expenses.find((e) => e.id === expenseId);
+      if (!target) return { ok: false, error: 'Expense not found.' };
+
       const approver = check.approver;
       const now = new Date().toISOString();
+      const targetName = target.expenseName || target.title || 'Expense';
+      const requesterNotif: AppNotification | null = target.recordedById
+        ? {
+            id: makeId('notif'),
+            type: 'EXPENSE_REJECTED',
+            title: 'Expense Rejected',
+            message: `Your $${Number(target.amountUsd || 0).toFixed(2)} ${targetName} expense was rejected by ${approver.displayName} - Reason: ${cleanReason}`,
+            expenseId: target.id,
+            forApprovers: false,
+            targetUserIds: [target.recordedById],
+            readByUserIds: [],
+            createdByName: approver.displayName,
+            createdAt: now,
+          }
+        : null;
+
       setState((prev) => ({
         ...prev,
         expenses: prev.expenses.map((ex) =>
@@ -3732,14 +5000,25 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ? {
                 ...ex,
                 approvalStatus: 'REJECTED',
-                approvedBy: approver.displayName,
-                approvedById: approver.id,
-                rejectionReason: reason.trim(),
-                approvedAt: now,
+                rejectedBy: approver.displayName,
+                rejectedById: approver.id,
+                rejectedAt: now,
+                rejectionReason: cleanReason,
                 updatedAt: now,
               }
             : ex
         ),
+        notifications: [
+          ...(requesterNotif ? [requesterNotif] : []),
+          ...prev.notifications.map((n) =>
+            n.expenseId === expenseId && n.type === 'EXPENSE_REQUEST'
+              ? {
+                  ...n,
+                  readByUserIds: Array.from(new Set([...(n.readByUserIds || []), approver.id])),
+                }
+              : n
+          ),
+        ].slice(0, 200),
         pendingSync: enqueueSync(
           prev,
           'EXPENSE',
@@ -3750,6 +5029,69 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return { ok: true };
     },
     [verifyExpenseApprover]
+  );
+
+  const voidExpense = useCallback(
+    (expenseId: string, reason: string): { ok: boolean; error?: string } => {
+      if (!activeUser || activeUser.role !== 'ADMIN') {
+        return { ok: false, error: 'Only Admin can void an approved expense.' };
+      }
+      const cleanReason = (reason || '').trim();
+      if (!cleanReason) {
+        return { ok: false, error: 'Void reason is required.' };
+      }
+      const target = stateRef.current.expenses.find((e) => e.id === expenseId);
+      if (!target) return { ok: false, error: 'Expense not found.' };
+      if (target.approvalStatus === 'VOIDED') {
+        return { ok: false, error: 'Expense is already voided.' };
+      }
+
+      const now = new Date().toISOString();
+      const targetName = target.expenseName || target.title || 'Expense';
+      const requesterNotif: AppNotification | null =
+        target.recordedById && target.recordedById !== activeUser.id
+          ? {
+              id: makeId('notif'),
+              type: 'EXPENSE_VOIDED',
+              title: 'Expense Voided',
+              message: `Your $${Number(target.amountUsd || 0).toFixed(2)} ${targetName} expense was voided by ${activeUser.displayName} - Reason: ${cleanReason}`,
+              expenseId: target.id,
+              forApprovers: false,
+              targetUserIds: [target.recordedById],
+              readByUserIds: [],
+              createdByName: activeUser.displayName,
+              createdAt: now,
+            }
+          : null;
+
+      setState((prev) => ({
+        ...prev,
+        expenses: prev.expenses.map((ex) =>
+          ex.id === expenseId
+            ? {
+                ...ex,
+                approvalStatus: 'VOIDED',
+                voidedBy: activeUser.displayName,
+                voidedById: activeUser.id,
+                voidedAt: now,
+                voidReason: cleanReason,
+                updatedAt: now,
+              }
+            : ex
+        ),
+        notifications: requesterNotif
+          ? [requesterNotif, ...prev.notifications].slice(0, 200)
+          : prev.notifications,
+        pendingSync: enqueueSync(
+          prev,
+          'EXPENSE',
+          expenseId,
+          `Voided expense by ${activeUser.displayName}`
+        ),
+      }));
+      return { ok: true };
+    },
+    [activeUser]
   );
 
   const markExpensePaid = useCallback(
@@ -3768,10 +5110,71 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     []
   );
 
+  const markNotificationRead = useCallback(
+    (notificationId: string) => {
+      if (!activeUser) return;
+      setState((prev) => ({
+        ...prev,
+        notifications: prev.notifications.map((n) =>
+          n.id === notificationId && !n.readByUserIds.includes(activeUser.id)
+            ? { ...n, readByUserIds: [...n.readByUserIds, activeUser.id] }
+            : n
+        ),
+      }));
+    },
+    [activeUser]
+  );
+
+  const markAllNotificationsRead = useCallback(() => {
+    if (!activeUser) return;
+    setState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) =>
+        n.readByUserIds.includes(activeUser.id)
+          ? n
+          : { ...n, readByUserIds: [...n.readByUserIds, activeUser.id] }
+      ),
+    }));
+  }, [activeUser]);
+
   const pendingSyncSignature = useMemo(
     () => state.pendingSync.map((i) => `${i.id}:${i.updatedAt}`).join('|'),
     [state.pendingSync]
   );
+
+  const extractPendingDeletions = (pendingSync: PendingSyncItem[]): CloudDeletion[] =>
+    pendingSync
+      .filter(
+        (item) =>
+          item.action === 'DELETE' &&
+          (item.entityType === 'PRODUCT' ||
+            item.entityType === 'USER' ||
+            item.entityType === 'SUPPLIER' ||
+            item.entityType === 'DEPARTMENT' ||
+            item.entityType === 'PROMOTION' ||
+            item.entityType === 'QUOTATION' ||
+            item.entityType === 'HELD_SALE' ||
+            item.entityType === 'EXPENSE_CODE')
+      )
+      .map((item) => ({
+        col:
+          item.entityType === 'PRODUCT'
+            ? 'products'
+            : item.entityType === 'USER'
+            ? 'staff'
+            : item.entityType === 'SUPPLIER'
+            ? 'suppliers'
+            : item.entityType === 'DEPARTMENT'
+            ? 'departments'
+            : item.entityType === 'PROMOTION'
+            ? 'promotions'
+            : item.entityType === 'QUOTATION'
+            ? 'quotations'
+            : item.entityType === 'EXPENSE_CODE'
+            ? 'expenseCodes'
+            : 'heldSales',
+        id: item.entityId,
+      }));
 
   // Sync & Cloud
   const syncNow = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
@@ -3781,16 +5184,27 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!cloudUser) {
       return { ok: false, message: 'Sign in with Google Cloud in Settings > Sync to back up online.' };
     }
+    if (!state.isShopInitialized) {
+      return { ok: false, message: 'Create or join a shop before syncing.' };
+    }
     if (syncingRef.current) {
       return { ok: false, message: 'Sync is already in progress.' };
+    }
+    if (Date.now() < quotaCooldownUntilRef.current) {
+      return {
+        ok: false,
+        message: 'Cloud quota limit reached temporarily. Offline POS continues saving locally.',
+      };
     }
     syncingRef.current = true;
     setIsSyncing(true);
     const attemptSig = pendingSyncSignature;
     try {
-      const shopId = state.shopProfile.shopId || cloudUser.uid;
+      const shopId =
+        state.shopProfile.shopId || generateShopId(state.shopProfile.shopName || 'Muso');
       const shopCode =
-        state.shopProfile.shopCode || generateShopCode(state.shopProfile.shopName || 'Muso');
+        normalizeShopCode(state.shopProfile.shopCode || '') ||
+        generateShopCode(state.shopProfile.shopName || 'Muso');
       const localPayload: RetailCloudPayload = {
         shopProfile: {
           ...state.shopProfile,
@@ -3817,54 +5231,32 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         shifts: state.shifts,
         expenses: state.expenses,
         expenseCodes: state.expenseCodes,
+        productionRecipes: state.productionRecipes,
+        productionBatches: state.productionBatches,
+        productionVariances: state.productionVariances,
+        notifications: state.notifications,
       };
 
-      const deletions: CloudDeletion[] = state.pendingSync
-        .filter(
-          (item) =>
-            item.action === 'DELETE' &&
-            (item.entityType === 'PRODUCT' ||
-              item.entityType === 'USER' ||
-              item.entityType === 'SUPPLIER' ||
-              item.entityType === 'DEPARTMENT' ||
-              item.entityType === 'PROMOTION' ||
-              item.entityType === 'QUOTATION' ||
-              item.entityType === 'HELD_SALE' ||
-              item.entityType === 'EXPENSE_CODE')
-        )
-        .map((item) => ({
-          col:
-            item.entityType === 'PRODUCT'
-              ? 'products'
-              : item.entityType === 'USER'
-              ? 'staff'
-              : item.entityType === 'SUPPLIER'
-              ? 'suppliers'
-              : item.entityType === 'DEPARTMENT'
-              ? 'departments'
-              : item.entityType === 'PROMOTION'
-              ? 'promotions'
-              : item.entityType === 'QUOTATION'
-              ? 'quotations'
-              : item.entityType === 'EXPENSE_CODE'
-              ? 'expenseCodes'
-              : 'heldSales',
-          id: item.entityId,
-        }));
+      const deletions = extractPendingDeletions(state.pendingSync);
 
-      const remotePayload = await pullShopFromCloud(shopId);
-      const { merged, warnings } = remotePayload
+      const remotePayload = await pullShopFromCloud(shopId, shopCode);
+      const { merged: rawMerged, warnings } = remotePayload
         ? mergeWithConflictResolution(localPayload, remotePayload, deletions)
         : { merged: localPayload, warnings: [] };
+      const merged = normalizeWorkspaceData(rawMerged);
 
       merged.shopProfile = {
         ...merged.shopProfile,
         shopId,
-        shopCode: merged.shopProfile.shopCode || shopCode,
+        shopCode: normalizeShopCode(merged.shopProfile.shopCode || '') || shopCode,
       };
 
       suppressRealtimeUntilRef.current = Date.now() + 3500;
-      await syncShopToCloud(shopId, cloudUser.uid, merged, deletions);
+      const { resolvedShopCode } = await syncShopToCloud(shopId, cloudUser.uid, merged, deletions);
+      merged.shopProfile = {
+        ...merged.shopProfile,
+        shopCode: resolvedShopCode,
+      };
 
       lastAutoSyncFailedSigRef.current = null;
       const now = new Date().toISOString();
@@ -3889,7 +5281,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             timestamp: now,
             status: 'SYNCED' as const,
             entityType: 'CLOUD',
-            summary: `Synced ${prev.pendingSync.length} queued items`,
+            summary: `Synced ${prev.pendingSync.length} queued items (${resolvedShopCode})`,
             detail: `${merged.products.length} products, ${merged.sales.length} sales synchronized.`,
           },
           ...prev.syncLogs,
@@ -3899,6 +5291,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return { ok: true, message: 'Cloud sync completed successfully.' };
     } catch (err) {
       lastAutoSyncFailedSigRef.current = attemptSig;
+      if (isFirestoreQuotaError(err)) {
+        quotaCooldownUntilRef.current = Date.now() + 5 * 60 * 1000;
+      }
       const msg = err instanceof Error ? err.message : 'Sync failed.';
       setState((prev) => ({
         ...prev,
@@ -3929,6 +5324,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       !state.isShopInitialized ||
       state.pendingSync.length === 0 ||
       isSyncing ||
+      Date.now() < quotaCooldownUntilRef.current ||
       lastAutoSyncFailedSigRef.current === pendingSyncSignature
     ) {
       return;
@@ -3947,30 +5343,40 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     syncNow,
   ]);
 
-  // Real-time Firestore listener so changes from another phone appear automatically
+  // Real-time Firestore listener so changes from another phone in the SAME Shop Code appear automatically
   useEffect(() => {
     const shopId = state.shopProfile.shopId;
+    const shopCode = normalizeShopCode(state.shopProfile.shopCode || '');
     if (
       !isOnline ||
       !cloudUser ||
       !state.isShopInitialized ||
       !shopId ||
+      !shopCode ||
       !state.lastSyncedAt
     ) {
       return;
     }
     const unsub = subscribeToShopRealtime(
       shopId,
+      shopCode,
       async () => {
-        if (Date.now() < suppressRealtimeUntilRef.current || syncingRef.current) {
+        if (
+          Date.now() < suppressRealtimeUntilRef.current ||
+          Date.now() < quotaCooldownUntilRef.current ||
+          syncingRef.current
+        ) {
           return;
         }
         syncingRef.current = true;
         setIsSyncing(true);
         try {
-          const remote = await pullShopFromCloud(shopId);
-          if (!remote) return;
           const cur = stateRef.current;
+          const activeCode = normalizeShopCode(cur.shopProfile.shopCode || '');
+          if (!activeCode || cur.shopProfile.shopId !== shopId) return;
+          const remote = await pullShopFromCloud(shopId, activeCode);
+          if (!remote) return;
+          if (normalizeShopCode(remote.shopProfile.shopCode || '') !== activeCode) return;
           const localPayload: RetailCloudPayload = {
             shopProfile: cur.shopProfile,
             subscription: cur.subscription,
@@ -3993,27 +5399,53 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             shifts: cur.shifts,
             expenses: cur.expenses,
             expenseCodes: cur.expenseCodes,
+            productionRecipes: cur.productionRecipes,
+            productionBatches: cur.productionBatches,
+            productionVariances: cur.productionVariances,
+            notifications: cur.notifications,
           };
-          const { merged } = mergeWithConflictResolution(localPayload, remote, []);
+          const localDeletions = extractPendingDeletions(cur.pendingSync);
+          const { merged: rawMerged } = mergeWithConflictResolution(
+            localPayload,
+            remote,
+            localDeletions
+          );
+          const merged = normalizeWorkspaceData(rawMerged);
           const nowIso = new Date().toISOString();
-          setState((prev) => ({
-            ...prev,
-            ...merged,
-            lastSyncedAt: nowIso,
-          }));
-        } catch {
-          // ignore transient background listener error
+          setState((prev) => {
+            if (normalizeShopCode(prev.shopProfile.shopCode || '') !== activeCode) {
+              return prev;
+            }
+            return {
+              ...prev,
+              ...merged,
+              lastSyncedAt: nowIso,
+            };
+          });
+        } catch (err) {
+          if (isFirestoreQuotaError(err)) {
+            quotaCooldownUntilRef.current = Date.now() + 5 * 60 * 1000;
+          }
         } finally {
           syncingRef.current = false;
           setIsSyncing(false);
         }
       },
-      () => {
-        // listener fallback handled gracefully when permissions/connectivity settle
+      (err) => {
+        if (isFirestoreQuotaError(err)) {
+          quotaCooldownUntilRef.current = Date.now() + 5 * 60 * 1000;
+        }
       }
     );
     return () => unsub();
-  }, [isOnline, cloudUser, state.isShopInitialized, state.shopProfile.shopId, state.lastSyncedAt]);
+  }, [
+    isOnline,
+    cloudUser,
+    state.isShopInitialized,
+    state.shopProfile.shopId,
+    state.shopProfile.shopCode,
+    state.lastSyncedAt,
+  ]);
 
   const signInWithGoogleCloud = useCallback(async () => {
     await signInWithPopup(auth, googleProvider);
@@ -4023,53 +5455,130 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     await fbSignOut(auth);
   }, []);
 
-  const pullCloudWorkspace = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
-    const user = auth.currentUser;
-    if (!user) return { ok: false, message: 'Sign in with Google first.' };
-    setIsSyncing(true);
-    try {
-      const targetShopId =
-        stateRef.current.shopProfile.shopId || (await findUserCloudShopId(user.uid)) || user.uid;
-      const remote = await pullShopFromCloud(targetShopId);
-      if (!remote) {
-        return { ok: false, message: 'No cloud backup found for this Google account.' };
+  const pullCloudWorkspace = useCallback(
+    async (
+      requestedShopCode?: string
+    ): Promise<{
+      ok: boolean;
+      message: string;
+      needsShopCode?: boolean;
+      availableShops?: CloudShopSummary[];
+    }> => {
+      const user = auth.currentUser;
+      if (!user) return { ok: false, message: 'Sign in with Google first.' };
+      if (Date.now() < quotaCooldownUntilRef.current) {
+        return {
+          ok: false,
+          message: 'Cloud quota limit reached temporarily. Offline POS continues working locally.',
+        };
       }
-      setState((prev) => ({
-        ...prev,
-        ...remote,
-        promotions: Array.isArray(remote.promotions) ? remote.promotions : [],
-        quotations: Array.isArray(remote.quotations) ? remote.quotations : [],
-        heldSales: Array.isArray(remote.heldSales) ? remote.heldSales : [],
-        expenseCodes:
-          Array.isArray(remote.expenseCodes) && remote.expenseCodes.length > 0
-            ? remote.expenseCodes
-            : buildInitialExpenseCodes(),
-        departments:
-          Array.isArray(remote.departments) && remote.departments.length > 0
-            ? remote.departments
-            : buildInitialDepartments(remote.products || []),
-        isShopInitialized: true,
-        pendingSync: [],
-        lastSyncedAt: new Date().toISOString(),
-        syncLogs: [
-          {
-            id: makeId('log'),
-            timestamp: new Date().toISOString(),
-            status: 'SYNCED' as const,
-            entityType: 'RESTORE',
-            summary: 'Restored from Google Cloud',
-            detail: `Loaded ${remote.products.length} products and ${remote.sales.length} sales.`,
-          },
-          ...prev.syncLogs,
-        ].slice(0, 120),
-      }));
-      return { ok: true, message: 'Shop data restored from Google Cloud. Please login with PIN.' };
-    } catch (err) {
-      return { ok: false, message: err instanceof Error ? err.message : 'Cloud restore failed.' };
-    } finally {
-      setIsSyncing(false);
-    }
-  }, []);
+      setIsSyncing(true);
+      try {
+        const cur = stateRef.current;
+        const cleanRequested = normalizeShopCode(requestedShopCode || '');
+        const localCode = normalizeShopCode(cur.shopProfile.shopCode || '');
+
+        let targetShopId: string | null = null;
+        let expectedCode = '';
+
+        if (cur.isShopInitialized && localCode) {
+          if (cleanRequested && cleanRequested !== localCode) {
+            return {
+              ok: false,
+              message: `This device belongs to Shop Code ${localCode}. Wipe local shop data first to restore ${cleanRequested}.`,
+            };
+          }
+          expectedCode = localCode;
+          targetShopId =
+            cur.shopProfile.shopId || (await findUserCloudShopId(user.uid, expectedCode));
+        } else if (cleanRequested) {
+          expectedCode = cleanRequested;
+          targetShopId = await findUserCloudShopId(user.uid, cleanRequested);
+          if (!targetShopId) {
+            return {
+              ok: false,
+              message: `No cloud backup found for Shop Code "${cleanRequested}".`,
+            };
+          }
+        } else {
+          const ownedShops = await findUserCloudShops(user.uid);
+          if (ownedShops.length === 0) {
+            return { ok: false, message: 'No cloud backup found for this Google account.' };
+          }
+          if (ownedShops.length > 1) {
+            return {
+              ok: false,
+              needsShopCode: true,
+              availableShops: ownedShops,
+              message: 'Multiple shops found on this Google account. Select or enter your Shop Code.',
+            };
+          }
+          targetShopId = ownedShops[0].shopId;
+          expectedCode = ownedShops[0].shopCode;
+        }
+
+        if (!targetShopId || !expectedCode) {
+          return { ok: false, message: 'No matching shop backup found in Google Cloud.' };
+        }
+
+        const rawRemote = await pullShopFromCloud(targetShopId, expectedCode);
+        if (!rawRemote) {
+          return {
+            ok: false,
+            message: `No cloud backup found matching Shop Code ${expectedCode}.`,
+          };
+        }
+        const remote = normalizeWorkspaceData(rawRemote);
+        lastAutoSyncFailedSigRef.current = null;
+        setState((prev) => ({
+          ...prev,
+          ...remote,
+          promotions: Array.isArray(remote.promotions) ? remote.promotions : [],
+          quotations: Array.isArray(remote.quotations) ? remote.quotations : [],
+          heldSales: Array.isArray(remote.heldSales) ? remote.heldSales : [],
+          expenseCodes:
+            Array.isArray(remote.expenseCodes) && remote.expenseCodes.length > 0
+              ? remote.expenseCodes
+              : buildInitialExpenseCodes(),
+          departments:
+            Array.isArray(remote.departments) && remote.departments.length > 0
+              ? remote.departments
+              : buildInitialDepartments(remote.products || []),
+          notifications: Array.isArray(remote.notifications) ? remote.notifications : [],
+          isShopInitialized: true,
+          pendingSync: [],
+          lastSyncedAt: new Date().toISOString(),
+          syncLogs: [
+            {
+              id: makeId('log'),
+              timestamp: new Date().toISOString(),
+              status: 'SYNCED' as const,
+              entityType: 'RESTORE',
+              summary: `Restored from Google Cloud (${expectedCode})`,
+              detail: `Loaded ${remote.products.length} products and ${remote.sales.length} sales.`,
+            },
+            ...prev.syncLogs,
+          ].slice(0, 120),
+        }));
+        return {
+          ok: true,
+          message: `Shop ${expectedCode} restored from Google Cloud. Please login with PIN.`,
+        };
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          quotaCooldownUntilRef.current = Date.now() + 5 * 60 * 1000;
+          return {
+            ok: false,
+            message: 'Cloud quota limit reached temporarily. Offline POS continues working locally.',
+          };
+        }
+        return { ok: false, message: err instanceof Error ? err.message : 'Cloud restore failed.' };
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    []
+  );
 
   const buildSnapshotString = useCallback((): string => {
     return JSON.stringify(
@@ -4099,6 +5608,10 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           shifts: state.shifts,
           expenses: state.expenses,
           expenseCodes: state.expenseCodes,
+          productionRecipes: state.productionRecipes,
+          productionBatches: state.productionBatches,
+          productionVariances: state.productionVariances,
+          notifications: state.notifications,
         },
       },
       null,
@@ -4173,7 +5686,10 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (!restoredProfile.shopCode) {
           restoredProfile.shopCode = generateShopCode(restoredProfile.shopName || 'Muso');
         }
-        setState({
+        restoredProfile.visibleReports = Array.isArray(payload.shopProfile.visibleReports)
+          ? sanitizeVisibleReportIds(payload.shopProfile.visibleReports)
+          : loadVisibleReportsFromStorage(restoredProfile.shopId) ?? [];
+        const nextRestored = normalizeWorkspaceData<WorkspacePersistedState>({
           ...empty,
           isShopInitialized: true,
           shopProfile: restoredProfile,
@@ -4205,6 +5721,18 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             Array.isArray(payload.expenseCodes) && payload.expenseCodes.length > 0
               ? payload.expenseCodes
               : empty.expenseCodes,
+          productionRecipes: Array.isArray(payload.productionRecipes)
+            ? payload.productionRecipes
+            : [],
+          productionBatches: Array.isArray(payload.productionBatches)
+            ? payload.productionBatches
+            : [],
+          productionVariances: Array.isArray(payload.productionVariances)
+            ? payload.productionVariances
+            : [],
+          notifications: Array.isArray(payload.notifications)
+            ? payload.notifications
+            : [],
           pendingSync: [],
           syncLogs: [
             {
@@ -4218,6 +5746,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ],
           lastSyncedAt: '',
         });
+        setState(nextRestored);
         setActiveUserId('');
         return { ok: true, message: 'Backup restored! Please log in with your PIN.' };
       } catch {
@@ -4242,6 +5771,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const wipeShopData = useCallback(() => {
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(AUTO_BACKUP_KEY);
+    lastAutoSyncFailedSigRef.current = null;
     setHasDailyAutoBackup(false);
     setState(createEmptyWorkspace());
     setActiveUserId('');
@@ -4286,6 +5816,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         heldSales: [],
         shifts: [],
         expenses: [],
+        productionBatches: [],
+        productionVariances: [],
+        notifications: [],
         pendingSync: [],
         syncLogs: [
           {
@@ -4302,7 +5835,11 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       if (cloudUser && isOnline && targetShopId) {
         try {
-          await clearShopOperationalDataInCloud(targetShopId, resetStaff);
+          await clearShopOperationalDataInCloud(
+            targetShopId,
+            state.shopProfile.shopCode,
+            resetStaff
+          );
         } catch {
           // Local clear already succeeded; cloud error logged via handleFirestoreError
         }
@@ -4311,7 +5848,14 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setStatusToast('Data Cleared');
       return { ok: true };
     },
-    [verifyActionPin, state.shopProfile.shopId, state.staffUsers, cloudUser, isOnline]
+    [
+      verifyActionPin,
+      state.shopProfile.shopId,
+      state.shopProfile.shopCode,
+      state.staffUsers,
+      cloudUser,
+      isOnline,
+    ]
   );
 
   const deactivateAccount = useCallback(
@@ -4412,6 +5956,10 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     activeShift,
     expenses: state.expenses,
     expenseCodes: state.expenseCodes,
+    productionRecipes: state.productionRecipes,
+    productionBatches: state.productionBatches,
+    productionVariances: state.productionVariances,
+    notifications: state.notifications,
     pendingSync: state.pendingSync,
     syncLogs: state.syncLogs,
     isOnline,
@@ -4455,9 +6003,11 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     deleteStaffUser,
     addProduct,
     updateProduct,
+    bulkRenameProducts,
     deleteProduct,
     importProductsBatch,
     recordSale,
+    updateSaleNote,
     verifyApproverPin,
     holdSaleForDiscountApproval,
     approveHeldSaleWithPin,
@@ -4487,6 +6037,14 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     createGrn,
     saveStockwalkReport,
     addStockAdjustment,
+    verifyAdminPin,
+    createProductionRecipe,
+    updateProductionRecipe,
+    deleteProductionRecipe,
+    produceRecipeBatch,
+    applyBatchPriceCostEdit,
+    addManualVariance,
+    deleteProductionVariance,
     openShift,
     closeShift,
     addExpenseCode,
@@ -4495,7 +6053,10 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     addExpense,
     approveExpense,
     rejectExpense,
+    voidExpense,
     markExpensePaid,
+    markNotificationRead,
+    markAllNotificationsRead,
     syncNow,
     signInWithGoogleCloud,
     signOutCloud,

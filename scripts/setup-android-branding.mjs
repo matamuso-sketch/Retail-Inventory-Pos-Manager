@@ -3,12 +3,31 @@ import path from 'path';
 
 const resDir = path.resolve('android/app/src/main/res');
 const manifestPath = path.resolve('android/app/src/main/AndroidManifest.xml');
+const appGradlePath = path.resolve('android/app/build.gradle');
+const javaSrcRoot = path.resolve('android/app/src/main/java');
+
+const APP_VERSION_NAME = '1.5';
+const APP_VERSION_CODE = 15;
 
 function ensureDir(dirPath) {
   fs.mkdirSync(dirPath, { recursive: true });
 }
 
-// 1. Ensure AndroidManifest.xml declares launcher icon, roundIcon, and app_name
+function findMainActivity(dir) {
+  if (!fs.existsSync(dir)) return null;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const found = findMainActivity(full);
+      if (found) return found;
+    } else if (entry.name === 'MainActivity.java') {
+      return full;
+    }
+  }
+  return null;
+}
+
+// 1. Ensure AndroidManifest.xml declares launcher icon, roundIcon, and INTERNET permission
 if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf8');
   if (!manifest.includes('android:icon=')) {
@@ -26,6 +45,20 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace(
       /android:roundIcon="[^"]*"/,
       'android:roundIcon="@mipmap/ic_launcher_round"'
+    );
+  }
+
+  if (!manifest.includes('android.permission.INTERNET')) {
+    manifest = manifest.replace(
+      '</manifest>',
+      '    <uses-permission android:name="android.permission.INTERNET" />\n</manifest>'
+    );
+  }
+
+  if (!manifest.includes('android.permission.CAMERA')) {
+    manifest = manifest.replace(
+      '</manifest>',
+      '    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>'
     );
   }
 
@@ -161,4 +194,72 @@ const v31StylesXml = isSplashThemeParent
 `;
 fs.writeFileSync(path.join(valuesV31Dir, 'styles.xml'), v31StylesXml, 'utf8');
 
-console.log('Android branding verified: Muso POS | #00A651 | launcher, roundIcon, adaptive icon, splash.');
+// 6. Keep Android versionCode and versionName cleanly synced
+if (fs.existsSync(appGradlePath)) {
+  let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  gradle = gradle
+    .replace(/versionCode\s+\d+/, `versionCode ${APP_VERSION_CODE}`)
+    .replace(/versionName\s+"[^"]*"/, `versionName "${APP_VERSION_NAME}"`);
+  fs.writeFileSync(appGradlePath, gradle, 'utf8');
+}
+
+// 7. Keep MainActivity clean with persistent WebView DOM storage enabled for offline localStorage
+const mainActivityPath = findMainActivity(javaSrcRoot);
+if (mainActivityPath) {
+  const mainDir = path.dirname(mainActivityPath);
+  const oldPluginPath = path.join(mainDir, 'MusoUpdaterPlugin.java');
+  if (fs.existsSync(oldPluginPath)) {
+    fs.unlinkSync(oldPluginPath);
+  }
+  const mainJava = fs.readFileSync(mainActivityPath, 'utf8');
+  const pkgMatch = mainJava.match(/package\s+([a-zA-Z0-9_.]+)\s*;/);
+  const pkgName = pkgMatch ? pkgMatch[1] : 'com.matamuso.retailpos';
+
+  const updatedMainJava = `package ${pkgName};
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.webkit.PermissionRequest;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    private static final int CAMERA_PERMISSION_REQUEST_CODE = 1001;
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(
+                    this,
+                    new String[]{Manifest.permission.CAMERA},
+                    CAMERA_PERMISSION_REQUEST_CODE
+            );
+        }
+        if (this.bridge != null && this.bridge.getWebView() != null) {
+            WebSettings settings = this.bridge.getWebView().getSettings();
+            settings.setDomStorageEnabled(true);
+            settings.setDatabaseEnabled(true);
+            settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+            settings.setMediaPlaybackRequiresUserGesture(false);
+            this.bridge.getWebView().setWebChromeClient(new WebChromeClient() {
+                @Override
+                public void onPermissionRequest(final PermissionRequest request) {
+                    runOnUiThread(() -> request.grant(request.getResources()));
+                }
+            });
+        }
+    }
+}
+`;
+  fs.writeFileSync(mainActivityPath, updatedMainJava, 'utf8');
+}
+
+console.log(
+  `Android bundled branding verified: Muso POS | v${APP_VERSION_NAME} (${APP_VERSION_CODE}) | #00A651.`
+);
