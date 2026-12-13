@@ -36,7 +36,8 @@ service cloud.firestore {
         'staff', 'products', 'sales', 'customers', 'customerTxs',
         'suppliers', 'supplierTxs', 'purchaseOrders', 'grns',
         'stockwalks', 'stockAdjustments', 'shifts', 'expenses', 'expenseCodes',
-        'departments', 'promotions', 'quotations', 'heldSales'
+        'departments', 'promotions', 'quotations', 'heldSales',
+        'commissionSellers', 'commissionDispatches'
       ];
     }
 
@@ -151,7 +152,8 @@ service cloud.firestore {
           request.resource.data.shopCode.size() <= 32 &&
           request.resource.data.shopCode == get(/databases/$(database)/documents/shops/$(shopId)).data.shopCode;
         allow delete: if isValidId(shopId) && isValidId(docId) && isAllowedSubCol(subCol) &&
-          canAccessShop(shopId);
+          canAccessShop(shopId) &&
+          (!(subCol in ['staff', 'sales', 'grns', 'shifts']) || isShopOwner(shopId));
       }
     }
   }

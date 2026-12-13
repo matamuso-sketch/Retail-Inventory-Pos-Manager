@@ -8,9 +8,10 @@ export interface PolicySection {
 export interface ManualSection {
   id: string;
   title: string;
-  summary: string;
+  summary?: string;
   keywords: string[];
-  steps: Array<{
+  lines?: string[];
+  steps?: Array<{
     title: string;
     body: string;
     bullets?: string[];
@@ -124,248 +125,259 @@ export const PRIVACY_POLICY_SECTIONS: PolicySection[] = [
 
 export const TERMS_OF_USE_META = {
   title: 'Terms of Use - Muso POS',
-  effectiveDate: 'December 1, 2026',
+  documentHeading: 'TERMS OF USE - MUSO POS AND STOCK MANAGEMENT APP',
+  lastUpdatedLabel: 'Last Updated: 1 December 2026',
+  effectiveDate: '1 December 2026',
 };
 
 export const TERMS_OF_USE_SECTIONS: PolicySection[] = [
   {
-    id: 'acceptance',
-    heading: '1. Acceptance of Terms',
+    id: 'agreement',
+    heading: '1. Agreement',
     paragraphs: [
-      'By creating a shop account, joining an existing Shop Code, or using Muso POS & Stock Management ("the App"), you agree to these Terms of Use and our Privacy Policy.',
+      'By downloading, creating an account, or using Muso POS and Stock Management App ("Muso POS", "the App", "we"), you agree to these Terms. If you do not agree, do not use the App.',
     ],
   },
   {
-    id: 'business-responsibility',
-    heading: '2. Shop Data, Pricing & Backups',
+    id: 'what-muso-pos-does',
+    heading: '2. What Muso POS Does',
     paragraphs: [
-      'You are responsible for maintaining accurate product prices, cost prices, tax/VAT settings, staff PIN confidentiality, and periodic backups of your shop records.',
-      'While Muso POS provides offline local persistence and optional Google Cloud synchronization, you should periodically save JSON backups or enable Cloud Sync before resetting or replacing a device.',
+      'Muso POS helps shops manage sales, stock, customers, suppliers, expenses, reports, receipts and printing. We provide the App "as is" to help you run your business. You are responsible for your business decisions, prices, taxes, and records.',
     ],
   },
   {
-    id: 'roles-approvals',
-    heading: '3. Staff Roles, Approvals & Audit Responsibility',
+    id: 'your-account',
+    heading: '3. Your Account',
     paragraphs: [
-      'Shop Administrators control staff permissions, discount approval PINs, expense approval limits, and negative stock rules. Actions taken by authenticated staff users under their assigned PINs remain the responsibility of the shop owner.',
+      'a) You must be 18 years or older to create an account.',
+      'b) You must provide true shop name, name, phone number and email.',
+      'c) Keep your password and cashier PINs secret. You are responsible for all activity under your account.',
+      'd) One account = One shop, unless you have a multi-branch plan. Do not share your Admin login with unauthorized persons.',
     ],
   },
   {
-    id: 'subscriptions',
-    heading: '4. Free Trial & Paid Plans',
+    id: 'roles',
+    heading: '4. Roles',
     paragraphs: [
-      'New shops begin with a 30-day free trial. Continued access to full POS and inventory features after the trial period requires an active plan. Export, backup, and read access to existing reports remain available.',
+      'Admin: Full control - can add users, approve expenses, change prices, see all reports.',
+      'Cashier: Can only do what Admin allows - e.g. POS sales, expenses request. Admin can change permissions anytime in Settings > Users.',
+    ],
+  },
+  {
+    id: 'acceptable-use',
+    heading: '5. Acceptable Use - You Must NOT:',
+    paragraphs: [
+      'a) Use Muso POS for fraud, theft, money laundering, or any illegal activity.',
+      'b) Enter false sales, false stock, or false tax records to evade ZIMRA / VAT or other authorities.',
+      'c) Try to hack, copy, reverse-engineer, or resell the App.',
+      'd) Upload viruses or try to break the App.',
+      'e) Use customer phone numbers or ID numbers collected in the App for spam, harassment, or selling to third parties.',
+      'If you break these rules, we may suspend or delete your account without refund.',
+    ],
+  },
+  {
+    id: 'your-data',
+    heading: '6. Your Data - Your Responsibility',
+    paragraphs: [
+      'a) You own your shop data: products, sales, customers, suppliers.',
+      'b) You are responsible for the accuracy of prices, VAT, discounts, credit notes, and ID details you type in Sale Notes.',
+      "c) You must get your customer's permission before saving their phone number and before sending them receipts via WhatsApp / SMS.",
+      'd) You must keep customer data safe. Do not share customer ID numbers outside your business.',
+      'e) Back up your data regularly in Settings > Backup / Export.',
+    ],
+  },
+  {
+    id: 'contacts-bluetooth',
+    heading: '7. Contacts & Bluetooth',
+    paragraphs: [
+      'a) Contacts: The App only accesses contacts when YOU tap "Pick from Contacts". It only fills the field you selected.',
+      'b) Bluetooth: The App only uses Bluetooth when YOU tap "Connect Bluetooth Printer" or "Print via Bluetooth". It only sends your receipt to your printer.',
+      'c) You can deny these permissions and still use the App manually.',
+    ],
+  },
+  {
+    id: 'payments-prices-taxes',
+    heading: '8. Payments, Prices & Taxes',
+    paragraphs: [
+      'a) Muso POS does NOT process money. Payments are handled by you via Cash, EcoCash, Card, Bank.',
+      'b) You are responsible for calculating and paying VAT, Income Tax, and all ZIMRA obligations. Reports in Muso POS are for your guidance, not official tax filings.',
+      'c) Prices shown in the App are set by you. Check them before selling.',
+    ],
+  },
+  {
+    id: 'printing-receipts',
+    heading: '9. Printing & Receipts',
+    paragraphs: [
+      'Receipts printed from Muso POS are your business receipts. Ensure they contain your shop name, address, VAT number if registered, and correct totals as required by law in Zimbabwe.',
+    ],
+  },
+  {
+    id: 'availability-changes',
+    heading: '10. Availability & Changes',
+    paragraphs: [
+      'We try to keep Muso POS available at all times, but we do not guarantee 100% uptime. The App may be down for maintenance, updates, or due to internet / Google AI (Scan Label) outages. We may add, change, or remove features at any time.',
+    ],
+  },
+  {
+    id: 'account-suspension-deletion',
+    heading: '11. Account Suspension & Deletion',
+    paragraphs: [
+      'We may suspend or delete your account if you break these Terms, do not pay for a paid plan if applicable, or abuse the App. You may delete your account anytime in Settings > Delete Account. Deleting your account deletes your shop data - back up first, this cannot be undone.',
+    ],
+  },
+  {
+    id: 'liability',
+    heading: '12. Liability',
+    paragraphs: [
+      'Muso POS is provided "as is" without warranties. To the maximum allowed by law, we are NOT liable for: loss of profit, loss of sales, loss of stock data, printing errors, or decisions you make based on reports. Your total liability claim against us, if any, is limited to the amount you paid for the App in the last 3 months.',
+    ],
+  },
+  {
+    id: 'changes-to-terms',
+    heading: '13. Changes to Terms',
+    paragraphs: [
+      'If we change these Terms, we will update the date above and show the new version in the App. Continued use after change means you accept the new Terms.',
+    ],
+  },
+  {
+    id: 'law',
+    heading: '14. Law',
+    paragraphs: [
+      'These Terms are governed by the laws of Zimbabwe. Any dispute will be handled in Harare, Zimbabwe.',
     ],
   },
   {
     id: 'contact',
-    heading: '5. Support & Governing Contact',
+    heading: '15. Contact',
     paragraphs: [
-      'For support, billing questions, or account inquiries, contact matamuso@gmail.com.',
+      'Muso POS Support: Inside App > Settings > Help & Legal > Contact Support.',
     ],
   },
 ];
 
 export const USER_MANUAL_META = {
   title: 'User Manual - Muso POS',
-  subtitle: 'Complete guide for POS Selling, Stock & GRV, Expenses, Reports, Bluetooth Printing & Multi-Device Sync',
+  documentHeading: 'USER MANUAL - MUSO POS AND STOCK MANAGEMENT APP',
 };
 
 export const USER_MANUAL_SECTIONS: ManualSection[] = [
   {
     id: 'getting-started',
-    title: 'Getting Started',
-    summary: 'Create your shop, get your unique Shop Code, sign in with Staff PINs, or link another phone.',
-    keywords: ['setup', 'signup', 'create shop', 'shop code', 'join', 'login', 'pin', 'forgot pin', 'offline', 'sync'],
-    steps: [
-      {
-        title: 'Create a New Shop',
-        body: 'Open the app, tap Create New Shop, enter your Shop Name, Admin Name, Phone Number, a 4-digit PIN, and a Security Question answer. A unique Shop Code (such as MBAR-8220 or SHOP-4K8M29) is automatically created for your business.',
-      },
-      {
-        title: 'Staff PIN Login (Offline-Ready)',
-        body: 'Once set up, staff sign in quickly using their phone/username and 4-digit PIN—even with zero internet connection. Tap Forgot PIN on the login screen to reset an Admin PIN using your Shop Name and Security Answer.',
-      },
-      {
-        title: 'Link Another Device (Multi-Device Sync)',
-        body: 'On Device 1, open Settings > Shop Profile, connect Google Cloud Sync, and copy your Shop Code. On Device 2, open Join Existing Shop, sign in with Google Cloud, enter the Shop Code and Admin PIN to sync live within your shop only.',
-      },
+    title: '1. GETTING STARTED',
+    keywords: ['create account', 'sign up', 'login', 'password', 'roles', 'admin', 'cashier', 'reports visibility'],
+    lines: [
+      '- Create account: Enter Shop Name, Your Name, Phone, Password. Tap Sign Up.',
+      '- Login: Enter phone/email + password.',
+      '- Roles: Admin sees everything. Cashier sees only POS + what Admin allows in Settings > Reports Visibility.',
     ],
   },
   {
     id: 'pos-sales',
-    title: 'POS Sales',
-    summary: 'Search products, scan barcodes, choose selling units, accept multi-currency payments, and issue receipts.',
-    keywords: ['pos', 'sell', 'cart', 'barcode', 'scanner', 'uom', 'currency', 'usd', 'zig', 'zar', 'split payment', 'receipt', 'pay'],
-    steps: [
-      {
-        title: 'Adding Products to Cart',
-        body: 'Type a product name, SKU, or barcode—or tap the Camera icon to scan a barcode. If a product has multiple selling units (e.g., Single vs Pack/Case), tap the unit pill directly on the cart row to switch.',
-      },
-      {
-        title: 'Multi-Currency & Split Payments',
-        body: 'Switch between USD, ZiG, ZAR, and BWP at the top right of POS Register. Choose Cash, EcoCash, Card, Bank Transfer, or Credit, or enter a partial tender and tap + Split to combine multiple payment methods.',
-      },
-      {
-        title: 'Fixed Totals Bar & Checkout',
-        body: 'The bottom bar always stays visible as you scroll, showing Subtotal, Discount, VAT, Total, Note button, and PAY. Completing a sale opens the Receipt popup to print, save PDF, or share.',
-      },
+    title: '2. POS SALES - HOW TO SELL',
+    keywords: ['pos', 'barcode', 'qty', 'price', 'discount', 'note', 'credit', 'cash', 'ecocash', 'card', 'charge', 'print', 'bluetooth', 'whatsapp'],
+    lines: [
+      '1. Go to POS. Tap a product or scan barcode.',
+      '2. Change Qty with + / - . Change price only if Admin allows.',
+      '3. Tap Discount if needed: Choose $ or % - e.g. $1 or 10%. Discount shows on receipt.',
+      '4. Tap NOTE if credit / special: E.g. "Credit - Tendai, ID 63-123456, Pay Friday". Note prints on receipt and saves in report.',
+      '5. Choose Payment: Cash, EcoCash, Card, Credit.',
+      '6. Tap Charge / Complete. Tap Print > Choose Bluetooth Printer or System Printer. Tap WhatsApp to share receipt.',
     ],
   },
   {
     id: 'credit-sales-notes',
-    title: 'Credit Sales & Notes',
-    summary: 'Record credit sales safely with required pickup notes, customer phone tracking, and debt limits.',
-    keywords: ['credit', 'debt', 'customer', 'note', 'remark', 'pickup', 'on account', 'limit', 'deposit', 'phone'],
-    steps: [
-      {
-        title: 'Credit Sale Requirements',
-        body: 'Select a registered Customer (Walk-in cannot buy on Credit) and select Credit as the payment method. Enter the Customer Phone (or tap Pick from Contacts) and fill in the required Sale Note / Remark (e.g., who picked up the goods and due date).',
-      },
-      {
-        title: 'Advance Deposits & Note Editing',
-        body: 'If the selected customer has an Advance Deposit, tick Apply Advance Deposit to reduce their balance due. Administrators can also edit or add a Sale Note later inside Receipt Details.',
-      },
+    title: '3. CREDIT SALES',
+    keywords: ['credit', 'customer', 'pick from contacts', 'note', 'id', 'pay date', 'view balance', 'owes'],
+    lines: [
+      '- Choose Payment = Credit. Add Customer: Type name or tap Pick from Contacts to get phone number automatically.',
+      '- Add Note with ID / Pay Date. This helps you follow up. Go to Customers > View Balance to see who owes you.',
     ],
   },
   {
     id: 'discounts',
-    title: 'Discounts',
-    summary: 'Apply $ amount or % percentage discounts per line item or on the entire sale with Approver PIN control.',
-    keywords: ['discount', 'percent', 'dollar', 'approval', 'pin', 'held sale', 'promo', 'promotion'],
-    steps: [
-      {
-        title: 'Per-Line & Total Discounts ($ or %)',
-        body: 'Toggle between [%] and [$] on any cart line item or on Total Discount in both POS and Purchase Orders. Percentage discounts must be 0–100%, and dollar discounts cannot exceed the line or subtotal amount.',
-      },
-      {
-        title: 'Remembered Preference & Approval PIN',
-        body: 'Your last chosen discount mode ($ or %) is remembered for the next sale, while still letting you override individual lines. When a manual discount is applied at POS, the sale is placed on "Waiting Discount Approval" until a user with Approve Promotions/Discounts enters their 4-digit PIN.',
-      },
+    title: '4. DISCOUNTS',
+    keywords: ['discount', 'allow discounts', 'max discount', 'admin approval', '$', '%'],
+    lines: [
+      '- Admin: Settings > Allow Discounts ON/OFF, Set Max Discount.',
+      '- Cashier: On POS, tap Discount, type amount, choose $ or %. If above max, it will ask for Admin approval.',
     ],
   },
   {
     id: 'expenses-approvals',
-    title: 'Expenses & Approvals',
-    summary: 'Submit expense requests, configure approval rules, and approve, reject, or void expenses with audit notes.',
-    keywords: ['expense', 'approval', 'approver', 'pending', 'reject', 'void', 'code', 'petty cash', 'receipt'],
-    steps: [
-      {
-        title: 'Submitting an Expense Request',
-        body: 'Go to Expenses > + New Expense, select or type an Expense Code (e.g., EXP-001 Transport), enter the Amount, Payee, Payment Method, optional receipt attachment, and submit.',
-      },
-      {
-        title: 'Approval Rules & Approvers',
-        body: 'In Settings > Users & Roles, Admins assign Expense Approvers and choose whether ALL expenses require approval or only expenses above a set USD limit (e.g., over $20).',
-      },
-      {
-        title: 'Approve, Reject, or Void',
-        body: 'Approvers review pending items in the Pending Approvals queue and tap Approve or Reject (with mandatory reason). Approved expenses cannot be silently deleted—only Admin/Approvers can Void them with a reason, automatically excluding them from Cash Flow and Profit reports.',
-      },
+    title: '5. EXPENSES & APPROVALS',
+    keywords: ['expenses', 'new expense', 'rent', 'transport', 'airtime', 'photo', 'submit for approval', 'pending', 'approve', 'reject'],
+    lines: [
+      '- Cashier: Expenses > New Expense. Enter Amount, Category (Rent, Transport, Airtime), Note, Attach photo if needed. Tap Submit for Approval.',
+      '- Admin: Expenses > Pending. Tap Approve or Reject. Approved expenses show in Expenses Report. Rejected show reason.',
     ],
   },
   {
     id: 'stock-grv',
-    title: 'Stock & GRV',
-    summary: 'Add products with fast uncontrolled inputs or Scan Label AI, manage UoM & negative stock, and post GRVs.',
-    keywords: ['stock', 'product', 'inventory', 'grv', 'receive stock', 'scan label', 'markup', 'gross profit', 'negative stock', 'po', 'order'],
-    steps: [
-      {
-        title: 'Adding Products & Scan Label AI',
-        body: 'In Products & Stock, tap + Add Product. You can take a photo with Scan Label to auto-fill product fields, or type manually. If AI is busy, tap Try Again or Enter Manually—your entered Department, UoM, and Supplier stay intact.',
-      },
-      {
-        title: 'Units of Measure (UoM) & Negative Stock',
-        body: 'Choose Pcs, Kgs, Litres, or a Custom Unit. Weight/volume units allow decimals like 0.5 or 1.25. Enable Allow Negative Stock per product (or shop-wide in Settings) when you need to sell before stock is entered.',
-      },
-      {
-        title: 'Receiving Stock (GRV) & Markup',
-        body: 'On Receive Stock (GRV), load from a Purchase Order or add lines manually, adjust Pack Cost, Markup %, or Selling Price, and watch Total Cost and Total Gross Profit % stay fixed at the bottom bar before tapping POST.',
-      },
+    title: '6. STOCK & GRV (Goods Received)',
+    keywords: ['stock', 'add product', 'uom', 'pcs', 'kg', 'litre', 'box', 'pack', 'scan label', 'grv', 'supplier', 'stock take'],
+    lines: [
+      '- Add Product: Stock > Add Product. Enter Name, Department, UoM (Pcs, Kg, Litre, Box, Pack), Buying Price, Selling Price, Barcode. Tap Scan Label to auto-fill from photo, or type manually.',
+      '- Receive Stock: Stock > GRV > New GRV. Choose Supplier, Add Products, Enter Qty Received, Save. Stock increases automatically.',
+      '- Stock Take: Stock > Stock Take. Count physical stock, enter, Save to adjust.',
     ],
   },
   {
     id: 'customers-suppliers',
-    title: 'Customers & Suppliers',
-    summary: 'Manage balances, record payments/deposits, and run printable PDF/WhatsApp Customer & Supplier Statements.',
-    keywords: ['customer', 'supplier', 'statement', 'opening balance', 'closing balance', 'debt', 'payment', 'whatsapp'],
-    steps: [
-      {
-        title: 'Directory & Payments',
-        body: 'Open Customers & Suppliers to add profiles, edit contact details, view credit debt owed, record Customer Debt Payments / Advance Deposits, or reconcile Supplier Debt.',
-      },
-      {
-        title: 'Customer & Supplier Statements',
-        body: 'Open any Customer or Supplier and tap View Statement. Filter by Start Date, End Date, or switch person to review Opening Balance, Invoices/GRVs, Payments, Credits, Running Balance, and Closing Balance, then Print, Download PDF, or Share on WhatsApp.',
-      },
+    title: '7. CUSTOMERS & SUPPLIERS',
+    keywords: ['customers', 'suppliers', 'pick from contacts', 'balances', 'statements', 'print', 'whatsapp'],
+    lines: [
+      '- Customers: Add with Name + Phone. Use Pick from Contacts. View Balances, Statements. Tap Statement > Print / WhatsApp.',
+      '- Suppliers: Add with Name + Phone. View what you owe supplier.',
     ],
   },
   {
     id: 'reports',
-    title: 'Reports',
-    summary: 'Control which reports appear on Reports Hub and export Sales, Stock, Profit, VAT, Cash Flow & Balance Sheet.',
-    keywords: ['report', 'sales report', 'stock report', 'profit', 'balance sheet', 'cash flow', 'vat', 'visibility', 'choose reports', 'excel', 'pdf', 'csv'],
-    steps: [
-      {
-        title: 'Reports Visibility Settings',
-        body: 'By default, Reports Hub hides unused reports to stay clean. Open Settings > Reports Visibility (Choose Reports), search or toggle ON the reports you need (or tap Select All), and only enabled reports will appear as tabs in Reports Hub.',
-      },
-      {
-        title: 'Switching & Exporting Reports',
-        body: 'Tap any enabled tab (Sales, Stock, Profit, Expenses, VAT, Cash Flow, Balance Sheet, Customer/Supplier Statements) and filter by date or department. Export cleanly to PDF, Excel (.xlsx), CSV, Print, or Share.',
-      },
+    title: '8. REPORTS',
+    keywords: ['reports hub', 'sales', 'stock', 'profit', 'expenses', 'customer', 'supplier', 'cash flow', 'balance sheet', 'vat', 'reports visibility', 'fixed totals bar'],
+    lines: [
+      '- Go to Reports Hub. Tabs: Sales, Stock, Profit, Expenses, Customer, Supplier, Cash Flow, Balance Sheet, VAT.',
+      '- Use Date From / To, Department, Staff filters.',
+      '- If a report is missing, Admin: Settings > Reports Visibility > Turn ON that report.',
+      "- Fixed Totals Bar at top always shows Today's Sales, Today's Profit, Stock Value.",
     ],
   },
   {
     id: 'printer-bluetooth',
-    title: 'Printer & Bluetooth',
-    summary: 'Use Print Options popup, connect 58mm/80mm Bluetooth thermal ESC/POS printers, or fall back to System Print/PDF.',
-    keywords: ['print', 'printer', 'bluetooth', 'thermal', '58mm', '80mm', 'esc/pos', 'pdf', 'test print', 'cut', 'xp-58bt'],
-    steps: [
-      {
-        title: 'Print Options & Remembered Choice',
-        body: 'Tapping Print opens "How do you want to print?" with System Printer / PDF, Bluetooth Thermal Printer, and Select Printer. Your last choice is remembered as "Print via [...] ▼"—tap the main button to print right away or tap the arrow (▼) to switch.',
-      },
-      {
-        title: 'Connecting a Bluetooth Thermal Printer',
-        body: 'Open Settings > Printer, choose 58mm or 80mm paper width, tap Connect Bluetooth Printer, and pick your printer (such as XP-58BT or MTP-2). Its name and ID are saved locally for automatic reconnection next time, and you can verify output with Test Print.',
-      },
-      {
-        title: 'Fallback Safety',
-        body: 'If Bluetooth is unsupported on the device (e.g., iPhone Safari/desktop) or disconnects mid-print, Muso POS offers an immediate one-tap switch to System Printer / Save as PDF so sales are never blocked.',
-      },
+    title: '9. PRINTER & BLUETOOTH',
+    keywords: ['printer', 'bluetooth', '58mm', '80mm', 'thermal printer', 'xp-58bt', 'test print', 'system printer', 'pdf', 'a4'],
+    lines: [
+      '- Buy 58mm or 80mm Bluetooth thermal printer.',
+      '- Settings > Printer Settings > Connect Bluetooth Printer. Allow Bluetooth. Pick your printer (e.g. XP-58BT). Tap Test Print.',
+      '- On Print popup: Choose Bluetooth Thermal Printer for small receipt, or System Printer / PDF for A4.',
     ],
   },
   {
     id: 'contacts',
-    title: 'Contacts',
-    summary: 'Pick phone numbers directly from device contacts across Customers, Suppliers, Staff, and POS Credit Sales.',
-    keywords: ['contact', 'phone', 'number', 'pick from contacts', 'tendai', 'manual fallback'],
-    steps: [
-      {
-        title: 'Using Pick from Contacts',
-        body: 'Tap [Pick from Contacts] next to any phone field in Add/Edit Customer, Add/Edit Supplier, Users/Staff, POS Quick Add Customer, or POS Credit Sale. Permission is only asked when you tap the button.',
-      },
-      {
-        title: 'Multiple Numbers & Name Safety',
-        body: 'If a contact has several phone numbers, a selector lets you pick the right one. Selected numbers are formatted cleanly, empty Name fields are auto-filled, and already-typed names are never overwritten. Manual typing always works if Contacts are unavailable.',
-      },
+    title: '10. CONTACTS',
+    keywords: ['contacts', 'phone number', 'pick from contacts', 'permission'],
+    lines: [
+      '- Anywhere you see Phone Number, tap Pick from Contacts. Allow permission. Pick person. Number fills automatically. If permission denied, type manually.',
     ],
   },
   {
     id: 'settings-roles',
-    title: 'Settings & Roles',
-    summary: 'Manage Shop Profile, Printer, Departments, Reports Visibility, Staff Roles, PINs, Backups, and Help & Legal.',
-    keywords: ['settings', 'role', 'admin', 'manager', 'cashier', 'stock clerk', 'permission', 'backup', 'restore', 'privacy', 'terms'],
-    steps: [
-      {
-        title: 'Staff Users & Permissions',
-        body: 'In Settings > Users, create staff accounts with roles (Admin, Manager, Cashier, Stock Clerk) and fine-grained permissions for Approving Discounts, Submitting Expenses, and Approving Expenses.',
-      },
-      {
-        title: 'Backups, Legal & Support',
-        body: 'Use Settings > Backup to export or restore JSON shop backups or sync with Google Cloud. Open Settings > Help & Legal anytime to read the Privacy Policy, User Manual, or Terms of Use.',
-      },
+    title: '11. SETTINGS & ROLES',
+    keywords: ['settings', 'roles', 'users', 'cashier', 'pin', 'reports visibility', 'backup', 'export'],
+    lines: [
+      '- Admin: Settings > Users > Add Cashier, set PIN, set what they can see.',
+      '- Settings > Reports Visibility: Turn ON/OFF reports per role.',
+      '- Settings > Backup: Export data weekly.',
+    ],
+  },
+  {
+    id: 'troubleshooting',
+    title: 'TROUBLESHOOTING',
+    keywords: ['troubleshooting', 'scan label', '503', 'reports jump back', 'bluetooth printer not found', 'contacts not showing', 'permissions'],
+    lines: [
+      '- Scan Label shows 503 error: AI is busy. Wait 2 mins, tap Try Again, or type manually.',
+      '- Reports jump back to Sales: Refresh app, update to latest version.',
+      '- Bluetooth printer not found: Turn printer OFF/ON, turn phone Bluetooth OFF/ON, tap Connect again.',
+      '- Contacts not showing: Go to Phone Settings > Apps > Muso POS > Permissions > Allow Contacts.',
     ],
   },
 ];

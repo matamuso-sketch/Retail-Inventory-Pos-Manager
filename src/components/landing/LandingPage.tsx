@@ -1023,7 +1023,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               onClick={() => navigateToPublicPage('TERMS')}
               className="hover:text-white hover:underline underline-offset-4 cursor-pointer"
             >
-              Terms
+              Terms of Use
             </button>
             <a href={`mailto:${SUPPORT_EMAIL}`} className="hover:text-white">
               {SUPPORT_EMAIL}

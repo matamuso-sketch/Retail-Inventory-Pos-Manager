@@ -27,6 +27,8 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   AppNotification,
+  CommissionDispatch,
+  CommissionSeller,
   Customer,
   CustomerTransaction,
   Department,
@@ -275,6 +277,8 @@ export interface RetailCloudPayload {
   productionRecipes?: ProductionRecipe[];
   productionBatches?: ProductionBatch[];
   productionVariances?: ProductionVarianceRecord[];
+  commissionSellers?: CommissionSeller[];
+  commissionDispatches?: CommissionDispatch[];
   notifications?: AppNotification[];
 }
 
@@ -292,7 +296,9 @@ export interface CloudDeletion {
     | 'promotions'
     | 'quotations'
     | 'heldSales'
-    | 'expenseCodes';
+    | 'expenseCodes'
+    | 'commissionSellers'
+    | 'commissionDispatches';
   id: string;
 }
 
@@ -451,6 +457,47 @@ export function mergeWithConflictResolution(
   const deletedExpenseCodeIds = new Set(
     deletions.filter((d) => d.col === 'expenseCodes').flatMap((d) => [d.id, sanitizeId(d.id)])
   );
+  const deletedCommissionSellerIds = new Set(
+    deletions.filter((d) => d.col === 'commissionSellers').flatMap((d) => [d.id, sanitizeId(d.id)])
+  );
+  const deletedCommissionDispatchIds = new Set(
+    deletions.filter((d) => d.col === 'commissionDispatches').flatMap((d) => [d.id, sanitizeId(d.id)])
+  );
+
+  const mergeByLatestUpdatedAt = <T extends { id: string; updatedAt?: string; createdAt?: string }>(
+    a: T[],
+    b: T[],
+    excludedIds?: Set<string>
+  ): T[] => {
+    const map = new Map<string, T>();
+    b.forEach((item) => {
+      if (
+        !excludedIds ||
+        (!excludedIds.has(item.id) && !excludedIds.has(sanitizeId(item.id)))
+      ) {
+        map.set(item.id, item);
+      }
+    });
+    a.forEach((item) => {
+      if (
+        excludedIds &&
+        (excludedIds.has(item.id) || excludedIds.has(sanitizeId(item.id)))
+      ) {
+        return;
+      }
+      const existing = map.get(item.id);
+      if (!existing) {
+        map.set(item.id, item);
+        return;
+      }
+      const lt = new Date(item.updatedAt || item.createdAt || 0).getTime() || 0;
+      const rt = new Date(existing.updatedAt || existing.createdAt || 0).getTime() || 0;
+      if (lt >= rt) {
+        map.set(item.id, item);
+      }
+    });
+    return Array.from(map.values());
+  };
 
   const mergeExpensesByLatest = (a: ExpenseRecord[], b: ExpenseRecord[]): ExpenseRecord[] => {
     const map = new Map<string, ExpenseRecord>();
@@ -543,6 +590,16 @@ export function mergeWithConflictResolution(
       local.productionVariances || [],
       remote.productionVariances || []
     ),
+    commissionSellers: mergeByLatestUpdatedAt(
+      local.commissionSellers || [],
+      remote.commissionSellers || [],
+      deletedCommissionSellerIds
+    ),
+    commissionDispatches: mergeByLatestUpdatedAt(
+      local.commissionDispatches || [],
+      remote.commissionDispatches || [],
+      deletedCommissionDispatchIds
+    ).sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime()),
     notifications: mergeNotifications(local.notifications || [], remote.notifications || []),
   };
 
@@ -718,6 +775,8 @@ export async function syncShopToCloud(
     pushCollection('shifts', payload.shifts);
     pushCollection('expenses', payload.expenses);
     pushCollection('expenseCodes', payload.expenseCodes || []);
+    pushCollection('commissionSellers', payload.commissionSellers || []);
+    pushCollection('commissionDispatches', payload.commissionDispatches || []);
 
     deletions.forEach((d) => {
       ops.push({
@@ -866,6 +925,8 @@ export async function pullShopFromCloud(
       shifts,
       expenses,
       expenseCodes,
+      commissionSellers,
+      commissionDispatches,
     ] = await Promise.all([
       querySubCollectionByShopCode<StaffUser>(safeShopId, 'staff', activeCode, allowLegacyUnstamped),
       querySubCollectionByShopCode<Department>(safeShopId, 'departments', activeCode, allowLegacyUnstamped),
@@ -885,6 +946,8 @@ export async function pullShopFromCloud(
       querySubCollectionByShopCode<ShiftSession>(safeShopId, 'shifts', activeCode, allowLegacyUnstamped),
       querySubCollectionByShopCode<ExpenseRecord>(safeShopId, 'expenses', activeCode, allowLegacyUnstamped),
       querySubCollectionByShopCode<ExpenseCode>(safeShopId, 'expenseCodes', activeCode, allowLegacyUnstamped),
+      querySubCollectionByShopCode<CommissionSeller>(safeShopId, 'commissionSellers', activeCode, allowLegacyUnstamped),
+      querySubCollectionByShopCode<CommissionDispatch>(safeShopId, 'commissionDispatches', activeCode, allowLegacyUnstamped),
     ]);
 
     const now = new Date();
@@ -957,6 +1020,8 @@ export async function pullShopFromCloud(
       productionVariances: Array.isArray(rootData.productionVariances)
         ? (rootData.productionVariances as ProductionVarianceRecord[])
         : [],
+      commissionSellers,
+      commissionDispatches,
       notifications: Array.isArray(rootData.notifications)
         ? (rootData.notifications as AppNotification[])
         : [],
@@ -1085,6 +1150,8 @@ export function subscribeToShopRealtime(
     watchCol('shifts'),
     watchCol('expenses'),
     watchCol('expenseCodes'),
+    watchCol('commissionSellers'),
+    watchCol('commissionDispatches'),
   ];
 
   return () => {
@@ -1109,6 +1176,8 @@ const OPERATIONAL_SUBCOLLECTIONS = [
   'heldSales',
   'shifts',
   'expenses',
+  'commissionSellers',
+  'commissionDispatches',
 ] as const;
 
 export async function clearShopOperationalDataInCloud(

@@ -2,6 +2,13 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   AppNotification,
   BillingCycle,
+  CommissionAccountSettlement,
+  CommissionBalanceItemSnapshot,
+  CommissionDispatch,
+  CommissionDispatchBalanceRecord,
+  CommissionDispatchLine,
+  CommissionDispatchStatus,
+  CommissionSeller,
   CurrencyCode,
   Customer,
   CustomerTransaction,
@@ -14,6 +21,7 @@ import {
   GrnLine,
   GrnRecord,
   HeldDiscountSale,
+  LoginMode,
   PaymentMethod,
   PendingSyncItem,
   PlanTier,
@@ -64,6 +72,12 @@ import {
   isBannedSupplierName,
   normalizeWorkspaceData,
 } from '../utils/dataCleanup';
+import {
+  computeCommissionBalanceSummary,
+  generateNextDispatchNumber,
+  getDispatchLineRemainingQty,
+  getDispatchOutstandingValueUsd,
+} from '../utils/commissionUtils';
 import { computeCashFlowStatement } from '../utils/financialReports';
 import { getTodayLocalDateKey, toLocalDateKey } from '../utils/stockReport';
 import {
@@ -76,6 +90,17 @@ import {
   sanitizeVisibleReportIds,
   saveVisibleReportsToStorage,
 } from '../utils/reportCatalog';
+import {
+  canManageTargetUser,
+  DeviceTillConfig,
+  isOwnerAdminRole,
+  loadDeviceTillForShop,
+  loadStoredSession,
+  sanitizeModeForRole,
+  saveDeviceTillForShop,
+  saveStoredSession,
+  validateModeForRole,
+} from '../utils/authAccess';
 import {
   auth,
   clearShopOperationalDataInCloud,
@@ -101,6 +126,11 @@ import {
   testConnection,
   User,
 } from '../lib/firebase';
+import {
+  activateSpecialCodeWithSupabase,
+  loadSpecialCodeExpiryFromLocalStorage,
+  SpecialCodeActivationResult,
+} from '../lib/supabase';
 
 const STORAGE_KEY = 'muso_pos_workspace_v1';
 const AUTO_BACKUP_KEY = 'muso_pos_auto_backup_latest';
@@ -137,6 +167,8 @@ interface WorkspacePersistedState {
   productionRecipes: ProductionRecipe[];
   productionBatches: ProductionBatch[];
   productionVariances: ProductionVarianceRecord[];
+  commissionSellers: CommissionSeller[];
+  commissionDispatches: CommissionDispatch[];
   notifications: AppNotification[];
   pendingSync: PendingSyncItem[];
   syncLogs: SyncLogEntry[];
@@ -279,6 +311,8 @@ function createEmptyWorkspace(): WorkspacePersistedState {
     productionRecipes: [],
     productionBatches: [],
     productionVariances: [],
+    commissionSellers: [],
+    commissionDispatches: [],
     notifications: [],
     pendingSync: [],
     syncLogs: [],
@@ -344,6 +378,10 @@ function loadSavedWorkspace(): WorkspacePersistedState {
       productionVariances: Array.isArray(parsed.productionVariances)
         ? parsed.productionVariances
         : [],
+      commissionSellers: Array.isArray(parsed.commissionSellers) ? parsed.commissionSellers : [],
+      commissionDispatches: Array.isArray(parsed.commissionDispatches)
+        ? parsed.commissionDispatches
+        : [],
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
       pendingSync: Array.isArray(parsed.pendingSync) ? parsed.pendingSync : [],
       syncLogs: Array.isArray(parsed.syncLogs) ? parsed.syncLogs : [],
@@ -390,6 +428,8 @@ interface RetailContextValue {
   isPaywallOpen: boolean;
   staffUsers: StaffUser[];
   activeUser: StaffUser | null;
+  loginMode: LoginMode | null;
+  deviceTill: DeviceTillConfig | null;
   activePermissions: RolePermissions;
   departments: Department[];
   products: Product[];
@@ -412,6 +452,8 @@ interface RetailContextValue {
   productionRecipes: ProductionRecipe[];
   productionBatches: ProductionBatch[];
   productionVariances: ProductionVarianceRecord[];
+  commissionSellers: CommissionSeller[];
+  commissionDispatches: CommissionDispatch[];
   notifications: AppNotification[];
   pendingSync: PendingSyncItem[];
   syncLogs: SyncLogEntry[];
@@ -434,8 +476,20 @@ interface RetailContextValue {
     securityAnswer: string;
   }) => void;
   joinExistingShop: (shopCode: string, adminPin: string) => Promise<{ ok: boolean; error?: string }>;
-  loginWithPhoneAndPin: (phoneOrUsername: string, pin: string) => { ok: boolean; error?: string };
-  loginWithPinOnly: (userId: string, pin: string) => { ok: boolean; error?: string };
+  loginWithPhoneAndPin: (
+    phoneOrUsername: string,
+    pin: string,
+    options?: { shopCode?: string; mode?: LoginMode }
+  ) => { ok: boolean; error?: string };
+  loginWithPinOnly: (
+    userId: string,
+    pin: string,
+    mode?: LoginMode
+  ) => { ok: boolean; error?: string };
+  switchLoginMode: (nextMode: LoginMode) => { ok: boolean; error?: string };
+  saveDeviceTillName: (
+    tillName: string
+  ) => { ok: boolean; till?: DeviceTillConfig; error?: string };
   logoutUser: () => void;
   verifyShopForPinReset: (params: {
     phone: string;
@@ -469,6 +523,7 @@ interface RetailContextValue {
     billingCycle?: BillingCycle,
     productId?: string
   ) => void;
+  activateSpecialCode: (code: string) => Promise<SpecialCodeActivationResult>;
   restorePurchase: () => Promise<{ ok: boolean; message: string }>;
   unlockForTesting: (code: string) => { ok: boolean; error?: string };
   openPaywall: () => void;
@@ -776,6 +831,58 @@ interface RetailContextValue {
   markNotificationRead: (notificationId: string) => void;
   markAllNotificationsRead: () => void;
 
+  // Commission Selling
+  addCommissionSeller: (params: {
+    name: string;
+    phone: string;
+    commissionPct?: number;
+    notes?: string;
+  }) => { ok: boolean; seller?: CommissionSeller; error?: string };
+  updateCommissionSeller: (
+    sellerId: string,
+    patch: Partial<Pick<CommissionSeller, 'name' | 'phone' | 'commissionPct' | 'notes'>>
+  ) => { ok: boolean; error?: string };
+  deleteCommissionSeller: (sellerId: string) => { ok: boolean; error?: string };
+  createCommissionDispatch: (params: {
+    sellerId: string;
+    items: Array<{
+      productId: string;
+      unitName: UomUnitType;
+      conversionFactor: number;
+      qtyDispatched: number;
+      sellingPriceAtDispatch: number;
+    }>;
+  }) => { ok: boolean; dispatch?: CommissionDispatch; error?: string };
+  verifyOwnerAdminPin: (pin: string) => { ok: boolean; admin?: StaffUser; error?: string };
+  saveCommissionReturnBalance: (params: {
+    dispatchId: string;
+    lineUpdates: Array<{
+      index: number;
+      returnedNowQty: number;
+      soldNowQty: number;
+    }>;
+    cashReceivedUsd: number;
+    ecocashReceivedUsd: number;
+    commissionPct: number;
+    shortageForgiven?: boolean;
+    forgivenByAdminName?: string;
+    payToSellerNow?: boolean;
+    note?: string;
+  }) => {
+    ok: boolean;
+    balanceRecord?: CommissionDispatchBalanceRecord;
+    dispatch?: CommissionDispatch;
+    sale?: Sale;
+    error?: string;
+  };
+  recordCommissionSellerSettlement: (params: {
+    sellerId: string;
+    direction: 'SELLER_PAID_SHOP' | 'SHOP_PAID_SELLER';
+    amountUsd: number;
+    method: 'Cash' | 'EcoCash';
+    note?: string;
+  }) => { ok: boolean; error?: string };
+
   // Offline Sync & Backups
   syncNow: () => Promise<{ ok: boolean; message: string }>;
   signInWithGoogleCloud: () => Promise<void>;
@@ -802,8 +909,29 @@ const RetailContext = createContext<RetailContextValue | null>(null);
 
 export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<WorkspacePersistedState>(() => loadSavedWorkspace());
-  // CRITICAL: Always start with empty activeUserId on cold load — NEVER auto-login!
-  const [activeUserId, setActiveUserId] = useState<string>('');
+  // Cold load stays logged out; active browser tab refresh preserves sessionStorage tab-bound session.
+  const [activeUserId, setActiveUserId] = useState<string>(() => {
+    const saved = loadStoredSession();
+    if (!saved) return '';
+    const ws = loadSavedWorkspace();
+    const matched = ws.staffUsers.find(
+      (u) => u.id === saved.userId && u.status === 'ACTIVE'
+    );
+    return matched ? matched.id : '';
+  });
+  const [loginMode, setLoginMode] = useState<LoginMode | null>(() => {
+    const saved = loadStoredSession();
+    if (!saved) return null;
+    const ws = loadSavedWorkspace();
+    const matched = ws.staffUsers.find(
+      (u) => u.id === saved.userId && u.status === 'ACTIVE'
+    );
+    return matched ? sanitizeModeForRole(matched.role, saved.loginMode) : null;
+  });
+  const [deviceTill, setDeviceTill] = useState<DeviceTillConfig | null>(() => {
+    const ws = loadSavedWorkspace();
+    return loadDeviceTillForShop(ws.shopProfile.shopId);
+  });
   const [authNotice, setAuthNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(
@@ -849,6 +977,11 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       // ignore storage quota errors gracefully
     }
   }, [state]);
+
+  // Reload per-device till config whenever active shopId changes
+  useEffect(() => {
+    setDeviceTill(loadDeviceTillForShop(state.shopProfile.shopId));
+  }, [state.shopProfile.shopId]);
 
   // Monitor browser online/offline + periodic Firebase connection check
   useEffect(() => {
@@ -1108,6 +1241,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       lastAutoSyncFailedSigRef.current = null;
       setState(nextState);
       setActiveUserId(adminId);
+      setLoginMode('backoffice');
+      saveStoredSession({ userId: adminId, loginMode: 'backoffice' });
     },
     []
   );
@@ -1145,6 +1280,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         lastAutoSyncFailedSigRef.current = null;
         setActiveUserId('');
+        setLoginMode(null);
+        saveStoredSession(null);
         return { ok: true };
       } catch (err) {
         return {
@@ -1159,10 +1296,32 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const loginWithPhoneAndPin = useCallback(
-    (phoneOrUsername: string, pin: string): { ok: boolean; error?: string } => {
+    (
+      phoneOrUsername: string,
+      pin: string,
+      options?: { shopCode?: string; mode?: LoginMode }
+    ): { ok: boolean; error?: string } => {
       if (!state.isShopInitialized || state.staffUsers.length === 0) {
-        return { ok: false, error: 'No shop found on this device. Create a New Shop or Restore.' };
+        return {
+          ok: false,
+          error: 'No shop found on this device. Use New Shop, Join Shop, or Restore below.',
+        };
       }
+
+      const localShopCode = normalizeShopCode(state.shopProfile.shopCode || '');
+      const enteredShopCode = normalizeShopCode(options?.shopCode || '');
+      if (options?.shopCode !== undefined) {
+        if (!enteredShopCode) {
+          return { ok: false, error: 'Enter your Shop Code.' };
+        }
+        if (localShopCode && enteredShopCode !== localShopCode) {
+          return {
+            ok: false,
+            error: `Shop Code "${enteredShopCode}" does not match this shop. Check Shop Code or tap Join Shop.`,
+          };
+        }
+      }
+
       const normInput = phoneOrUsername.trim().toLowerCase();
       const normPin = pin.trim();
       const matched = state.staffUsers.find(
@@ -1181,8 +1340,15 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (userExists && userExists.status !== 'ACTIVE') {
           return { ok: false, error: 'This account is inactive. Contact your Admin.' };
         }
-        return { ok: false, error: 'Invalid phone/username or PIN.' };
+        return { ok: false, error: 'Invalid shop code, phone/username, or PIN.' };
       }
+
+      const requestedMode: LoginMode = options?.mode || 'pos';
+      const modeCheck = validateModeForRole(matched.role, requestedMode);
+      if (!modeCheck.ok) {
+        return { ok: false, error: modeCheck.error };
+      }
+
       const wasDeactivated = state.isAccountDeactivated;
       if (wasDeactivated) {
         setState((prev) => ({
@@ -1193,18 +1359,24 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       setAuthNotice(null);
       setActiveUserId(matched.id);
+      setLoginMode(requestedMode);
+      saveStoredSession({ userId: matched.id, loginMode: requestedMode });
       return { ok: true };
     },
-    [state.isShopInitialized, state.staffUsers, state.isAccountDeactivated]
+    [state.isShopInitialized, state.shopProfile.shopCode, state.staffUsers, state.isAccountDeactivated]
   );
 
   const loginWithPinOnly = useCallback(
-    (userId: string, pin: string): { ok: boolean; error?: string } => {
+    (userId: string, pin: string, mode: LoginMode = 'pos'): { ok: boolean; error?: string } => {
       const matched = state.staffUsers.find(
         (u) => u.id === userId && u.status === 'ACTIVE' && u.pin === pin.trim()
       );
       if (!matched) {
         return { ok: false, error: 'Incorrect PIN.' };
+      }
+      const modeCheck = validateModeForRole(matched.role, mode);
+      if (!modeCheck.ok) {
+        return { ok: false, error: modeCheck.error };
       }
       if (state.isAccountDeactivated) {
         setState((prev) => ({
@@ -1215,13 +1387,72 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       setAuthNotice(null);
       setActiveUserId(matched.id);
+      setLoginMode(mode);
+      saveStoredSession({ userId: matched.id, loginMode: mode });
       return { ok: true };
     },
     [state.staffUsers, state.isAccountDeactivated]
   );
 
+  const switchLoginMode = useCallback(
+    (nextMode: LoginMode): { ok: boolean; error?: string } => {
+      if (!activeUser) {
+        return { ok: false, error: 'Please log in first.' };
+      }
+      const modeCheck = validateModeForRole(activeUser.role, nextMode);
+      if (!modeCheck.ok) {
+        return { ok: false, error: modeCheck.error };
+      }
+      setLoginMode(nextMode);
+      saveStoredSession({ userId: activeUser.id, loginMode: nextMode });
+      return { ok: true };
+    },
+    [activeUser]
+  );
+
+  const saveDeviceTillName = useCallback(
+    (tillName: string): { ok: boolean; till?: DeviceTillConfig; error?: string } => {
+      const cleanName = tillName.trim();
+      if (!cleanName) {
+        return { ok: false, error: 'Enter a Till Name (e.g. Till 1).' };
+      }
+      const cur = stateRef.current;
+      const existing = cur.tills.find(
+        (t) => t.name.trim().toLowerCase() === cleanName.toLowerCase()
+      );
+      const nextConfig: DeviceTillConfig = existing
+        ? { tillId: existing.id, tillName: existing.name }
+        : { tillId: makeId('till'), tillName: cleanName };
+      saveDeviceTillForShop(cur.shopProfile.shopId, nextConfig);
+      setDeviceTill(nextConfig);
+
+      if (!existing) {
+        setState((prev) => {
+          const already = prev.tills.some(
+            (t) => t.name.trim().toLowerCase() === cleanName.toLowerCase()
+          );
+          if (already) return prev;
+          const newTill: TillRegister = {
+            id: nextConfig.tillId,
+            name: cleanName,
+            createdAt: new Date().toISOString(),
+          };
+          return {
+            ...prev,
+            tills: [...prev.tills, newTill],
+            pendingSync: enqueueSync(prev, 'SHOP', 'root', `Registered device ${cleanName}`),
+          };
+        });
+      }
+      return { ok: true, till: nextConfig };
+    },
+    []
+  );
+
   const logoutUser = useCallback(() => {
     setActiveUserId('');
+    setLoginMode(null);
+    saveStoredSession(null);
   }, []);
 
   const clearAuthNotice = useCallback(() => setAuthNotice(null), []);
@@ -1460,11 +1691,24 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const isTrialExpired = useMemo(() => {
     if (!state.isShopInitialized) return false;
-    if (state.subscription.plan !== 'TRIAL') return false;
     if (state.subscription.testingUnlocked) return false;
-    const end = new Date(state.subscription.trialEndsAt).getTime();
-    if (Number.isNaN(end)) return false;
-    return Date.now() >= end;
+    if (state.subscription.plan === 'TRIAL') {
+      const end = new Date(state.subscription.trialEndsAt).getTime();
+      if (Number.isNaN(end)) return false;
+      return Date.now() >= end;
+    }
+    if (
+      state.subscription.specialCodeExpiresAt &&
+      !state.subscription.googlePlayProductId
+    ) {
+      const localExp = loadSpecialCodeExpiryFromLocalStorage();
+      const targetIso = localExp || state.subscription.specialCodeExpiresAt;
+      const exp = new Date(targetIso).getTime();
+      if (!Number.isNaN(exp)) {
+        return Date.now() >= exp;
+      }
+    }
+    return false;
   }, [state.isShopInitialized, state.subscription]);
 
   const upgradePlanDemo = useCallback(
@@ -1480,6 +1724,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           plan,
           billingCycle,
           googlePlayProductId: productId || '',
+          specialCodeExpiresAt: undefined,
           upgradedAt: new Date().toISOString(),
         },
         pendingSync: enqueueSync(prev, 'SHOP', 'root', `Upgraded plan to ${plan}`),
@@ -1487,6 +1732,49 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setIsPaywallOpen(false);
     },
     []
+  );
+
+  const activateSpecialCode = useCallback(
+    async (rawCode: string): Promise<SpecialCodeActivationResult> => {
+      const cur = stateRef.current;
+      const usedByLabel =
+        [cur.shopProfile.phone, cur.shopProfile.shopName].filter(Boolean).join(' - ') ||
+        cur.shopProfile.adminName ||
+        activeUser?.displayName ||
+        'Muso POS User';
+
+      const res = await activateSpecialCodeWithSupabase({
+        rawCode,
+        usedByLabel,
+      });
+
+      if (res.valid && res.plan) {
+        const nowIso = new Date().toISOString();
+        setState((prev) => ({
+          ...prev,
+          subscription: {
+            ...prev.subscription,
+            plan: res.plan!,
+            upgradedAt: nowIso,
+            googlePlayProductId: '',
+            testingUnlocked: false,
+            specialCode: res.code,
+            specialCodeDays: res.days,
+            specialCodeExpiresAt: res.expiresAt,
+          },
+          pendingSync: enqueueSync(
+            prev,
+            'SHOP',
+            'root',
+            `Activated ${res.plan} via Special Code (${res.days} days)`
+          ),
+        }));
+        setStatusToast(res.message);
+      }
+
+      return res;
+    },
+    [activeUser]
   );
 
   const restorePurchase = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
@@ -1738,6 +2026,12 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       canAddExpenses?: boolean;
       canApproveExpenses?: boolean;
     }): { ok: boolean; error?: string; upgradeMessage?: string } => {
+      if (!activeUser || !activePermissions.canManageUsers) {
+        return { ok: false, error: 'No permission to add staff users.' };
+      }
+      if (activeUser.role !== 'ADMIN' && role === 'ADMIN') {
+        return { ok: false, error: 'Only the Shop Owner (Admin) can create an Admin account.' };
+      }
       const limitCheck = checkUserLimit();
       if (!limitCheck.allowed) {
         return {
@@ -1778,33 +2072,49 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }));
       return { ok: true };
     },
-    [checkUserLimit]
+    [activeUser, activePermissions.canManageUsers, checkUserLimit]
   );
 
-  const updateStaffUser = useCallback((userId: string, patch: Partial<StaffUser>) => {
-    setState((prev) => ({
-      ...prev,
-      staffUsers: prev.staffUsers.map((u) => {
-        if (u.id !== userId) return u;
-        const nextName = patch.displayName ?? u.displayName;
-        return {
-          ...u,
-          ...patch,
-          initials: getUserInitials(nextName),
-          updatedAt: new Date().toISOString(),
-        };
-      }),
-      pendingSync: enqueueSync(prev, 'USER', userId, 'Updated staff user'),
-    }));
-  }, []);
+  const updateStaffUser = useCallback(
+    (userId: string, patch: Partial<StaffUser>) => {
+      if (!activeUser || !activePermissions.canManageUsers) return;
+      const target = stateRef.current.staffUsers.find((u) => u.id === userId);
+      if (!target) return;
+      if (!canManageTargetUser(activeUser.role, target.role, patch.role)) {
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        staffUsers: prev.staffUsers.map((u) => {
+          if (u.id !== userId) return u;
+          const nextName = patch.displayName ?? u.displayName;
+          return {
+            ...u,
+            ...patch,
+            initials: getUserInitials(nextName),
+            updatedAt: new Date().toISOString(),
+          };
+        }),
+        pendingSync: enqueueSync(prev, 'USER', userId, 'Updated staff user'),
+      }));
+    },
+    [activeUser, activePermissions.canManageUsers]
+  );
 
-  const deleteStaffUser = useCallback((userId: string) => {
-    setState((prev) => ({
-      ...prev,
-      staffUsers: prev.staffUsers.filter((u) => u.id !== userId),
-      pendingSync: enqueueSync(prev, 'USER', userId, 'Deleted staff user', 'DELETE'),
-    }));
-  }, []);
+  const deleteStaffUser = useCallback(
+    (userId: string) => {
+      if (!activeUser || !isOwnerAdminRole(activeUser.role) || !activePermissions.canDeleteUsers) {
+        return;
+      }
+      if (userId === activeUser.id) return;
+      setState((prev) => ({
+        ...prev,
+        staffUsers: prev.staffUsers.filter((u) => u.id !== userId),
+        pendingSync: enqueueSync(prev, 'USER', userId, 'Deleted staff user', 'DELETE'),
+      }));
+    },
+    [activeUser, activePermissions.canDeleteUsers]
+  );
 
   // Products
   const addProduct = useCallback(
@@ -2092,6 +2402,11 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         : undefined;
       const cleanNote = (note || '').trim();
 
+      const resolvedTillId =
+        deviceTill?.tillId || cur.tills[0]?.id || 'till-1';
+      const resolvedTillName =
+        deviceTill?.tillName || cur.tills[0]?.name || 'Till 1';
+
       const sale: Sale = {
         id: makeId('sale'),
         receiptNumber,
@@ -2119,6 +2434,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         discountApprovedBy: discountApprovedBy || undefined,
         discountApprovedById: discountApprovedById || undefined,
         ...(cleanNote ? { note: cleanNote } : {}),
+        shopId: cur.shopProfile.shopId || undefined,
+        tillId: resolvedTillId,
+        tillName: resolvedTillName,
         shiftId: activeShift?.id || '',
         createdAt: now,
       };
@@ -2214,7 +2532,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       return sale;
     },
-    [activeUser, state.staffUsers, state.sales, state.customers, activeShift]
+    [activeUser, state.staffUsers, state.sales, state.customers, activeShift, deviceTill]
   );
 
   const updateSaleNote = useCallback(
@@ -4498,8 +4816,12 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ? arg.businessDate
           : getTodayLocalDateKey();
 
+      const cur = stateRef.current;
       const shift: ShiftSession = {
         id: makeId('shf'),
+        shopId: cur.shopProfile.shopId || undefined,
+        tillId: deviceTill?.tillId || cur.tills[0]?.id || 'till-1',
+        tillName: deviceTill?.tillName || cur.tills[0]?.name || 'Till 1',
         businessDate,
         cashierId: activeUser?.id || 'staff',
         cashierName: activeUser?.displayName || 'Staff',
@@ -4526,7 +4848,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }));
       return shift;
     },
-    [activeUser]
+    [activeUser, deviceTill]
   );
 
   const closeShift = useCallback(
@@ -5137,6 +5459,734 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }));
   }, [activeUser]);
 
+  // Commission Selling
+  const addCommissionSeller = useCallback(
+    ({
+      name,
+      phone,
+      commissionPct = 10,
+      notes = '',
+    }: {
+      name: string;
+      phone: string;
+      commissionPct?: number;
+      notes?: string;
+    }): { ok: boolean; seller?: CommissionSeller; error?: string } => {
+      const cleanName = name.trim();
+      const cleanPhone = phone.trim();
+      if (!cleanName) return { ok: false, error: 'Seller name is required.' };
+      if (!cleanPhone) return { ok: false, error: 'Seller phone number is required.' };
+      const pct = Math.max(0, Math.min(100, Number(commissionPct) || 0));
+      const now = new Date().toISOString();
+      const seller: CommissionSeller = {
+        id: makeId('csel'),
+        name: cleanName,
+        phone: cleanPhone,
+        commissionPct: pct,
+        balanceOwedUsd: 0,
+        stockHoldingValueUsd: 0,
+        notes: notes.trim(),
+        settlements: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      setState((prev) => ({
+        ...prev,
+        commissionSellers: [seller, ...prev.commissionSellers],
+        pendingSync: enqueueSync(
+          prev,
+          'COMMISSION_SELLER',
+          seller.id,
+          `Added commission seller ${seller.name}`
+        ),
+      }));
+      return { ok: true, seller };
+    },
+    []
+  );
+
+  const updateCommissionSeller = useCallback(
+    (
+      sellerId: string,
+      patch: Partial<Pick<CommissionSeller, 'name' | 'phone' | 'commissionPct' | 'notes'>>
+    ): { ok: boolean; error?: string } => {
+      if (patch.name !== undefined && !patch.name.trim()) {
+        return { ok: false, error: 'Seller name cannot be empty.' };
+      }
+      if (patch.phone !== undefined && !patch.phone.trim()) {
+        return { ok: false, error: 'Seller phone number is required.' };
+      }
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        commissionSellers: prev.commissionSellers.map((s) =>
+          s.id === sellerId
+            ? {
+                ...s,
+                ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+                ...(patch.phone !== undefined ? { phone: patch.phone.trim() } : {}),
+                ...(patch.commissionPct !== undefined
+                  ? { commissionPct: Math.max(0, Math.min(100, Number(patch.commissionPct) || 0)) }
+                  : {}),
+                ...(patch.notes !== undefined ? { notes: patch.notes.trim() } : {}),
+                updatedAt: now,
+              }
+            : s
+        ),
+        pendingSync: enqueueSync(
+          prev,
+          'COMMISSION_SELLER',
+          sellerId,
+          'Updated commission seller'
+        ),
+      }));
+      return { ok: true };
+    },
+    []
+  );
+
+  const deleteCommissionSeller = useCallback(
+    (sellerId: string): { ok: boolean; error?: string } => {
+      const cur = stateRef.current;
+      const hasOpen = cur.commissionDispatches.some(
+        (d) => d.sellerId === sellerId && d.status !== 'CLOSED'
+      );
+      if (hasOpen) {
+        return {
+          ok: false,
+          error: 'Close or return all open dispatches for this seller before deleting.',
+        };
+      }
+      setState((prev) => ({
+        ...prev,
+        commissionSellers: prev.commissionSellers.filter((s) => s.id !== sellerId),
+        pendingSync: enqueueSync(
+          prev,
+          'COMMISSION_SELLER',
+          sellerId,
+          'Deleted commission seller',
+          'DELETE'
+        ),
+      }));
+      return { ok: true };
+    },
+    []
+  );
+
+  const createCommissionDispatch = useCallback(
+    ({
+      sellerId,
+      items,
+    }: {
+      sellerId: string;
+      items: Array<{
+        productId: string;
+        unitName: UomUnitType;
+        conversionFactor: number;
+        qtyDispatched: number;
+        sellingPriceAtDispatch: number;
+      }>;
+    }): { ok: boolean; dispatch?: CommissionDispatch; error?: string } => {
+      const cur = stateRef.current;
+      const seller = cur.commissionSellers.find((s) => s.id === sellerId);
+      if (!seller) {
+        return { ok: false, error: 'Select a commission seller first.' };
+      }
+      const validLines = items.filter((it) => Number(it.qtyDispatched) > 0);
+      if (validLines.length === 0) {
+        return { ok: false, error: 'Add at least 1 product to issue out.' };
+      }
+
+      const prodMap = new Map<string, Product>();
+      cur.products.forEach((p) => prodMap.set(p.id, p));
+
+      const neededUnitsByProd = new Map<string, number>();
+      const builtLines: CommissionDispatchLine[] = [];
+
+      for (const it of validLines) {
+        const prod = prodMap.get(it.productId);
+        if (!prod) {
+          return { ok: false, error: 'One of the selected products no longer exists.' };
+        }
+        const conv = Math.max(0.001, Number(it.conversionFactor) || 1);
+        const qtyDispatched = Math.max(0, Number(it.qtyDispatched) || 0);
+        const qtyUnitsDispatched = roundQtyForUom(qtyDispatched * conv, prod.baseUnit);
+        neededUnitsByProd.set(
+          prod.id,
+          (neededUnitsByProd.get(prod.id) || 0) + qtyUnitsDispatched
+        );
+        const sellPrice = round2(Math.max(0, Number(it.sellingPriceAtDispatch) || 0));
+        builtLines.push({
+          productId: prod.id,
+          productName: prod.name,
+          unitName: it.unitName || prod.baseUnit || 'Pcs',
+          conversionFactor: conv,
+          qtyDispatched,
+          qtyUnitsDispatched,
+          qtyReturned: 0,
+          qtyReturnedUnits: 0,
+          qtySold: 0,
+          qtySoldUnits: 0,
+          sellingPriceAtDispatch: sellPrice,
+          unitCostAtDispatch: prod.unitCost,
+          lineTotalUsd: round2(qtyDispatched * sellPrice),
+        });
+      }
+
+      for (const [prodId, needed] of neededUnitsByProd.entries()) {
+        const prod = prodMap.get(prodId);
+        if (prod && needed > prod.stockUnits + 1e-6) {
+          return {
+            ok: false,
+            error: `Not enough stock for ${prod.name}: Have ${Math.max(0, prod.stockUnits)}, Need ${needed}`,
+          };
+        }
+      }
+
+      const now = new Date().toISOString();
+      const dispatchNumber = generateNextDispatchNumber(cur.commissionDispatches);
+      const totalQty = Math.round(
+        builtLines.reduce((sum, l) => sum + l.qtyDispatched, 0) * 1000
+      ) / 1000;
+      const totalValueUsd = round2(builtLines.reduce((sum, l) => sum + l.lineTotalUsd, 0));
+
+      const dispatch: CommissionDispatch = {
+        id: makeId('dsp'),
+        dispatchNumber,
+        sellerId: seller.id,
+        sellerName: seller.name,
+        sellerPhone: seller.phone,
+        commissionPct: seller.commissionPct,
+        items: builtLines,
+        totalQty,
+        totalValueUsd,
+        status: 'OPEN',
+        balances: [],
+        issuedBy: activeUser?.displayName || 'Staff',
+        issuedById: activeUser?.id || 'admin',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setState((prev) => {
+        const nextDispatches = [dispatch, ...prev.commissionDispatches];
+        const nextProducts = prev.products.map((p) => {
+          const deducted = neededUnitsByProd.get(p.id);
+          if (!deducted) return p;
+          return {
+            ...p,
+            stockUnits: roundQtyForUom(Math.max(0, p.stockUnits - deducted), p.baseUnit),
+            updatedAt: now,
+            updatedBy: activeUser?.displayName || 'Commission',
+          };
+        });
+
+        const sellerHolding = round2(
+          nextDispatches
+            .filter((d) => d.sellerId === seller.id && d.status !== 'CLOSED')
+            .reduce((sum, d) => sum + getDispatchOutstandingValueUsd(d), 0)
+        );
+
+        const nextSellers = prev.commissionSellers.map((s) =>
+          s.id === seller.id
+            ? {
+                ...s,
+                stockHoldingValueUsd: sellerHolding,
+                updatedAt: now,
+              }
+            : s
+        );
+
+        let nextSync = enqueueSync(
+          prev,
+          'COMMISSION_DISPATCH',
+          dispatch.id,
+          `Issued ${dispatch.dispatchNumber} to ${seller.name} (${totalValueUsd.toFixed(2)})`
+        );
+        nextSync = enqueueSync(
+          { ...prev, pendingSync: nextSync },
+          'COMMISSION_SELLER',
+          seller.id,
+          `Updated stock holding for ${seller.name}`
+        );
+        neededUnitsByProd.forEach((_val, prodId) => {
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'PRODUCT',
+            prodId,
+            `Deducted stock for ${dispatch.dispatchNumber}`
+          );
+        });
+
+        return {
+          ...prev,
+          products: nextProducts,
+          commissionDispatches: nextDispatches,
+          commissionSellers: nextSellers,
+          pendingSync: nextSync,
+        };
+      });
+
+      return { ok: true, dispatch };
+    },
+    [activeUser]
+  );
+
+  const verifyOwnerAdminPin = useCallback(
+    (pin: string): { ok: boolean; admin?: StaffUser; error?: string } => {
+      const cleanPin = pin.trim();
+      if (!/^\d{4}$/.test(cleanPin)) {
+        return { ok: false, error: 'Enter a valid 4-digit Owner / Admin PIN.' };
+      }
+      const admin = stateRef.current.staffUsers.find(
+        (u) => u.status === 'ACTIVE' && u.role === 'ADMIN' && u.pin === cleanPin
+      );
+      if (!admin) {
+        return {
+          ok: false,
+          error: 'Invalid Owner / Admin PIN. Cashiers cannot perform this action.',
+        };
+      }
+      return { ok: true, admin };
+    },
+    []
+  );
+
+  const saveCommissionReturnBalance = useCallback(
+    ({
+      dispatchId,
+      lineUpdates,
+      cashReceivedUsd,
+      ecocashReceivedUsd,
+      commissionPct,
+      shortageForgiven = false,
+      forgivenByAdminName,
+      payToSellerNow = false,
+      note = '',
+    }: {
+      dispatchId: string;
+      lineUpdates: Array<{
+        index: number;
+        returnedNowQty: number;
+        soldNowQty: number;
+      }>;
+      cashReceivedUsd: number;
+      ecocashReceivedUsd: number;
+      commissionPct: number;
+      shortageForgiven?: boolean;
+      forgivenByAdminName?: string;
+      payToSellerNow?: boolean;
+      note?: string;
+    }): {
+      ok: boolean;
+      balanceRecord?: CommissionDispatchBalanceRecord;
+      dispatch?: CommissionDispatch;
+      sale?: Sale;
+      error?: string;
+    } => {
+      const cur = stateRef.current;
+      const target = cur.commissionDispatches.find((d) => d.id === dispatchId);
+      if (!target) {
+        return { ok: false, error: 'Dispatch record not found.' };
+      }
+      if (target.status === 'CLOSED') {
+        return { ok: false, error: 'This dispatch is already closed.' };
+      }
+      const seller = cur.commissionSellers.find((s) => s.id === target.sellerId);
+      if (!seller) {
+        return { ok: false, error: 'Commission seller record not found.' };
+      }
+
+      const updateMap = new Map<number, { returnedNowQty: number; soldNowQty: number }>();
+      lineUpdates.forEach((u) => {
+        updateMap.set(u.index, {
+          returnedNowQty: Math.max(0, Number(u.returnedNowQty) || 0),
+          soldNowQty: Math.max(0, Number(u.soldNowQty) || 0),
+        });
+      });
+
+      const computeLines: Array<{
+        remainingQty: number;
+        returnedQty: number;
+        soldQty: number;
+        sellingPrice: number;
+      }> = [];
+      const snapshots: CommissionBalanceItemSnapshot[] = [];
+      const returnedUnitsByProd = new Map<string, number>();
+      const saleItems: SaleLineItem[] = [];
+      const updatedDispatchItems: CommissionDispatchLine[] = [];
+      let totalMovedNow = 0;
+
+      const prodMap = new Map<string, Product>();
+      cur.products.forEach((p) => prodMap.set(p.id, p));
+
+      for (let i = 0; i < target.items.length; i += 1) {
+        const line = target.items[i];
+        const remaining = getDispatchLineRemainingQty(line);
+        const upd = updateMap.get(i) || { returnedNowQty: 0, soldNowQty: 0 };
+        const retNow = upd.returnedNowQty;
+        const soldNow = upd.soldNowQty;
+
+        if (retNow < -1e-6 || soldNow < -1e-6 || retNow + soldNow > remaining + 1e-6) {
+          return {
+            ok: false,
+            error: `Returned + Sold exceeds remaining open quantity for ${line.productName}.`,
+          };
+        }
+
+        totalMovedNow += retNow + soldNow;
+
+        const prod = prodMap.get(line.productId);
+        const conv = Math.max(0.001, Number(line.conversionFactor) || 1);
+        const retUnits = roundQtyForUom(retNow * conv, prod?.baseUnit);
+        const soldUnits = roundQtyForUom(soldNow * conv, prod?.baseUnit);
+
+        if (retUnits > 0) {
+          returnedUnitsByProd.set(
+            line.productId,
+            (returnedUnitsByProd.get(line.productId) || 0) + retUnits
+          );
+        }
+
+        const soldVal = round2(soldNow * line.sellingPriceAtDispatch);
+        if (soldNow > 0) {
+          const lineCost = round2(soldUnits * (prod?.unitCost ?? line.unitCostAtDispatch));
+          saleItems.push({
+            productId: line.productId,
+            productName: line.productName,
+            packSize: prod?.packSize || 1,
+            qtyUnits: soldUnits,
+            unitName: line.unitName,
+            conversionFactor: conv,
+            displayQty: soldNow,
+            unitPrice: line.sellingPriceAtDispatch,
+            unitCost: prod?.unitCost ?? line.unitCostAtDispatch,
+            lineTotal: soldVal,
+            lineProfit: round2(soldVal - lineCost),
+          });
+        }
+
+        computeLines.push({
+          remainingQty: remaining,
+          returnedQty: retNow,
+          soldQty: soldNow,
+          sellingPrice: line.sellingPriceAtDispatch,
+        });
+
+        snapshots.push({
+          productId: line.productId,
+          productName: line.productName,
+          unitName: line.unitName,
+          dispatchedQty: remaining,
+          returnedQty: retNow,
+          soldQty: soldNow,
+          sellingPrice: line.sellingPriceAtDispatch,
+          soldValueUsd: soldVal,
+        });
+
+        updatedDispatchItems.push({
+          ...line,
+          qtyReturned: Math.round(((line.qtyReturned || 0) + retNow) * 1000) / 1000,
+          qtyReturnedUnits: roundQtyForUom((line.qtyReturnedUnits || 0) + retUnits, prod?.baseUnit),
+          qtySold: Math.round(((line.qtySold || 0) + soldNow) * 1000) / 1000,
+          qtySoldUnits: roundQtyForUom((line.qtySoldUnits || 0) + soldUnits, prod?.baseUnit),
+        });
+      }
+
+      if (totalMovedNow <= 0 && cashReceivedUsd <= 0 && ecocashReceivedUsd <= 0) {
+        return {
+          ok: false,
+          error: 'Enter returned quantities, sold quantities, or payment received to save.',
+        };
+      }
+
+      const summary = computeCommissionBalanceSummary({
+        lines: computeLines,
+        cashReceivedUsd,
+        ecocashReceivedUsd,
+        commissionPct,
+        shortageForgiven,
+        previousBalanceUsd: seller.balanceOwedUsd,
+        payToSellerNow,
+      });
+
+      const hasRemainingOut = updatedDispatchItems.some(
+        (it) => getDispatchLineRemainingQty(it) > 0.0001
+      );
+      const nextStatus: CommissionDispatchStatus = hasRemainingOut
+        ? 'PARTIALLY_RETURNED'
+        : 'CLOSED';
+
+      const now = new Date().toISOString();
+      const user = activeUser || cur.staffUsers[0];
+
+      // Create a real Sale for Today Sales, Profit & Tenders if any stock sold
+      let createdSale: Sale | undefined;
+      if (saleItems.length > 0 || summary.totalReceivedUsd > 0) {
+        const initials = user ? user.initials || getUserInitials(user.displayName) : 'MP';
+        const seqNum = user ? Math.max(1, user.nextReceiptSeq || 1) : cur.sales.length + 1;
+        const candidateReceipt = formatReceiptNumber(initials, seqNum);
+        const existingReceipts = new Set(cur.sales.map((s) => s.receiptNumber));
+        const { receiptNumber } = resolveUniqueReceiptNumber(candidateReceipt, existingReceipts);
+
+        const tenders: SaleTender[] = [];
+        if (summary.cashReceivedUsd > 0) {
+          tenders.push({
+            method: 'Cash',
+            currency: 'USD',
+            amount: summary.cashReceivedUsd,
+            amountUsd: summary.cashReceivedUsd,
+            reference: target.dispatchNumber,
+          });
+        }
+        if (summary.ecocashReceivedUsd > 0) {
+          tenders.push({
+            method: 'EcoCash',
+            currency: 'USD',
+            amount: summary.ecocashReceivedUsd,
+            amountUsd: summary.ecocashReceivedUsd,
+            reference: target.dispatchNumber,
+          });
+        }
+
+        const totalSoldUsd = summary.totalSoldValueUsd;
+        const totalProfitUsd = round2(saleItems.reduce((sum, it) => sum + it.lineProfit, 0));
+
+        createdSale = {
+          id: makeId('sale'),
+          receiptNumber,
+          receiptPrefix: initials,
+          seqNumber: seqNum,
+          cashierId: user?.id || 'admin',
+          cashierName: user?.displayName || 'Staff',
+          customerId: '',
+          customerName: `Commission: ${seller.name} (${target.dispatchNumber})`,
+          items: saleItems,
+          subtotalUsd: totalSoldUsd,
+          discountUsd: 0,
+          totalUsd: totalSoldUsd,
+          tenders,
+          paidUsd: summary.totalReceivedUsd,
+          creditChargedUsd: 0,
+          depositUsedUsd: 0,
+          changeUsd: 0,
+          profitUsd: totalProfitUsd,
+          note: `Commission Balance ${target.dispatchNumber} · Seller: ${seller.name} · Comm ${summary.commissionPct}% ($${summary.commissionEarnedUsd.toFixed(2)})${summary.rawShortageUsd > 0 ? ` · Shortage $${summary.rawShortageUsd.toFixed(2)}${shortageForgiven ? ' (Forgiven)' : ''}` : ''}`,
+          shiftId: activeShift?.id || '',
+          createdAt: now,
+        };
+      }
+
+      const balanceRecord: CommissionDispatchBalanceRecord = {
+        id: makeId('cbal'),
+        dispatchId: target.id,
+        dispatchNumber: target.dispatchNumber,
+        sellerId: seller.id,
+        sellerName: seller.name,
+        sellerPhone: seller.phone,
+        balancedAt: now,
+        balancedBy: user?.displayName || 'Staff',
+        balancedById: user?.id || 'admin',
+        isPartial: hasRemainingOut,
+        items: snapshots,
+        totalDispatchedValueUsd: summary.totalDispatchedValueUsd,
+        totalReturnedValueUsd: summary.totalReturnedValueUsd,
+        totalSoldValueUsd: summary.totalSoldValueUsd,
+        cashReceivedUsd: summary.cashReceivedUsd,
+        ecocashReceivedUsd: summary.ecocashReceivedUsd,
+        totalReceivedUsd: summary.totalReceivedUsd,
+        shortageUsd: summary.rawShortageUsd,
+        overpaymentUsd: summary.overpaymentUsd,
+        shortageForgiven: Boolean(shortageForgiven),
+        ...(shortageForgiven && forgivenByAdminName ? { forgivenByAdminName } : {}),
+        commissionPct: summary.commissionPct,
+        commissionEarnedUsd: summary.commissionEarnedUsd,
+        previousBalanceUsd: summary.previousBalanceUsd,
+        netPayUsd: summary.netPayUsd,
+        paidToSellerNowUsd: summary.paidToSellerNowUsd,
+        balanceAfterUsd: summary.balanceAfterUsd,
+        ...(createdSale ? { linkedSaleId: createdSale.id } : {}),
+        ...(note.trim() ? { note: note.trim() } : {}),
+      };
+
+      const updatedDispatch: CommissionDispatch = {
+        ...target,
+        commissionPct: summary.commissionPct,
+        items: updatedDispatchItems,
+        status: nextStatus,
+        balances: [balanceRecord, ...(target.balances || [])],
+        updatedAt: now,
+      };
+
+      setState((prev) => {
+        const nextProducts = prev.products.map((p) => {
+          const addedBack = returnedUnitsByProd.get(p.id);
+          if (!addedBack) return p;
+          return {
+            ...p,
+            stockUnits: roundQtyForUom(p.stockUnits + addedBack, p.baseUnit),
+            updatedAt: now,
+            updatedBy: user?.displayName || 'Commission',
+          };
+        });
+
+        const nextDispatches = prev.commissionDispatches.map((d) =>
+          d.id === updatedDispatch.id ? updatedDispatch : d
+        );
+
+        const sellerHolding = round2(
+          nextDispatches
+            .filter((d) => d.sellerId === seller.id && d.status !== 'CLOSED')
+            .reduce((sum, d) => sum + getDispatchOutstandingValueUsd(d), 0)
+        );
+
+        const nextSellers = prev.commissionSellers.map((s) =>
+          s.id === seller.id
+            ? {
+                ...s,
+                stockHoldingValueUsd: sellerHolding,
+                balanceOwedUsd: summary.balanceAfterUsd,
+                updatedAt: now,
+              }
+            : s
+        );
+
+        const nextStaff =
+          createdSale && user
+            ? prev.staffUsers.map((u) =>
+                u.id === user.id ? { ...u, nextReceiptSeq: (u.nextReceiptSeq || 1) + 1 } : u
+              )
+            : prev.staffUsers;
+
+        const nextShifts =
+          createdSale && activeShift
+            ? prev.shifts.map((sh) => {
+                if (sh.id !== activeShift.id) return sh;
+                return {
+                  ...sh,
+                  salesCount: sh.salesCount + 1,
+                  salesTotalUsd: round2(sh.salesTotalUsd + createdSale.totalUsd),
+                  expectedCashUsd: round2(sh.expectedCashUsd + summary.cashReceivedUsd),
+                };
+              })
+            : prev.shifts;
+
+        let nextSync = enqueueSync(
+          prev,
+          'COMMISSION_DISPATCH',
+          updatedDispatch.id,
+          `Balanced ${updatedDispatch.dispatchNumber} (${summary.totalSoldValueUsd.toFixed(2)} sold)`
+        );
+        nextSync = enqueueSync(
+          { ...prev, pendingSync: nextSync },
+          'COMMISSION_SELLER',
+          seller.id,
+          `Updated balance for ${seller.name}`
+        );
+        if (createdSale) {
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'SALE',
+            createdSale.id,
+            `Commission Sale ${createdSale.receiptNumber}`
+          );
+        }
+        returnedUnitsByProd.forEach((_v, prodId) => {
+          nextSync = enqueueSync(
+            { ...prev, pendingSync: nextSync },
+            'PRODUCT',
+            prodId,
+            `Returned unsold stock from ${updatedDispatch.dispatchNumber}`
+          );
+        });
+
+        return {
+          ...prev,
+          products: nextProducts,
+          sales: createdSale ? [createdSale, ...prev.sales] : prev.sales,
+          staffUsers: nextStaff,
+          shifts: nextShifts,
+          commissionDispatches: nextDispatches,
+          commissionSellers: nextSellers,
+          pendingSync: nextSync,
+        };
+      });
+
+      return {
+        ok: true,
+        balanceRecord,
+        dispatch: updatedDispatch,
+        sale: createdSale,
+      };
+    },
+    [activeUser, activeShift]
+  );
+
+  const recordCommissionSellerSettlement = useCallback(
+    ({
+      sellerId,
+      direction,
+      amountUsd,
+      method,
+      note = '',
+    }: {
+      sellerId: string;
+      direction: 'SELLER_PAID_SHOP' | 'SHOP_PAID_SELLER';
+      amountUsd: number;
+      method: 'Cash' | 'EcoCash';
+      note?: string;
+    }): { ok: boolean; error?: string } => {
+      const cleanAmt = round2(Math.max(0, Number(amountUsd) || 0));
+      if (cleanAmt <= 0) {
+        return { ok: false, error: 'Enter an amount greater than $0.00.' };
+      }
+      const cur = stateRef.current;
+      const seller = cur.commissionSellers.find((s) => s.id === sellerId);
+      if (!seller) {
+        return { ok: false, error: 'Seller not found.' };
+      }
+      const now = new Date().toISOString();
+      const settlement: CommissionAccountSettlement = {
+        id: makeId('cset'),
+        sellerId,
+        direction,
+        amountUsd: cleanAmt,
+        method,
+        note: note.trim(),
+        recordedBy: activeUser?.displayName || 'Staff',
+        createdAt: now,
+      };
+
+      const nextBalance =
+        direction === 'SELLER_PAID_SHOP'
+          ? round2(seller.balanceOwedUsd + cleanAmt)
+          : round2(seller.balanceOwedUsd - cleanAmt);
+
+      setState((prev) => ({
+        ...prev,
+        commissionSellers: prev.commissionSellers.map((s) =>
+          s.id === sellerId
+            ? {
+                ...s,
+                balanceOwedUsd: nextBalance,
+                settlements: [settlement, ...(s.settlements || [])],
+                updatedAt: now,
+              }
+            : s
+        ),
+        pendingSync: enqueueSync(
+          prev,
+          'COMMISSION_SELLER',
+          sellerId,
+          `Commission settlement ${cleanAmt.toFixed(2)} for ${seller.name}`
+        ),
+      }));
+
+      return { ok: true };
+    },
+    [activeUser]
+  );
+
   const pendingSyncSignature = useMemo(
     () => state.pendingSync.map((i) => `${i.id}:${i.updatedAt}`).join('|'),
     [state.pendingSync]
@@ -5154,7 +6204,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             item.entityType === 'PROMOTION' ||
             item.entityType === 'QUOTATION' ||
             item.entityType === 'HELD_SALE' ||
-            item.entityType === 'EXPENSE_CODE')
+            item.entityType === 'EXPENSE_CODE' ||
+            item.entityType === 'COMMISSION_SELLER' ||
+            item.entityType === 'COMMISSION_DISPATCH')
       )
       .map((item) => ({
         col:
@@ -5172,6 +6224,10 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ? 'quotations'
             : item.entityType === 'EXPENSE_CODE'
             ? 'expenseCodes'
+            : item.entityType === 'COMMISSION_SELLER'
+            ? 'commissionSellers'
+            : item.entityType === 'COMMISSION_DISPATCH'
+            ? 'commissionDispatches'
             : 'heldSales',
         id: item.entityId,
       }));
@@ -5234,6 +6290,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         productionRecipes: state.productionRecipes,
         productionBatches: state.productionBatches,
         productionVariances: state.productionVariances,
+        commissionSellers: state.commissionSellers,
+        commissionDispatches: state.commissionDispatches,
         notifications: state.notifications,
       };
 
@@ -5402,6 +6460,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             productionRecipes: cur.productionRecipes,
             productionBatches: cur.productionBatches,
             productionVariances: cur.productionVariances,
+            commissionSellers: cur.commissionSellers,
+            commissionDispatches: cur.commissionDispatches,
             notifications: cur.notifications,
           };
           const localDeletions = extractPendingDeletions(cur.pendingSync);
@@ -5544,6 +6604,12 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             Array.isArray(remote.departments) && remote.departments.length > 0
               ? remote.departments
               : buildInitialDepartments(remote.products || []),
+          commissionSellers: Array.isArray(remote.commissionSellers)
+            ? remote.commissionSellers
+            : [],
+          commissionDispatches: Array.isArray(remote.commissionDispatches)
+            ? remote.commissionDispatches
+            : [],
           notifications: Array.isArray(remote.notifications) ? remote.notifications : [],
           isShopInitialized: true,
           pendingSync: [],
@@ -5611,6 +6677,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           productionRecipes: state.productionRecipes,
           productionBatches: state.productionBatches,
           productionVariances: state.productionVariances,
+          commissionSellers: state.commissionSellers,
+          commissionDispatches: state.commissionDispatches,
           notifications: state.notifications,
         },
       },
@@ -5730,6 +6798,12 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           productionVariances: Array.isArray(payload.productionVariances)
             ? payload.productionVariances
             : [],
+          commissionSellers: Array.isArray(payload.commissionSellers)
+            ? payload.commissionSellers
+            : [],
+          commissionDispatches: Array.isArray(payload.commissionDispatches)
+            ? payload.commissionDispatches
+            : [],
           notifications: Array.isArray(payload.notifications)
             ? payload.notifications
             : [],
@@ -5769,16 +6843,22 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const wipeShopData = useCallback(() => {
+    if (!isOwnerAdminRole(activeUser?.role)) return;
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(AUTO_BACKUP_KEY);
     lastAutoSyncFailedSigRef.current = null;
     setHasDailyAutoBackup(false);
     setState(createEmptyWorkspace());
     setActiveUserId('');
-  }, []);
+    setLoginMode(null);
+    saveStoredSession(null);
+  }, [activeUser?.role]);
 
   const clearAllShopData = useCallback(
     async (pin: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!isOwnerAdminRole(activeUser?.role)) {
+        return { ok: false, error: 'Only the Shop Owner (Admin) can clear shop data.' };
+      }
       if (!verifyActionPin(pin)) {
         return { ok: false, error: 'Incorrect PIN. Please try again.' };
       }
@@ -5818,6 +6898,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         expenses: [],
         productionBatches: [],
         productionVariances: [],
+        commissionSellers: [],
+        commissionDispatches: [],
         notifications: [],
         pendingSync: [],
         syncLogs: [
@@ -5849,6 +6931,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return { ok: true };
     },
     [
+      activeUser?.role,
       verifyActionPin,
       state.shopProfile.shopId,
       state.shopProfile.shopCode,
@@ -5860,6 +6943,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const deactivateAccount = useCallback(
     (pin: string): { ok: boolean; error?: string } => {
+      if (!isOwnerAdminRole(activeUser?.role)) {
+        return { ok: false, error: 'Only the Shop Owner (Admin) can deactivate the shop.' };
+      }
       if (!verifyActionPin(pin)) {
         return { ok: false, error: 'Incorrect PIN. Please try again.' };
       }
@@ -5882,13 +6968,18 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setStatusToast(null);
       setAuthNotice({ ok: false, text: 'Account Deactivated. Login to reactivate.' });
       setActiveUserId('');
+      setLoginMode(null);
+      saveStoredSession(null);
       return { ok: true };
     },
-    [verifyActionPin]
+    [activeUser?.role, verifyActionPin]
   );
 
   const deleteAccountPermanently = useCallback(
     async (pin: string, confirmText: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!isOwnerAdminRole(activeUser?.role)) {
+        return { ok: false, error: 'Only the Shop Owner (Admin) can delete the shop.' };
+      }
       if (confirmText.trim() !== 'DELETE') {
         return { ok: false, error: 'Type DELETE in capital letters to confirm.' };
       }
@@ -5918,9 +7009,18 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setStatusToast(null);
       setAuthNotice({ ok: false, text: 'Account Deleted' });
       setActiveUserId('');
+      setLoginMode(null);
+      saveStoredSession(null);
       return { ok: true };
     },
-    [verifyActionPin, state.shopProfile.shopId, state.shopProfile.shopCode, cloudUser, isOnline]
+    [
+      activeUser?.role,
+      verifyActionPin,
+      state.shopProfile.shopId,
+      state.shopProfile.shopCode,
+      cloudUser,
+      isOnline,
+    ]
   );
 
   const value: RetailContextValue = {
@@ -5937,6 +7037,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     isPaywallOpen,
     staffUsers: state.staffUsers,
     activeUser,
+    loginMode,
+    deviceTill,
     activePermissions,
     departments: state.departments,
     products: state.products,
@@ -5959,6 +7061,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     productionRecipes: state.productionRecipes,
     productionBatches: state.productionBatches,
     productionVariances: state.productionVariances,
+    commissionSellers: state.commissionSellers,
+    commissionDispatches: state.commissionDispatches,
     notifications: state.notifications,
     pendingSync: state.pendingSync,
     syncLogs: state.syncLogs,
@@ -5975,6 +7079,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     joinExistingShop,
     loginWithPhoneAndPin,
     loginWithPinOnly,
+    switchLoginMode,
+    saveDeviceTillName,
     logoutUser,
     verifyShopForPinReset,
     verifySecurityAnswerForPinReset,
@@ -5982,6 +7088,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     changeAccountPin,
     updateShopProfile,
     upgradePlanDemo,
+    activateSpecialCode,
     restorePurchase,
     unlockForTesting,
     openPaywall,
@@ -6057,6 +7164,13 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     markExpensePaid,
     markNotificationRead,
     markAllNotificationsRead,
+    addCommissionSeller,
+    updateCommissionSeller,
+    deleteCommissionSeller,
+    createCommissionDispatch,
+    verifyOwnerAdminPin,
+    saveCommissionReturnBalance,
+    recordCommissionSellerSettlement,
     syncNow,
     signInWithGoogleCloud,
     signOutCloud,

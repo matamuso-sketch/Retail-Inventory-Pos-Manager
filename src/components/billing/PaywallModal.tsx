@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
+import { activateSpecialCodeWithSupabase } from '../../lib/supabase';
 import { BillingCycle, PLAN_CATALOG, PlanTier } from '../../types/retail';
 import { MusoPosMark } from '../branding/MusoPosLogo';
 
@@ -20,6 +21,8 @@ interface PaywallModalProps {
   blockingMode?: boolean;
   onClose?: () => void;
 }
+
+export const validateSpecialCode = activateSpecialCodeWithSupabase;
 
 export const PaywallModal: React.FC<PaywallModalProps> = ({
   isOpen,
@@ -30,6 +33,7 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
     shopProfile,
     subscription,
     upgradePlanDemo,
+    activateSpecialCode,
     restorePurchase,
     unlockForTesting,
     closePaywall,
@@ -40,6 +44,9 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
   const [selectedPlan, setSelectedPlan] = useState<Exclude<PlanTier, 'TRIAL'>>('GROWTH');
   const [showTestUnlock, setShowTestUnlock] = useState(false);
   const [testCode, setTestCode] = useState('');
+  const [showSpecialCode, setShowSpecialCode] = useState(false);
+  const [specialCode, setSpecialCode] = useState('');
+  const [activatingSpecialCode, setActivatingSpecialCode] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
@@ -97,6 +104,22 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
     setTestCode('');
     setShowTestUnlock(false);
     setStatusMsg({ type: 'ok', text: 'Unlocked for testing.' });
+  };
+
+  const handleActivateSpecialCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (activatingSpecialCode) return;
+    setActivatingSpecialCode(true);
+    setStatusMsg(null);
+    const res = await activateSpecialCode(specialCode);
+    setActivatingSpecialCode(false);
+    setStatusMsg({
+      type: res.valid ? 'ok' : 'err',
+      text: res.message,
+    });
+    if (res.valid) {
+      setSpecialCode('');
+    }
   };
 
   const containerClass = blockingMode
@@ -300,6 +323,49 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
               /{billingCycle === 'MONTHLY' ? 'mo' : 'yr'})
             </span>
           </button>
+
+          {/* OR Divider & Special Code Entry */}
+          <div className="sm:col-span-3 flex items-center gap-3 py-1">
+            <div className="flex-1 h-px bg-neutral-800" />
+            <span className="text-[11px] font-extrabold text-neutral-400 tracking-wider">OR</span>
+            <div className="flex-1 h-px bg-neutral-800" />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowSpecialCode((v) => !v);
+              setStatusMsg(null);
+            }}
+            className="sm:col-span-3 min-h-[42px] bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-100 rounded-xl text-[13px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <KeyRound className="w-4 h-4 text-emerald-400" />
+            <span>I have a Special Code</span>
+          </button>
+
+          {showSpecialCode && (
+            <form
+              onSubmit={handleActivateSpecialCode}
+              className="sm:col-span-3 bg-neutral-900 border border-neutral-700 rounded-xl p-3 flex flex-col sm:flex-row gap-2 items-stretch sm:items-center"
+            >
+              <input
+                type="text"
+                value={specialCode}
+                onChange={(e) => setSpecialCode(e.target.value)}
+                placeholder="XXXX-XXXX-XXXX"
+                maxLength={14}
+                aria-label="Special Code"
+                className="flex-1 min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-[13px] text-white font-mono uppercase tracking-widest focus:border-emerald-500 focus:outline-hidden"
+              />
+              <button
+                type="submit"
+                disabled={activatingSpecialCode}
+                className="min-h-[40px] px-4 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-[12px] font-bold cursor-pointer shrink-0"
+              >
+                {activatingSpecialCode ? 'Checking...' : 'Activate'}
+              </button>
+            </form>
+          )}
 
           <button
             type="button"

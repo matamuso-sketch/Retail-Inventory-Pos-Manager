@@ -8,6 +8,7 @@ import { getTodayLocalDateKey, toLocalDateKey } from '../../utils/stockReport';
 export const DayLockModal: React.FC = () => {
   const {
     activeUser,
+    loginMode,
     shifts,
     sales,
     customerTransactions,
@@ -84,7 +85,7 @@ export const DayLockModal: React.FC = () => {
     products,
   ]);
 
-  if (!activeUser) return null;
+  if (!activeUser || loginMode === 'pos' || activeUser.role === 'CASHIER') return null;
   if (!priorUnclosedShift && hasTodayShift) return null;
 
   // MODE 1: Forced Prior-Day End of Day (Case B)

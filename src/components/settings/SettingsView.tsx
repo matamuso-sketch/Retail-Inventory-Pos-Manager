@@ -34,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
+import { canManageTargetUser } from '../../utils/authAccess';
 import {
   AppTab,
   PLAN_CATALOG,
@@ -501,6 +502,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSaveUser = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageTargetUser(activeUser?.role, editingUser ? editingUser.role : uRole, uRole)) {
+      notify('Only the Shop Owner (Admin) can create or edit an Admin account.');
+      return;
+    }
     if (!uName.trim() || !uPhone.trim() || !/^\d{4}$/.test(uPin.trim())) {
       notify('Enter Name, Phone/Username, and a 4-digit PIN.');
       return;
@@ -1805,7 +1810,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }}
                   className="min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2 text-white"
                 >
-                  <option value="ADMIN">Admin</option>
+                  {activeUser?.role === 'ADMIN' && <option value="ADMIN">Admin</option>}
                   <option value="MANAGER">Manager</option>
                   <option value="CASHIER">Cashier</option>
                   <option value="STOCK_CLERK">Stock Clerk</option>
@@ -1873,6 +1878,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {staffUsers.map((u) => {
             const isSelf = u.id === activeUser?.id;
+            const canEditTarget = canManageTargetUser(activeUser?.role, u.role);
             const canApprove =
               u.role === 'ADMIN' ||
               (u.canApprovePromotions ?? ROLE_DEFINITIONS[u.role]?.canApprovePromotions ?? false);
@@ -1909,55 +1915,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={isSelf}
-                    onClick={() =>
-                      updateStaffUser(u.id, {
-                        status: u.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE',
-                      })
-                    }
-                    className="px-2 py-1 bg-neutral-800 rounded-lg text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
-                  >
-                    {u.status === 'ACTIVE' ? 'Disable' : 'Enable'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingUser(u);
-                      setUName(u.displayName);
-                      setUPhone(u.phoneOrUsername);
-                      setUPin(u.pin);
-                      setURole(u.role);
-                      setUCanApprovePromos(
-                        u.canApprovePromotions ??
-                          ROLE_DEFINITIONS[u.role]?.canApprovePromotions ??
-                          false
-                      );
-                      setUCanAddExpenses(
-                        u.canAddExpenses ??
-                          ROLE_DEFINITIONS[u.role]?.canAddExpenses ??
-                          false
-                      );
-                      setUCanApproveExpenses(
-                        u.canApproveExpenses ??
-                          ROLE_DEFINITIONS[u.role]?.canApproveExpenses ??
-                          false
-                      );
-                      setShowUserForm(true);
-                    }}
-                    className="p-1.5 bg-neutral-800 rounded-lg text-neutral-300 cursor-pointer"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
-                  {!isSelf && activePermissions.canDeleteUsers && (
-                    <button
-                      type="button"
-                      onClick={() => deleteStaffUser(u.id)}
-                      className="p-1.5 bg-neutral-800 hover:bg-rose-950 text-rose-400 rounded-lg cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                  {!canEditTarget ? (
+                    <span className="px-2 py-1 rounded-lg bg-neutral-950 border border-neutral-800 text-[10px] font-semibold text-neutral-500">
+                      Owner (Locked)
+                    </span>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isSelf}
+                        onClick={() =>
+                          updateStaffUser(u.id, {
+                            status: u.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE',
+                          })
+                        }
+                        className="px-2 py-1 bg-neutral-800 rounded-lg text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+                      >
+                        {u.status === 'ACTIVE' ? 'Disable' : 'Enable'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingUser(u);
+                          setUName(u.displayName);
+                          setUPhone(u.phoneOrUsername);
+                          setUPin(u.pin);
+                          setURole(u.role);
+                          setUCanApprovePromos(
+                            u.canApprovePromotions ??
+                              ROLE_DEFINITIONS[u.role]?.canApprovePromotions ??
+                              false
+                          );
+                          setUCanAddExpenses(
+                            u.canAddExpenses ??
+                              ROLE_DEFINITIONS[u.role]?.canAddExpenses ??
+                              false
+                          );
+                          setUCanApproveExpenses(
+                            u.canApproveExpenses ??
+                              ROLE_DEFINITIONS[u.role]?.canApproveExpenses ??
+                              false
+                          );
+                          setShowUserForm(true);
+                        }}
+                        className="p-1.5 bg-neutral-800 rounded-lg text-neutral-300 cursor-pointer"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      {!isSelf && activePermissions.canDeleteUsers && (
+                        <button
+                          type="button"
+                          onClick={() => deleteStaffUser(u.id)}
+                          className="p-1.5 bg-neutral-800 hover:bg-rose-950 text-rose-400 rounded-lg cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -2177,6 +2191,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
               <div className="text-neutral-400">
                 {tills.length} Till(s) active · {staffUsers.length} User(s)
+                {subscription.specialCodeExpiresAt &&
+                  !subscription.googlePlayProductId &&
+                  subscription.plan !== 'TRIAL' && (
+                    <span>
+                      {' '}
+                      · Expires{' '}
+                      {new Date(subscription.specialCodeExpiresAt).toLocaleDateString()}
+                    </span>
+                  )}
               </div>
             </div>
             <button
@@ -2415,7 +2438,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </button>
       </div>
 
-      {/* DANGER ZONE (Always at very bottom of Settings) */}
+      {/* DANGER ZONE (Always at very bottom of Settings - Owner/Admin only) */}
+      {activeUser?.role === 'ADMIN' && (
       <section className="bg-rose-950/15 border-2 border-rose-700/80 rounded-2xl p-4 space-y-3">
         <div className="flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
@@ -2459,9 +2483,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
       </section>
+      )}
 
       {/* Danger Zone PIN & Confirmation Modals */}
-      {dangerModal && (
+      {activeUser?.role === 'ADMIN' && dangerModal && (
         <div
           className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3"
           onClick={closeDangerModal}

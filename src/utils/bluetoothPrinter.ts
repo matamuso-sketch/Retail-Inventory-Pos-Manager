@@ -1,7 +1,12 @@
-import { Sale, ShopProfile } from '../types/retail';
+import {
+  CommissionDispatch,
+  CommissionDispatchBalanceRecord,
+  Sale,
+  ShopProfile,
+} from '../types/retail';
 import { formatDiscountNumber, formatDiscountTag } from './discountUtils';
 import { safePrintWithFallback } from './exportDelivery';
-import { formatUsd } from './packUtils';
+import { formatUsd, normalizeUomDisplay } from './packUtils';
 
 // Local Web Bluetooth API declarations so TypeScript compiles cleanly without extra @types packages
 interface WebBluetoothCharacteristic {
@@ -811,6 +816,159 @@ export function buildTestPrintEscPos(
         { left: 'Time', right: new Date().toLocaleTimeString() },
       ],
       footer: 'Bluetooth connection verified!',
+      cut: true,
+    },
+    paperWidth
+  );
+}
+
+export function buildCommissionDispatchEscPos(
+  dispatch: CommissionDispatch,
+  shopProfile: ShopProfile,
+  paperWidth: ThermalPaperWidth = loadPrinterSettings().paperWidth
+): Uint8Array {
+  const lines: ThermalDocumentLine[] = [
+    { left: `No: ${dispatch.dispatchNumber}`, bold: true },
+    { left: `Date: ${new Date(dispatch.createdAt).toLocaleString()}` },
+    { left: `Seller: ${dispatch.sellerName}` },
+    { left: `Phone: ${dispatch.sellerPhone}` },
+    { left: 'Commission Rate', right: `${dispatch.commissionPct}%` },
+    { left: '', separator: true },
+  ];
+
+  dispatch.items.forEach((it) => {
+    const unit = normalizeUomDisplay(it.unitName);
+    lines.push({ left: it.productName, bold: true });
+    lines.push({
+      left: `  ${it.qtyDispatched} ${unit} x ${formatUsd(it.sellingPriceAtDispatch)}`,
+      right: formatUsd(it.lineTotalUsd),
+    });
+  });
+
+  const expectedComm = (dispatch.totalValueUsd * dispatch.commissionPct) / 100;
+
+  lines.push(
+    { left: '', separator: true },
+    { left: 'TOTAL ITEMS', right: `${dispatch.totalQty} items`, bold: true },
+    {
+      left: 'TOTAL VALUE TO ACCOUNT',
+      right: formatUsd(dispatch.totalValueUsd),
+      bold: true,
+    },
+    {
+      left: 'Expected Commission (all sold)',
+      right: formatUsd(expectedComm),
+    },
+    { left: '', separator: true },
+    {
+      left: 'Seller must return unsold stock + cash for sold stock. Shortage will be deducted from commission.',
+    },
+    { left: '', separator: true },
+    { left: `Issued by: ${dispatch.issuedBy}` },
+    { left: 'Seller Sign: ____________________' }
+  );
+
+  return buildDocumentEscPos(
+    {
+      title: 'DISPATCH NOTE - COMMISSION',
+      shopName: shopProfile.shopName || 'MUSO POS',
+      shopAddress: shopProfile.address,
+      shopPhone: shopProfile.phone,
+      lines,
+      footer: 'Muso Pos - Commission Dispatch',
+      cut: true,
+    },
+    paperWidth
+  );
+}
+
+export function buildCommissionBalanceEscPos(
+  record: CommissionDispatchBalanceRecord,
+  shopProfile: ShopProfile,
+  paperWidth: ThermalPaperWidth = loadPrinterSettings().paperWidth
+): Uint8Array {
+  const netLabel =
+    record.netPayUsd > 0.005
+      ? record.paidToSellerNowUsd > 0
+        ? 'PAID TO SELLER'
+        : 'PAY TO SELLER'
+      : record.netPayUsd < -0.005
+      ? 'SELLER OWES YOU'
+      : 'NET SETTLED';
+
+  const netAmount =
+    record.netPayUsd > 0.005 && record.paidToSellerNowUsd > 0
+      ? formatUsd(record.paidToSellerNowUsd)
+      : formatUsd(Math.abs(record.netPayUsd));
+
+  const carriedLabel =
+    record.balanceAfterUsd < -0.005
+      ? `Owes You ${formatUsd(Math.abs(record.balanceAfterUsd))}`
+      : record.balanceAfterUsd > 0.005
+      ? `You Owe ${formatUsd(record.balanceAfterUsd)}`
+      : '$0.00';
+
+  const lines: ThermalDocumentLine[] = [
+    { left: `Dispatch No: ${record.dispatchNumber}`, bold: true },
+    { left: `Date: ${new Date(record.balancedAt).toLocaleString()}` },
+    { left: `Seller: ${record.sellerName}` },
+    { left: `Phone: ${record.sellerPhone}` },
+    { left: '', separator: true },
+    { left: 'Dispatched Value', right: formatUsd(record.totalDispatchedValueUsd) },
+    { left: 'Returned Value', right: formatUsd(record.totalReturnedValueUsd) },
+    { left: 'Sold Value', right: formatUsd(record.totalSoldValueUsd), bold: true },
+    { left: '', separator: true },
+    { left: 'Cash Received', right: formatUsd(record.cashReceivedUsd) },
+    { left: 'EcoCash Received', right: formatUsd(record.ecocashReceivedUsd) },
+    { left: 'Total Received', right: formatUsd(record.totalReceivedUsd), bold: true },
+  ];
+
+  if (record.shortageUsd > 0) {
+    lines.push({
+      left: record.shortageForgiven ? 'Shortage (FORGIVEN)' : 'Shortage',
+      right: formatUsd(record.shortageUsd),
+      bold: true,
+    });
+  } else if (record.overpaymentUsd > 0) {
+    lines.push({ left: 'Overpayment', right: formatUsd(record.overpaymentUsd), bold: true });
+  } else {
+    lines.push({ left: 'Shortage', right: '$0.00' });
+  }
+
+  lines.push(
+    { left: '', separator: true },
+    { left: `Commission (${record.commissionPct}%)`, right: formatUsd(record.commissionEarnedUsd) }
+  );
+
+  if (!record.shortageForgiven && record.shortageUsd > 0) {
+    lines.push({ left: 'Less Shortage', right: `-${formatUsd(record.shortageUsd)}` });
+  }
+  if (Math.abs(record.previousBalanceUsd) > 0.005) {
+    lines.push({
+      left: 'Previous Balance',
+      right:
+        record.previousBalanceUsd < 0
+          ? `-${formatUsd(Math.abs(record.previousBalanceUsd))}`
+          : `+${formatUsd(record.previousBalanceUsd)}`,
+    });
+  }
+
+  lines.push(
+    { left: '', separator: true },
+    { left: netLabel, right: netAmount, bold: true },
+    { left: 'Balance carried forward', right: carriedLabel, bold: true },
+    { left: '', separator: true },
+    { left: `Balanced by: ${record.balancedBy}` }
+  );
+
+  return buildDocumentEscPos(
+    {
+      title: 'COMMISSION BALANCE',
+      shopName: shopProfile.shopName || 'MUSO POS',
+      shopAddress: shopProfile.address,
+      shopPhone: shopProfile.phone,
+      lines,
+      footer: 'Muso Pos - Commission Balance',
       cut: true,
     },
     paperWidth

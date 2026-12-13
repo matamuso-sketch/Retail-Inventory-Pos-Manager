@@ -7,13 +7,14 @@ import { LandingPage } from './components/landing/LandingPage';
 import { LoginOnboardingScreen } from './components/auth/LoginOnboardingScreen';
 import { AppShell } from './components/layout/AppShell';
 import { DashboardView } from './components/dashboard/DashboardView';
-import { PosRegister } from './components/pos/PosRegister';
+import { PosWorkspace } from './components/pos/PosWorkspace';
 import { InventoryManager } from './components/inventory/InventoryManager';
 import { PurchaseOrdersView } from './components/orders/PurchaseOrdersView';
 import { GrnManager } from './components/grv/GrnManager';
 import { PartnersWorkspace } from './components/partners/PartnersWorkspace';
 import { PromotionsView } from './components/promotions/PromotionsView';
 import { QuotationsView } from './components/quotations/QuotationsView';
+import { CommissionWorkspace } from './components/commission/CommissionWorkspace';
 import { StocktakeManagerView } from './components/stockwalk/StocktakeManagerView';
 import { ProductionView } from './components/production/ProductionView';
 import { DayLockModal } from './components/shifts/DayLockModal';
@@ -26,16 +27,23 @@ import { PaywallModal } from './components/billing/PaywallModal';
 import { RateAppModal } from './components/feedback/RateAppModal';
 import { FeedbackModal } from './components/feedback/FeedbackModal';
 import { PublicLegalManualPages } from './components/legal/PublicLegalManualPages';
+import { resolveRouteGuard } from './utils/authAccess';
 import {
+  AppPathRoute,
+  navigateToAppRoute,
   navigateToPublicPage,
+  parseAppRouteFromLocation,
   parsePublicRouteFromLocation,
   PublicRouteState,
+  subscribeAppRouteChanges,
   subscribePublicRouteChanges,
 } from './utils/publicRoutes';
 
 const MusoPosContent: React.FC = () => {
   const {
     activeUser,
+    loginMode,
+    switchLoginMode,
     activePermissions,
     isShopInitialized,
     staffUsers,
@@ -57,18 +65,89 @@ const MusoPosContent: React.FC = () => {
   const [focusedExpenseId, setFocusedExpenseId] = useState<string | null>(null);
   const [showSplash, setShowSplash] = useState(false);
   const [showAuthPortal, setShowAuthPortal] = useState(false);
-  const [authInitialTab, setAuthInitialTab] = useState<'NEW_SHOP' | 'JOIN_SHOP' | 'PIN_LOGIN'>('NEW_SHOP');
+  const [authInitialTab, setAuthInitialTab] = useState<'NEW_SHOP' | 'JOIN_SHOP' | 'PIN_LOGIN'>('PIN_LOGIN');
+  const [routeDeniedMsg, setRouteDeniedMsg] = useState<string | null>(null);
   const [publicRoute, setPublicRoute] = useState<PublicRouteState>(() =>
     parsePublicRouteFromLocation()
   );
+  const [appRoute, setAppRoute] = useState<AppPathRoute>(() =>
+    parseAppRouteFromLocation()
+  );
+  const prevActiveUserIdRef = React.useRef<string>('');
 
   useEffect(() => {
-    return subscribePublicRouteChanges(setPublicRoute);
+    const unsubPublic = subscribePublicRouteChanges(setPublicRoute);
+    const unsubApp = subscribeAppRouteChanges(setAppRoute);
+    return () => {
+      unsubPublic();
+      unsubApp();
+    };
   }, []);
+
+  const routeGuard = resolveRouteGuard({
+    activeUser,
+    loginMode,
+    appRoute,
+  });
+
+  // Synchronize URL and loginMode when authenticated or redirected by route guards
+  useEffect(() => {
+    if (publicRoute.route) return;
+    const curId = activeUser?.id || '';
+    const prevId = prevActiveUserIdRef.current;
+
+    if (prevId && !curId) {
+      // User just logged out -> land cleanly on Login page
+      setAuthInitialTab('PIN_LOGIN');
+      setShowAuthPortal(true);
+      if (appRoute !== 'LOGIN') {
+        navigateToAppRoute('LOGIN', true);
+      }
+    }
+    prevActiveUserIdRef.current = curId;
+
+    if (!activeUser) return;
+
+    if (routeGuard.deniedMessage) {
+      setRouteDeniedMsg(routeGuard.deniedMessage);
+    }
+
+    if (routeGuard.targetWorkspace === 'POS' && loginMode !== 'pos') {
+      switchLoginMode('pos');
+    } else if (
+      routeGuard.targetWorkspace === 'BACKOFFICE' &&
+      loginMode !== 'backoffice' &&
+      activeUser.role !== 'CASHIER'
+    ) {
+      switchLoginMode('backoffice');
+    }
+
+    if (routeGuard.redirectTo) {
+      navigateToAppRoute(routeGuard.redirectTo, true);
+    }
+  }, [
+    publicRoute.route,
+    activeUser,
+    loginMode,
+    appRoute,
+    routeGuard.redirectTo,
+    routeGuard.deniedMessage,
+    routeGuard.targetWorkspace,
+    switchLoginMode,
+  ]);
 
   const navigateTo = (tab: AppTab) => {
     clearStatusToast();
     setFocusedExpenseId(null);
+    if (tab === 'POS') {
+      if (activePermissions.canSellPos && !hasUnclosedPriorDay) {
+        const res = switchLoginMode('pos');
+        if (res.ok) {
+          navigateToAppRoute('POS');
+        }
+      }
+      return;
+    }
     if (tab === 'REPORTS') {
       setReportsInitialTab(undefined);
     } else if (tab === 'STOCKWALK') {
@@ -91,7 +170,7 @@ const MusoPosContent: React.FC = () => {
     setActiveTab('SETTINGS');
   };
 
-  // Whenever user logs in or switches, always land on Dashboard first
+  // Whenever user logs in or switches, always land on Back Office Dashboard by default
   useEffect(() => {
     if (activeUser) {
       setActiveTab('DASHBOARD');
@@ -105,10 +184,11 @@ const MusoPosContent: React.FC = () => {
     }
   }, [activeUser?.id, isTrialExpired, openPaywall]);
 
-  const handleLaunchApp = (initialTab: 'NEW_SHOP' | 'JOIN_SHOP' | 'PIN_LOGIN' = 'NEW_SHOP') => {
+  const handleLaunchApp = (initialTab: 'NEW_SHOP' | 'JOIN_SHOP' | 'PIN_LOGIN' = 'PIN_LOGIN') => {
     setAuthInitialTab(initialTab);
     setShowAuthPortal(true);
     setShowSplash(false);
+    navigateToAppRoute('LOGIN');
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
@@ -124,9 +204,11 @@ const MusoPosContent: React.FC = () => {
     );
   }
 
-  // Show Marketing Landing Page first for unauthenticated visitors; click Open POS to enter Login/Setup
+  // Unauthenticated routing: /pos, /backoffice, or /login open the redesigned Login Screen directly
   if (!activeUser) {
-    if (!showAuthPortal) {
+    const isDirectAuthPath =
+      appRoute === 'LOGIN' || appRoute === 'POS' || appRoute === 'BACKOFFICE';
+    if (!showAuthPortal && !isDirectAuthPath) {
       return (
         <LandingPage
           onLaunchApp={handleLaunchApp}
@@ -139,9 +221,32 @@ const MusoPosContent: React.FC = () => {
       <>
         {showSplash && <SplashScreen onComplete={() => setShowSplash(false)} />}
         <LoginOnboardingScreen
-          initialTab={authInitialTab}
-          onBackToLanding={() => setShowAuthPortal(false)}
+          initialTab={isDirectAuthPath && !showAuthPortal ? 'PIN_LOGIN' : authInitialTab}
+          initialMode={appRoute === 'BACKOFFICE' ? 'backoffice' : 'pos'}
+          onBackToLanding={() => {
+            setShowAuthPortal(false);
+            navigateToAppRoute('LANDING');
+          }}
         />
+      </>
+    );
+  }
+
+  // Dedicated POS Till Workspace (completely separated from Back Office, DayLockModal, & admin menus)
+  if (routeGuard.targetWorkspace === 'POS') {
+    if (isTrialExpired) {
+      return <PaywallModal isOpen blockingMode />;
+    }
+    return (
+      <>
+        {showSplash && <SplashScreen onComplete={() => setShowSplash(false)} />}
+        <PosWorkspace
+          deniedNotice={routeDeniedMsg}
+          onDismissDenied={() => setRouteDeniedMsg(null)}
+        />
+        <PaywallModal isOpen={isPaywallOpen} />
+        <RateAppModal />
+        <FeedbackModal />
       </>
     );
   }
@@ -158,11 +263,7 @@ const MusoPosContent: React.FC = () => {
       case 'DASHBOARD':
         return <DashboardView onNavigate={navigateTo} onOpenExpense={openExpenseScreen} />;
       case 'POS':
-        return activePermissions.canSellPos && !hasUnclosedPriorDay ? (
-          <PosRegister />
-        ) : (
-          <DashboardView onNavigate={navigateTo} />
-        );
+        return <DashboardView onNavigate={navigateTo} onOpenExpense={openExpenseScreen} />;
       case 'PRODUCTS':
         return activePermissions.canManageProducts ? (
           <InventoryManager />
@@ -196,6 +297,14 @@ const MusoPosContent: React.FC = () => {
           <QuotationsView />
         ) : (
           <DashboardView onNavigate={navigateTo} />
+        );
+      case 'COMMISSION':
+        return activePermissions.canSellPos ||
+          activePermissions.canManageProducts ||
+          activePermissions.canViewReports ? (
+          <CommissionWorkspace />
+        ) : (
+          <DashboardView onNavigate={navigateTo} onOpenExpense={openExpenseScreen} />
         );
       case 'PRODUCTION':
         return activePermissions.canManageProducts ? (

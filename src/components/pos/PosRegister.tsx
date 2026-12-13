@@ -6,7 +6,9 @@ import {
   KeyRound,
   Lock,
   Minus,
+  PauseCircle,
   Phone,
+  Play,
   Plus,
   Search,
   ShoppingCart,
@@ -20,6 +22,7 @@ import { useRetail } from '../../context/RetailContext';
 import {
   CurrencyCode,
   PaymentMethod,
+  PosHeldCart,
   Product,
   Sale,
   SaleLineItem,
@@ -78,6 +81,28 @@ function saveLastDiscountType(next: DiscountType): void {
   }
 }
 
+function loadHeldCartsForShop(shopId: string): PosHeldCart[] {
+  try {
+    const raw = localStorage.getItem(`muso_pos_held_carts_v1_${shopId || 'default'}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHeldCartsForShop(shopId: string, list: PosHeldCart[]): void {
+  try {
+    localStorage.setItem(
+      `muso_pos_held_carts_v1_${shopId || 'default'}`,
+      JSON.stringify(list)
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
 interface CartRow {
   lineKey: string;
   product: Product;
@@ -88,7 +113,11 @@ interface CartRow {
   manualDiscountInput: string;
 }
 
-export const PosRegister: React.FC = () => {
+export interface PosRegisterProps {
+  posOnlyMode?: boolean;
+}
+
+export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false }) => {
   const {
     products,
     customers,
@@ -96,6 +125,7 @@ export const PosRegister: React.FC = () => {
     heldSales,
     shopProfile,
     activeUser,
+    deviceTill,
     activePermissions,
     recordSale,
     holdSaleForDiscountApproval,
@@ -107,8 +137,15 @@ export const PosRegister: React.FC = () => {
     updateCustomer,
   } = useRetail();
 
+  const canCreateProductFromPos = !posOnlyMode && activePermissions.canManageProducts;
+  const shopStorageId = shopProfile.shopId || 'default';
+
   const [query, setQuery] = useState('');
   const [cart, setCart] = useState<CartRow[]>([]);
+  const [heldCarts, setHeldCarts] = useState<PosHeldCart[]>(() =>
+    loadHeldCartsForShop(shopStorageId)
+  );
+  const [heldDrawerOpen, setHeldDrawerOpen] = useState(false);
   const [lastDiscountType, setLastDiscountType] = useState<DiscountType>(() =>
     loadLastDiscountType()
   );
@@ -182,6 +219,15 @@ export const PosRegister: React.FC = () => {
   const updatePreferredDiscountType = (next: DiscountType) => {
     setLastDiscountType(next);
     saveLastDiscountType(next);
+  };
+
+  useEffect(() => {
+    setHeldCarts(loadHeldCartsForShop(shopStorageId));
+  }, [shopStorageId]);
+
+  const persistHeldCarts = (next: PosHeldCart[]) => {
+    setHeldCarts(next);
+    saveHeldCartsForShop(shopStorageId, next);
   };
 
   useEffect(() => {
@@ -525,6 +571,78 @@ export const PosRegister: React.FC = () => {
     setUseCustomerDeposit(false);
   };
 
+  const handleHoldCurrentCart = () => {
+    if (cart.length === 0) {
+      setErrorMsg('Add at least one item before putting a sale on hold.');
+      return;
+    }
+    const entry: PosHeldCart = {
+      id: `hold-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      tillId: deviceTill?.tillId || 'till-1',
+      tillName: deviceTill?.tillName || 'Till 1',
+      cashierId: activeUser?.id || '',
+      cashierName: activeUser?.displayName || 'Cashier',
+      customerId: selectedCustomer?.id || '',
+      customerName: selectedCustomer?.name || 'Walk-in Customer',
+      items: cart.map((r) => ({
+        productId: r.product.id,
+        selectedUnitId: r.selectedUnit.id,
+        displayQty: r.displayQty,
+        manualDiscountType: r.manualDiscountType,
+        manualDiscountInput: r.manualDiscountInput,
+      })),
+      cartDiscountType,
+      cartDiscountInput: discountUsd,
+      note: saleNote,
+      createdAt: new Date().toISOString(),
+    };
+    persistHeldCarts([entry, ...heldCarts]);
+    resetCartState();
+    setCustomerId('');
+    setCustomerSearch('');
+    setPosNotice(`Sale held (${entry.customerName}). Tap "Held Bills" anytime to resume.`);
+  };
+
+  const handleResumeHeldCart = (held: PosHeldCart) => {
+    const restored: CartRow[] = [];
+    held.items.forEach((item) => {
+      const product = products.find((p) => p.id === item.productId);
+      if (!product) return;
+      const units = getProductSellingUnits(product);
+      const selectedUnit =
+        units.find((u) => u.id === item.selectedUnitId) || units[0];
+      if (!selectedUnit) return;
+      const safeQty = roundQtyForUom(item.displayQty, selectedUnit.unitName);
+      restored.push({
+        lineKey: `${product.id}::${selectedUnit.id}`,
+        product,
+        selectedUnit,
+        displayQty: safeQty,
+        qtyInput: String(safeQty),
+        manualDiscountType: item.manualDiscountType,
+        manualDiscountInput: item.manualDiscountInput,
+      });
+    });
+    if (restored.length === 0) {
+      setErrorMsg('Items in this held bill are no longer available.');
+      persistHeldCarts(heldCarts.filter((h) => h.id !== held.id));
+      return;
+    }
+    setCart(restored);
+    setCustomerId(held.customerId || '');
+    setCustomerSearch(held.customerId ? held.customerName : '');
+    setCartDiscountType(held.cartDiscountType || lastDiscountType);
+    setDiscountUsd(held.cartDiscountInput || '');
+    setSaleNote(held.note || '');
+    setHeldDrawerOpen(false);
+    persistHeldCarts(heldCarts.filter((h) => h.id !== held.id));
+    setPosNotice(`Resumed held bill (${held.customerName}).`);
+  };
+
+  const handleDiscardHeldCart = (heldId: string) => {
+    persistHeldCarts(heldCarts.filter((h) => h.id !== heldId));
+  };
+
   const handleCheckout = () => {
     setErrorMsg(null);
     setNoteHighlightError(false);
@@ -717,7 +835,11 @@ export const PosRegister: React.FC = () => {
 
   return (
     <>
-      <div className="flex flex-col h-screen max-h-full print:h-auto print:overflow-visible">
+      <div
+        className={`flex flex-col ${
+          posOnlyMode ? 'h-full' : 'h-screen max-h-full'
+        } print:h-auto print:overflow-visible`}
+      >
         <div className="shrink-0 flex items-center justify-between gap-2 pb-2">
           <div>
             <h1 className="text-[18px] font-bold text-white">POS Register</h1>
@@ -728,6 +850,16 @@ export const PosRegister: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5">
+            {heldCarts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setHeldDrawerOpen((v) => !v)}
+                className="h-8 px-2.5 rounded-xl bg-amber-950/60 hover:bg-amber-900/70 border border-amber-700/80 text-amber-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <PauseCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>Held ({heldCarts.length})</span>
+              </button>
+            )}
             <HelpManualButton sectionId="pos-sales" />
             <div className="flex items-center gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800">
               {(['USD', 'ZiG', 'ZAR', 'BWP'] as CurrencyCode[]).map((cur) => (
@@ -796,6 +928,59 @@ export const PosRegister: React.FC = () => {
                     className="h-8 px-2 bg-neutral-800 hover:bg-rose-950 text-rose-300 rounded-lg font-semibold cursor-pointer"
                   >
                     Cancel
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {heldDrawerOpen && heldCarts.length > 0 && (
+        <div className="bg-neutral-900 border border-amber-700/70 rounded-2xl p-3 space-y-2 text-[12px]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-bold text-amber-300">
+              <PauseCircle className="w-4 h-4 shrink-0" />
+              <span>Held Bills ({heldCarts.length})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setHeldDrawerOpen(false)}
+              className="text-neutral-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="space-y-1.5 max-h-52 overflow-y-auto">
+            {heldCarts.map((h) => (
+              <div
+                key={h.id}
+                className="bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="font-bold text-white truncate">
+                    {h.customerName} · {h.items.length} item(s)
+                  </div>
+                  <div className="text-[11px] text-neutral-400 font-mono">
+                    {h.tillName || 'Till 1'} · {new Date(h.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {h.note ? ` · ${h.note}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleResumeHeldCart(h)}
+                    className="h-8 px-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Play className="w-3 h-3" />
+                    <span>Resume</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDiscardHeldCart(h.id)}
+                    className="h-8 px-2 bg-neutral-800 hover:bg-rose-950 text-rose-300 rounded-lg font-semibold cursor-pointer"
+                  >
+                    Discard
                   </button>
                 </div>
               </div>
@@ -921,13 +1106,23 @@ export const PosRegister: React.FC = () => {
               <span>Cart ({cart.length} lines)</span>
             </div>
             {cart.length > 0 && (
-              <button
-                type="button"
-                onClick={resetCartState}
-                className="text-[12px] text-rose-400 hover:text-rose-300 font-semibold cursor-pointer"
-              >
-                Clear
-              </button>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleHoldCurrentCart}
+                  className="text-[12px] text-amber-300 hover:text-amber-200 font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <PauseCircle className="w-3.5 h-3.5" />
+                  <span>Hold</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={resetCartState}
+                  className="text-[12px] text-rose-400 hover:text-rose-300 font-semibold cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
             )}
           </div>
 
@@ -1602,30 +1797,48 @@ export const PosRegister: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3">
           <div className="w-full max-w-sm bg-neutral-900 border border-neutral-700 rounded-2xl p-4 space-y-3 text-[13px]">
             <h3 className="text-[15px] font-bold text-white">Barcode Not Found</h3>
-            <p className="text-neutral-300">
-              Barcode <span className="font-mono text-emerald-400">{notFoundBarcode}</span> is not in
-              stock. Not found - Add as new product?
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setNotFoundBarcode(null)}
-                className="flex-1 min-h-[40px] rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-200 font-semibold cursor-pointer"
-              >
-                No
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const b = notFoundBarcode;
-                  setNotFoundBarcode(null);
-                  setNewProductBarcode(b);
-                }}
-                className="flex-1 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
-              >
-                Yes
-              </button>
-            </div>
+            {canCreateProductFromPos ? (
+              <>
+                <p className="text-neutral-300">
+                  Barcode <span className="font-mono text-emerald-400">{notFoundBarcode}</span> is not
+                  in stock. Not found - Add as new product?
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNotFoundBarcode(null)}
+                    className="flex-1 min-h-[40px] rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-200 font-semibold cursor-pointer"
+                  >
+                    No
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const b = notFoundBarcode;
+                      setNotFoundBarcode(null);
+                      setNewProductBarcode(b);
+                    }}
+                    className="flex-1 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+                  >
+                    Yes
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="text-neutral-300">
+                  Barcode <span className="font-mono text-emerald-400">{notFoundBarcode}</span> was not
+                  found in shop stock. Ask your manager to add new products in Back Office.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setNotFoundBarcode(null)}
+                  className="w-full min-h-[40px] rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white font-bold cursor-pointer"
+                >
+                  OK
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -1800,17 +2013,19 @@ export const PosRegister: React.FC = () => {
         </div>
       )}
 
-      <ProductModal
-        isOpen={newProductBarcode !== null}
-        initialBarcode={newProductBarcode || ''}
-        onClose={() => setNewProductBarcode(null)}
-        onSave={(data) => {
-          const created = addProduct(data);
-          addToCart(created);
-          setPosNotice(`Added "${created.name}" to catalog & cart.`);
-          setNewProductBarcode(null);
-        }}
-      />
+      {canCreateProductFromPos && (
+        <ProductModal
+          isOpen={newProductBarcode !== null}
+          initialBarcode={newProductBarcode || ''}
+          onClose={() => setNewProductBarcode(null)}
+          onSave={(data) => {
+            const created = addProduct(data);
+            addToCart(created);
+            setPosNotice(`Added "${created.name}" to catalog & cart.`);
+            setNewProductBarcode(null);
+          }}
+        />
+      )}
     </>
   );
 };

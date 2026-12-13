@@ -7,9 +7,11 @@ import {
   Crown,
   FileCheck2,
   FileText,
+  Handshake,
   Home,
   LayoutGrid,
   Lock,
+  LogOut,
   MessageCircle,
   Package,
   PackageCheck,
@@ -30,6 +32,7 @@ import {
   getVisibleNotificationsForUser,
   isNotificationReadByUser,
 } from '../../utils/notificationUtils';
+import { navigateToAppRoute } from '../../utils/publicRoutes';
 import { getTodayLocalDateKey, toLocalDateKey } from '../../utils/stockReport';
 import { MusoPosMark } from '../branding/MusoPosLogo';
 import { PWAInstallButton } from '../branding/PWAInstallButton';
@@ -61,6 +64,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     isTrialExpired,
     statusToast,
     clearStatusToast,
+    switchLoginMode,
     logoutUser,
     openPaywall,
     openRateModal,
@@ -126,6 +130,15 @@ export const AppShell: React.FC<AppShellProps> = ({
         activePermissions.canManageCustomers ||
         activePermissions.canViewReports,
     },
+    {
+      tab: 'COMMISSION',
+      label: 'Commission',
+      icon: Handshake,
+      allowed:
+        activePermissions.canSellPos ||
+        activePermissions.canManageProducts ||
+        activePermissions.canViewReports,
+    },
     { tab: 'SHIFTS', label: 'Shifts / Z-Read', icon: Clock, allowed: activePermissions.canManageShifts },
     {
       tab: 'EXPENSES',
@@ -148,7 +161,10 @@ export const AppShell: React.FC<AppShellProps> = ({
   };
 
   const isFixedFooterTab =
-    activeTab === 'POS' || activeTab === 'ORDERS' || activeTab === 'GRV';
+    activeTab === 'POS' ||
+    activeTab === 'ORDERS' ||
+    activeTab === 'GRV' ||
+    activeTab === 'COMMISSION';
 
   return (
     <div
@@ -179,6 +195,22 @@ export const AppShell: React.FC<AppShellProps> = ({
         </button>
 
         <div className="flex items-center gap-1.5 shrink-0 relative">
+          {activePermissions.canSellPos && !hasUnclosedPriorDay && (
+            <button
+              type="button"
+              onClick={() => {
+                const res = switchLoginMode('pos');
+                if (res.ok) navigateToAppRoute('POS');
+              }}
+              className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              title="Switch to dedicated POS Till mode"
+            >
+              <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Open POS Till</span>
+              <span className="sm:hidden">POS Till</span>
+            </button>
+          )}
+
           {/* Online/Sync/Offline Status: Green=Synced, Yellow=Syncing, Red=Offline */}
           <button
             type="button"
@@ -289,12 +321,15 @@ export const AppShell: React.FC<AppShellProps> = ({
           {activeUser && (
             <button
               type="button"
-              onClick={logoutUser}
+              onClick={() => {
+                logoutUser();
+                navigateToAppRoute('LOGIN');
+              }}
               className="h-8 px-2 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-[11px] font-bold text-neutral-200 flex items-center gap-1 whitespace-nowrap cursor-pointer"
-              title={`Logged in as ${activeUser.displayName} (${ROLE_DEFINITIONS[activeUser.role].shortLabel}) - Tap to Lock`}
+              title={`Logged in as ${activeUser.displayName} (${ROLE_DEFINITIONS[activeUser.role].shortLabel}) - Logout`}
             >
               <span>{activeUser.initials}</span>
-              <Lock className="w-3 h-3 text-neutral-400" />
+              <LogOut className="w-3 h-3 text-neutral-400" />
             </button>
           )}
         </div>
@@ -402,6 +437,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               'PRODUCTION',
               'PROMOTIONS',
               'QUOTATIONS',
+              'COMMISSION',
               'STOCKWALK',
               'SHIFTS',
               'EXPENSES',

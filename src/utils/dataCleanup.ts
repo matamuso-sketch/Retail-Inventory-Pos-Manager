@@ -1,4 +1,5 @@
 import type {
+  CommissionDispatch,
   GrnRecord,
   HeldDiscountSale,
   Product,
@@ -26,6 +27,7 @@ export interface NormalizableWorkspaceData {
   productionRecipes?: ProductionRecipe[];
   productionBatches?: ProductionBatch[];
   productionVariances?: ProductionVarianceRecord[];
+  commissionDispatches?: CommissionDispatch[];
 }
 
 /**
@@ -195,6 +197,23 @@ export function normalizeWorkspaceData<T extends NormalizableWorkspaceData>(data
       }))
     : data.productionVariances;
 
+  const commissionDispatches = Array.isArray(data.commissionDispatches)
+    ? data.commissionDispatches.map((d) => ({
+        ...d,
+        items: (d.items || []).map((item) => ({
+          ...item,
+          productName: cleanProductName(item.productName),
+        })),
+        balances: (d.balances || []).map((bal) => ({
+          ...bal,
+          items: (bal.items || []).map((it) => ({
+            ...it,
+            productName: cleanProductName(it.productName),
+          })),
+        })),
+      }))
+    : data.commissionDispatches;
+
   return {
     ...data,
     ...(suppliers !== undefined ? { suppliers } : {}),
@@ -209,5 +228,6 @@ export function normalizeWorkspaceData<T extends NormalizableWorkspaceData>(data
     ...(productionRecipes !== undefined ? { productionRecipes } : {}),
     ...(productionBatches !== undefined ? { productionBatches } : {}),
     ...(productionVariances !== undefined ? { productionVariances } : {}),
+    ...(commissionDispatches !== undefined ? { commissionDispatches } : {}),
   };
 }

@@ -71,9 +71,10 @@ export const PublicLegalManualPages: React.FC<PublicLegalManualPagesProps> = ({
     if (!q) return USER_MANUAL_SECTIONS;
     return USER_MANUAL_SECTIONS.filter((sec) => {
       if (sec.title.toLowerCase().includes(q)) return true;
-      if (sec.summary.toLowerCase().includes(q)) return true;
+      if (sec.summary && sec.summary.toLowerCase().includes(q)) return true;
       if (sec.keywords.some((k) => k.toLowerCase().includes(q))) return true;
-      return sec.steps.some(
+      if ((sec.lines || []).some((line) => line.toLowerCase().includes(q))) return true;
+      return (sec.steps || []).some(
         (st) =>
           st.title.toLowerCase().includes(q) ||
           st.body.toLowerCase().includes(q) ||
@@ -205,11 +206,11 @@ export const PublicLegalManualPages: React.FC<PublicLegalManualPagesProps> = ({
                 <FileText className="w-4 h-4 shrink-0" />
                 <span>Muso POS &amp; Stock Management</span>
               </div>
-              <h1 className="text-[22px] sm:text-[26px] font-extrabold text-white leading-tight">
-                {TERMS_OF_USE_META.title}
+              <h1 className="text-[20px] sm:text-[24px] font-extrabold text-white leading-tight">
+                {TERMS_OF_USE_META.documentHeading}
               </h1>
               <p className="text-[12px] text-neutral-400">
-                Effective Date: {TERMS_OF_USE_META.effectiveDate}
+                {TERMS_OF_USE_META.lastUpdatedLabel}
               </p>
             </div>
 
@@ -240,12 +241,9 @@ export const PublicLegalManualPages: React.FC<PublicLegalManualPagesProps> = ({
                 <span>Muso POS Help Guide</span>
               </div>
               <div>
-                <h1 className="text-[22px] sm:text-[26px] font-extrabold text-white leading-tight">
-                  {USER_MANUAL_META.title}
+                <h1 className="text-[20px] sm:text-[24px] font-extrabold text-white leading-tight">
+                  {USER_MANUAL_META.documentHeading}
                 </h1>
-                <p className="text-[12px] sm:text-[13px] text-neutral-400 mt-1">
-                  {USER_MANUAL_META.subtitle}
-                </p>
               </div>
 
               {/* Search Box */}
@@ -329,27 +327,44 @@ export const PublicLegalManualPages: React.FC<PublicLegalManualPagesProps> = ({
                     >
                       <div className="border-b border-neutral-800 pb-2.5">
                         <h2 className="text-[16px] font-extrabold text-white">{sec.title}</h2>
-                        <p className="text-[12px] text-neutral-400 mt-0.5">{sec.summary}</p>
+                        {sec.summary && (
+                          <p className="text-[12px] text-neutral-400 mt-0.5">{sec.summary}</p>
+                        )}
                       </div>
 
-                      <div className="space-y-2.5">
-                        {sec.steps.map((st, idx) => (
-                          <div
-                            key={idx}
-                            className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-1"
-                          >
-                            <h3 className="text-[13px] font-bold text-emerald-300">{st.title}</h3>
-                            <p className="text-[13px] text-neutral-300 leading-relaxed">{st.body}</p>
-                            {st.bullets && (
-                              <ul className="list-disc list-inside text-[12px] text-neutral-300 space-y-1 pt-1">
-                                {st.bullets.map((b, bIdx) => (
-                                  <li key={bIdx}>{b}</li>
-                                ))}
-                              </ul>
-                            )}
-                          </div>
-                        ))}
-                      </div>
+                      {sec.lines && sec.lines.length > 0 && (
+                        <div className="space-y-2">
+                          {sec.lines.map((line, idx) => (
+                            <p
+                              key={idx}
+                              className="text-[13px] text-neutral-200 leading-relaxed bg-neutral-950 border border-neutral-800 rounded-xl px-3.5 py-2.5"
+                            >
+                              {line}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+
+                      {sec.steps && sec.steps.length > 0 && (
+                        <div className="space-y-2.5">
+                          {sec.steps.map((st, idx) => (
+                            <div
+                              key={idx}
+                              className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-1"
+                            >
+                              <h3 className="text-[13px] font-bold text-emerald-300">{st.title}</h3>
+                              <p className="text-[13px] text-neutral-300 leading-relaxed">{st.body}</p>
+                              {st.bullets && (
+                                <ul className="list-disc list-inside text-[12px] text-neutral-300 space-y-1 pt-1">
+                                  {st.bullets.map((b, bIdx) => (
+                                    <li key={bIdx}>{b}</li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </section>
                   );
                 })}

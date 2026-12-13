@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
+  BarChart3,
   CheckCircle2,
   Cloud,
+  Eye,
+  EyeOff,
   KeyRound,
   LogIn,
   RotateCcw,
@@ -10,18 +14,41 @@ import {
   Upload,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
+import { LoginMode } from '../../types/retail';
 import { navigateToPublicPage } from '../../utils/publicRoutes';
 import { MusoPosMark } from '../branding/MusoPosLogo';
 
-type AuthTab = 'NEW_SHOP' | 'JOIN_SHOP' | 'PIN_LOGIN' | 'RESTORE';
+type AuthSubview = 'LOGIN' | 'NEW_SHOP' | 'JOIN_SHOP' | 'RESTORE' | 'FORGOT_PIN';
+export type AuthEntryTab = 'NEW_SHOP' | 'JOIN_SHOP' | 'PIN_LOGIN' | 'RESTORE';
 
 interface LoginOnboardingScreenProps {
-  initialTab?: AuthTab;
+  initialTab?: AuthEntryTab;
+  initialMode?: LoginMode;
   onBackToLanding?: () => void;
 }
 
+const CashRegisterIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <rect x="4" y="3" width="10" height="5" rx="1" />
+    <path d="M9 8v3" />
+    <path d="M3 14l2-3h14l2 3v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5z" />
+    <path d="M3 16h18" />
+    <path d="M10 19h4" />
+  </svg>
+);
+
 export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
   initialTab,
+  initialMode = 'pos',
   onBackToLanding,
 }) => {
   const {
@@ -45,22 +72,26 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
     isSyncing,
   } = useRetail();
 
-  const [tab, setTab] = useState<AuthTab>(
-    initialTab || (isShopInitialized && staffUsers.length > 0 ? 'PIN_LOGIN' : 'NEW_SHOP')
-  );
+  const mapInitialSubview = (tab?: AuthEntryTab): AuthSubview => {
+    if (tab === 'NEW_SHOP') return 'NEW_SHOP';
+    if (tab === 'JOIN_SHOP') return 'JOIN_SHOP';
+    if (tab === 'RESTORE') return 'RESTORE';
+    return 'LOGIN';
+  };
+
+  const [subview, setSubview] = useState<AuthSubview>(() => mapInitialSubview(initialTab));
+  const [selectedMode, setSelectedMode] = useState<LoginMode>(initialMode || 'pos');
   const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     if (initialTab) {
-      setTab(initialTab);
+      setSubview(mapInitialSubview(initialTab));
     }
   }, [initialTab]);
 
   useEffect(() => {
-    if (!isShopInitialized && staffUsers.length === 0 && tab === 'PIN_LOGIN') {
-      setTab('NEW_SHOP');
-    }
-  }, [isShopInitialized, staffUsers.length, tab]);
+    setSelectedMode(initialMode || 'pos');
+  }, [initialMode]);
 
   const activeNotice =
     banner ||
@@ -68,6 +99,18 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
     (isShopInitialized && isAccountDeactivated
       ? { ok: false, text: 'Account Deactivated. Login to reactivate.' }
       : null);
+
+  // Login fields
+  const [loginShopCode, setLoginShopCode] = useState(shopProfile.shopCode || '');
+  const [loginPhone, setLoginPhone] = useState('');
+  const [loginPin, setLoginPin] = useState('');
+  const [showLoginPin, setShowLoginPin] = useState(false);
+
+  useEffect(() => {
+    if (shopProfile.shopCode && !loginShopCode) {
+      setLoginShopCode(shopProfile.shopCode);
+    }
+  }, [shopProfile.shopCode, loginShopCode]);
 
   // New Shop fields
   const [shopName, setShopName] = useState('');
@@ -87,12 +130,7 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
     Array<{ shopId: string; shopCode: string; shopName: string }>
   >([]);
 
-  // PIN Login fields
-  const [loginPhone, setLoginPhone] = useState('');
-  const [loginPin, setLoginPin] = useState('');
-
   // Forgot PIN 3-step recovery state
-  const [showForgotPin, setShowForgotPin] = useState(false);
   const [forgotStep, setForgotStep] = useState<1 | 2 | 3>(1);
   const [recPhone, setRecPhone] = useState('');
   const [recShopName, setRecShopName] = useState('');
@@ -102,24 +140,20 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
   const [recNewPin, setRecNewPin] = useState('');
   const [recConfirmPin, setRecConfirmPin] = useState('');
 
-  const openForgotPinFlow = () => {
-    setShowForgotPin(true);
-    setForgotStep(1);
-    setRecPhone('');
-    setRecShopName('');
-    setRecAdminName('');
-    setRecQuestion('What is your favourite food?');
-    setRecAnswer('');
-    setRecNewPin('');
-    setRecConfirmPin('');
+  const openSubview = (next: AuthSubview) => {
+    setSubview(next);
     setBanner(null);
     clearAuthNotice();
-  };
-
-  const closeForgotPinFlow = () => {
-    setShowForgotPin(false);
-    setForgotStep(1);
-    setBanner(null);
+    if (next === 'FORGOT_PIN') {
+      setForgotStep(1);
+      setRecPhone('');
+      setRecShopName('');
+      setRecAdminName('');
+      setRecQuestion('What is your favourite food?');
+      setRecAnswer('');
+      setRecNewPin('');
+      setRecConfirmPin('');
+    }
   };
 
   const handleCreateShop = (e: React.FormEvent) => {
@@ -149,11 +183,18 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
   const handlePinLogin = (e: React.FormEvent) => {
     e.preventDefault();
     setBanner(null);
+    if (!loginShopCode.trim()) {
+      setBanner({ ok: false, text: 'Enter your Shop Code.' });
+      return;
+    }
     if (!loginPhone.trim() || !loginPin.trim()) {
       setBanner({ ok: false, text: 'Enter your Phone / Username and PIN.' });
       return;
     }
-    const res = loginWithPhoneAndPin(loginPhone, loginPin);
+    const res = loginWithPhoneAndPin(loginPhone, loginPin, {
+      shopCode: loginShopCode,
+      mode: selectedMode,
+    });
     if (!res.ok) {
       setBanner({ ok: false, text: res.error || 'Invalid credentials.' });
     }
@@ -209,7 +250,7 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
       setBanner({ ok: true, text: 'PIN Reset Successful. Please Login with new PIN.' });
       setLoginPhone(recPhone);
       setLoginPin('');
-      setShowForgotPin(false);
+      setSubview('LOGIN');
       setForgotStep(1);
     } else {
       setBanner({ ok: false, text: res.error || 'Could not reset PIN.' });
@@ -224,7 +265,9 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
       if (typeof reader.result === 'string') {
         const res = restoreFromBackupJson(reader.result);
         setBanner({ ok: res.ok, text: res.message });
-        if (res.ok) setTab('PIN_LOGIN');
+        if (res.ok) {
+          setSubview('LOGIN');
+        }
       }
     };
     reader.readAsText(file);
@@ -245,111 +288,56 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
       setBanner({ ok: false, text: res.error || 'Could not join shop.' });
       return;
     }
+    setLoginShopCode(joinCode.trim().toUpperCase());
     setBanner({
       ok: true,
-      text: 'Shop synced to this phone! Log in below using your staff Phone & PIN.',
+      text: 'Shop synced to this phone! Log in below using your Shop Code, Phone & PIN.',
     });
-    setTab('PIN_LOGIN');
+    setSubview('LOGIN');
   };
 
   return (
     <div className="min-h-screen bg-neutral-950 text-neutral-100 flex flex-col justify-between px-3 py-4 sm:py-6">
-      <div className="w-full max-w-sm mx-auto space-y-4">
-        {onBackToLanding && (
-          <div className="flex items-center justify-between">
-            <button
-              type="button"
-              onClick={onBackToLanding}
-              className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold text-neutral-400 hover:text-white hover:bg-neutral-900 transition-colors cursor-pointer"
-            >
-              ← Back to Website
-            </button>
+      <div className="w-full max-w-md mx-auto space-y-4">
+        {(onBackToLanding || subview !== 'LOGIN') && (
+          <div className="flex items-center justify-between gap-2">
+            {subview !== 'LOGIN' ? (
+              <button
+                type="button"
+                onClick={() => openSubview('LOGIN')}
+                className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold text-emerald-400 hover:text-emerald-300 hover:bg-neutral-900 flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Login</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onBackToLanding}
+                className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold text-neutral-400 hover:text-white hover:bg-neutral-900 transition-colors cursor-pointer"
+              >
+                ← Back to Website
+              </button>
+            )}
           </div>
         )}
-        {/* Centered Muso Pos Logo Header */}
+
+        {/* Black & Green Muso Pos + Purestride Investments Branding */}
         <div className="flex flex-col items-center text-center space-y-2 pt-1">
           <MusoPosMark size={56} customLogoUrl={shopProfile.logoDataUrl || undefined} />
           <div>
-            <h1 className="text-[18px] font-extrabold text-white tracking-tight">
+            <h1 className="text-[20px] font-extrabold text-white tracking-tight">
               Muso Pos
             </h1>
-            <p className="text-[12px] text-emerald-400 font-medium">
-              Muso Pos &amp; Stock Manager
+            <p className="text-[12px] text-emerald-400 font-bold tracking-wide uppercase">
+              Purestride Investments
             </p>
             {isShopInitialized && shopProfile.shopName && (
-              <p className="text-[12px] text-neutral-400 mt-0.5 truncate max-w-[280px]">
+              <p className="text-[12px] text-neutral-400 mt-0.5 truncate max-w-[300px]">
                 {shopProfile.shopName}
               </p>
             )}
           </div>
-        </div>
-
-        {/* 4 Compact Tabs fitting cleanly on 360px */}
-        <div className="grid grid-cols-4 gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800">
-          <button
-            type="button"
-            onClick={() => {
-              setTab('NEW_SHOP');
-              setShowForgotPin(false);
-              setBanner(null);
-              clearAuthNotice();
-            }}
-            className={`min-h-[38px] px-1 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
-              tab === 'NEW_SHOP'
-                ? 'bg-emerald-600 text-white'
-                : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            New Shop
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('JOIN_SHOP');
-              setShowForgotPin(false);
-              setBanner(null);
-              clearAuthNotice();
-            }}
-            className={`min-h-[38px] px-1 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
-              tab === 'JOIN_SHOP'
-                ? 'bg-emerald-600 text-white'
-                : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            Join Shop
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('PIN_LOGIN');
-              setShowForgotPin(false);
-              setBanner(null);
-              clearAuthNotice();
-            }}
-            className={`min-h-[38px] px-1 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
-              tab === 'PIN_LOGIN'
-                ? 'bg-emerald-600 text-white'
-                : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            PIN Login
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('RESTORE');
-              setShowForgotPin(false);
-              setBanner(null);
-              clearAuthNotice();
-            }}
-            className={`min-h-[38px] px-1 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
-              tab === 'RESTORE'
-                ? 'bg-emerald-600 text-white'
-                : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            Restore
-          </button>
         </div>
 
         {activeNotice && (
@@ -369,8 +357,209 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
           </div>
         )}
 
-        {/* TAB 1: NEW SHOP */}
-        {tab === 'NEW_SHOP' && (
+        {/* MAIN LOGIN VIEW */}
+        {subview === 'LOGIN' && (
+          <form
+            onSubmit={handlePinLogin}
+            className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3.5 shadow-xl"
+          >
+            {/* 2 Large Selectable Mode Cards: POS Till (Default) | Back Office */}
+            <div className="grid grid-cols-2 gap-2.5" role="radiogroup" aria-label="Login Mode">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={selectedMode === 'pos'}
+                onClick={() => {
+                  setSelectedMode('pos');
+                  setBanner(null);
+                  clearAuthNotice();
+                }}
+                className={`text-left rounded-xl p-3 border-2 transition-all cursor-pointer flex flex-col justify-between gap-2 min-h-[108px] ${
+                  selectedMode === 'pos'
+                    ? 'bg-emerald-950/60 border-emerald-500 text-white shadow-lg shadow-emerald-950/40'
+                    : 'bg-neutral-950 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    className={`w-10 h-10 rounded-lg flex items-center justify-center ${
+                      selectedMode === 'pos'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-neutral-900 text-emerald-400'
+                    }`}
+                  >
+                    <CashRegisterIcon className="w-5 h-5" />
+                  </div>
+                  <span
+                    className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
+                      selectedMode === 'pos' ? 'border-emerald-400' : 'border-neutral-600'
+                    }`}
+                  >
+                    {selectedMode === 'pos' && (
+                      <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                    )}
+                  </span>
+                </div>
+                <div>
+                  <div className="text-[14px] font-extrabold leading-tight">POS Till</div>
+                  <div className="text-[11px] font-semibold text-emerald-400 mt-0.5">
+                    Sell Only
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={selectedMode === 'backoffice'}
+                onClick={() => {
+                  setSelectedMode('backoffice');
+                  setBanner(null);
+                  clearAuthNotice();
+                }}
+                className={`text-left rounded-xl p-3 border-2 transition-all cursor-pointer flex flex-col justify-between gap-2 min-h-[108px] ${
+                  selectedMode === 'backoffice'
+                    ? 'bg-emerald-950/60 border-emerald-500 text-white shadow-lg shadow-emerald-950/40'
+                    : 'bg-neutral-950 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    className={`w-10 h-10 rounded-lg flex items-center justify-center ${
+                      selectedMode === 'backoffice'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-neutral-900 text-emerald-400'
+                    }`}
+                  >
+                    <BarChart3 className="w-5 h-5" />
+                  </div>
+                  <span
+                    className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
+                      selectedMode === 'backoffice' ? 'border-emerald-400' : 'border-neutral-600'
+                    }`}
+                  >
+                    {selectedMode === 'backoffice' && (
+                      <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                    )}
+                  </span>
+                </div>
+                <div>
+                  <div className="text-[14px] font-extrabold leading-tight">Back Office</div>
+                  <div className="text-[11px] font-semibold text-neutral-400 mt-0.5 leading-snug">
+                    Stock, Reports and Settings
+                  </div>
+                </div>
+              </button>
+            </div>
+
+            {staffUsers.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {staffUsers
+                  .filter((u) => u.status === 'ACTIVE')
+                  .slice(0, 4)
+                  .map((u) => (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={() => setLoginPhone(u.phoneOrUsername)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
+                        loginPhone.trim().toLowerCase() === u.phoneOrUsername.trim().toLowerCase()
+                          ? 'bg-emerald-950/70 border-emerald-500 text-emerald-300'
+                          : 'bg-neutral-950 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                      }`}
+                    >
+                      {u.displayName} ({u.initials})
+                    </button>
+                  ))}
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="login-shop-code"
+                className="text-[12px] text-neutral-300 font-semibold block mb-1"
+              >
+                Shop Code
+              </label>
+              <input
+                id="login-shop-code"
+                type="text"
+                required
+                value={loginShopCode}
+                onChange={(e) => {
+                  setLoginShopCode(e.target.value.toUpperCase());
+                  setBanner(null);
+                }}
+                placeholder="e.g. SHOP-4K8M29"
+                className="w-full min-h-[42px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white font-mono uppercase tracking-wider focus:border-emerald-500 focus:outline-hidden"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="login-phone-username"
+                className="text-[12px] text-neutral-300 font-semibold block mb-1"
+              >
+                Phone / Username
+              </label>
+              <input
+                id="login-phone-username"
+                type="text"
+                required
+                value={loginPhone}
+                onChange={(e) => {
+                  setLoginPhone(e.target.value);
+                  setBanner(null);
+                }}
+                placeholder="Enter phone or username"
+                className="w-full min-h-[42px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white font-mono focus:border-emerald-500 focus:outline-hidden"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="login-pin-input"
+                className="text-[12px] text-neutral-300 font-semibold block mb-1"
+              >
+                PIN
+              </label>
+              <div className="relative">
+                <input
+                  id="login-pin-input"
+                  type={showLoginPin ? 'text' : 'password'}
+                  inputMode="numeric"
+                  required
+                  value={loginPin}
+                  onChange={(e) => {
+                    setLoginPin(e.target.value);
+                    setBanner(null);
+                  }}
+                  placeholder="••••"
+                  className="w-full min-h-[42px] bg-neutral-950 border border-neutral-700 rounded-xl pl-3 pr-11 py-2 text-[14px] text-white font-mono tracking-widest focus:border-emerald-500 focus:outline-hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowLoginPin((v) => !v)}
+                  aria-label={showLoginPin ? 'Hide PIN' : 'Show PIN'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 cursor-pointer"
+                >
+                  {showLoginPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              className="w-full min-h-[48px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[15px] font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-lg shadow-emerald-950/50"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>{selectedMode === 'pos' ? 'Login to POS' : 'Login to Back Office'}</span>
+            </button>
+          </form>
+        )}
+
+        {/* NEW SHOP */}
+        {subview === 'NEW_SHOP' && (
           <form
             onSubmit={handleCreateShop}
             className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3"
@@ -476,15 +665,15 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
                 onClick={() => navigateToPublicPage('TERMS')}
                 className="text-emerald-400 hover:underline font-semibold cursor-pointer"
               >
-                Terms
+                Terms of Use
               </button>
               .
             </p>
           </form>
         )}
 
-        {/* TAB 2: JOIN EXISTING SHOP */}
-        {tab === 'JOIN_SHOP' && (
+        {/* JOIN EXISTING SHOP */}
+        {subview === 'JOIN_SHOP' && (
           <form
             onSubmit={handleJoinShop}
             className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3"
@@ -575,313 +764,15 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
                 onClick={() => navigateToPublicPage('TERMS')}
                 className="text-emerald-400 hover:underline font-semibold cursor-pointer"
               >
-                Terms
+                Terms of Use
               </button>
               .
             </p>
           </form>
         )}
 
-        {/* TAB 3: PIN LOGIN + 3-STEP FORGOT PIN */}
-        {tab === 'PIN_LOGIN' && (
-          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
-            {!showForgotPin ? (
-              <form onSubmit={handlePinLogin} className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <LogIn className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <h2 className="text-[14px] font-bold text-white">Staff PIN Login</h2>
-                  </div>
-                </div>
-
-                {staffUsers.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {staffUsers
-                      .filter((u) => u.status === 'ACTIVE')
-                      .slice(0, 4)
-                      .map((u) => (
-                        <button
-                          key={u.id}
-                          type="button"
-                          onClick={() => setLoginPhone(u.phoneOrUsername)}
-                          className={`px-2.5 py-1 rounded-lg text-[12px] font-semibold border cursor-pointer transition-colors ${
-                            loginPhone.trim().toLowerCase() ===
-                            u.phoneOrUsername.trim().toLowerCase()
-                              ? 'bg-emerald-950/70 border-emerald-500 text-emerald-300'
-                              : 'bg-neutral-950 border-neutral-800 text-neutral-300 hover:border-neutral-700'
-                          }`}
-                        >
-                          {u.displayName} ({u.initials})
-                        </button>
-                      ))}
-                  </div>
-                )}
-
-                <div>
-                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
-                    Phone / Username
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={loginPhone}
-                    onChange={(e) => setLoginPhone(e.target.value)}
-                    placeholder="Enter phone or username"
-                    className="w-full min-h-[42px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white font-mono focus:border-emerald-500 focus:outline-hidden"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
-                    PIN
-                  </label>
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    required
-                    value={loginPin}
-                    onChange={(e) => setLoginPin(e.target.value)}
-                    placeholder="••••"
-                    className="w-full min-h-[42px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white font-mono tracking-widest focus:border-emerald-500 focus:outline-hidden"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  className="w-full min-h-[44px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[14px] font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
-                >
-                  <LogIn className="w-4 h-4" />
-                  <span>Login</span>
-                </button>
-
-                <div className="flex items-center justify-between pt-1">
-                  <button
-                    type="button"
-                    onClick={openForgotPinFlow}
-                    className="text-[12px] font-semibold text-emerald-400 hover:text-emerald-300 underline cursor-pointer"
-                  >
-                    Forgot PIN?
-                  </button>
-                  <span className="text-[12px] text-neutral-500">
-                    Offline Ready
-                  </span>
-                </div>
-              </form>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
-                    <h2 className="text-[14px] font-bold text-white">
-                      Forgot PIN · Step {forgotStep} of 3
-                    </h2>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={closeForgotPinFlow}
-                    className="text-[12px] text-neutral-400 hover:text-white cursor-pointer"
-                  >
-                    Back to Login
-                  </button>
-                </div>
-
-                {/* Step Progress Bar */}
-                <div className="grid grid-cols-3 gap-1.5">
-                  <div
-                    className={`h-1.5 rounded-full ${
-                      forgotStep >= 1 ? 'bg-emerald-500' : 'bg-neutral-800'
-                    }`}
-                  />
-                  <div
-                    className={`h-1.5 rounded-full ${
-                      forgotStep >= 2 ? 'bg-emerald-500' : 'bg-neutral-800'
-                    }`}
-                  />
-                  <div
-                    className={`h-1.5 rounded-full ${
-                      forgotStep >= 3 ? 'bg-emerald-500' : 'bg-neutral-800'
-                    }`}
-                  />
-                </div>
-
-                {/* STEP 1: Verify Shop */}
-                {forgotStep === 1 && (
-                  <form onSubmit={handleVerifyShopStep} className="space-y-3">
-                    <p className="text-[12px] text-neutral-400">
-                      Step 1: Verify Shop — enter the exact details used to create your shop.
-                    </p>
-
-                    <div>
-                      <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
-                        Phone Number
-                      </label>
-                      <input
-                        type="tel"
-                        required
-                        value={recPhone}
-                        onChange={(e) => {
-                          setRecPhone(e.target.value);
-                          setBanner(null);
-                        }}
-                        placeholder="Phone used to create shop"
-                        className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white font-mono focus:border-emerald-500 focus:outline-hidden"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
-                        Shop Name
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={recShopName}
-                        onChange={(e) => {
-                          setRecShopName(e.target.value);
-                          setBanner(null);
-                        }}
-                        placeholder="Your shop name"
-                        className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
-                        Admin Name
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={recAdminName}
-                        onChange={(e) => {
-                          setRecAdminName(e.target.value);
-                          setBanner(null);
-                        }}
-                        placeholder="Admin name"
-                        className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      className="w-full min-h-[42px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[14px] font-bold cursor-pointer"
-                    >
-                      Verify My Shop
-                    </button>
-                  </form>
-                )}
-
-                {/* STEP 2: Security Question */}
-                {forgotStep === 2 && (
-                  <form onSubmit={handleVerifySecurityStep} className="space-y-3">
-                    <p className="text-[12px] text-neutral-400">
-                      Step 2: Security Question
-                    </p>
-
-                    <div className="bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2.5 text-[13px] font-bold text-emerald-300">
-                      {recQuestion}
-                    </div>
-
-                    <div>
-                      <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
-                        Answer
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        autoFocus
-                        value={recAnswer}
-                        onChange={(e) => {
-                          setRecAnswer(e.target.value);
-                          setBanner(null);
-                        }}
-                        placeholder="Enter your saved answer"
-                        className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
-                      />
-                    </div>
-
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setForgotStep(1);
-                          setBanner(null);
-                        }}
-                        className="px-3 min-h-[42px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl text-[13px] font-bold cursor-pointer"
-                      >
-                        Back
-                      </button>
-                      <button
-                        type="submit"
-                        className="flex-1 min-h-[42px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[14px] font-bold cursor-pointer"
-                      >
-                        Verify Answer
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                {/* STEP 3: Create New PIN */}
-                {forgotStep === 3 && (
-                  <form onSubmit={handleResetPinStep} className="space-y-3">
-                    <p className="text-[12px] text-neutral-400">
-                      Step 3: Create New PIN (4 digits only)
-                    </p>
-
-                    <div>
-                      <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
-                        New PIN (4 digits)
-                      </label>
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        required
-                        autoFocus
-                        maxLength={4}
-                        value={recNewPin}
-                        onChange={(e) => {
-                          setRecNewPin(e.target.value.replace(/\D/g, '').slice(0, 4));
-                          setBanner(null);
-                        }}
-                        placeholder="••••"
-                        className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white font-mono tracking-widest focus:border-emerald-500 focus:outline-hidden"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
-                        Confirm New PIN
-                      </label>
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        required
-                        maxLength={4}
-                        value={recConfirmPin}
-                        onChange={(e) => {
-                          setRecConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4));
-                          setBanner(null);
-                        }}
-                        placeholder="••••"
-                        className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white font-mono tracking-widest focus:border-emerald-500 focus:outline-hidden"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      className="w-full min-h-[42px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[14px] font-bold cursor-pointer"
-                    >
-                      Reset PIN
-                    </button>
-                  </form>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB 3: RESTORE */}
-        {tab === 'RESTORE' && (
+        {/* RESTORE BACKUP */}
+        {subview === 'RESTORE' && (
           <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
             <div className="flex items-center gap-2">
               <RotateCcw className="w-4 h-4 text-emerald-400" />
@@ -979,7 +870,7 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
                       }
                       if (res.ok) {
                         setAvailableRestoreShops([]);
-                        setTab('PIN_LOGIN');
+                        setSubview('LOGIN');
                       }
                     }}
                     className="w-full min-h-[42px] bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white rounded-xl text-[14px] font-bold cursor-pointer"
@@ -991,10 +882,242 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
             </div>
           </div>
         )}
+
+        {/* FORGOT PIN 3-STEP RECOVERY */}
+        {subview === 'FORGOT_PIN' && (
+          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
+                <h2 className="text-[14px] font-bold text-white">
+                  Forgot PIN · Step {forgotStep} of 3
+                </h2>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              <div className={`h-1.5 rounded-full ${forgotStep >= 1 ? 'bg-emerald-500' : 'bg-neutral-800'}`} />
+              <div className={`h-1.5 rounded-full ${forgotStep >= 2 ? 'bg-emerald-500' : 'bg-neutral-800'}`} />
+              <div className={`h-1.5 rounded-full ${forgotStep >= 3 ? 'bg-emerald-500' : 'bg-neutral-800'}`} />
+            </div>
+
+            {forgotStep === 1 && (
+              <form onSubmit={handleVerifyShopStep} className="space-y-3">
+                <p className="text-[12px] text-neutral-400">
+                  Step 1: Verify Shop — enter the exact details used to create your shop.
+                </p>
+
+                <div>
+                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+                    Phone Number
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={recPhone}
+                    onChange={(e) => {
+                      setRecPhone(e.target.value);
+                      setBanner(null);
+                    }}
+                    placeholder="Phone used to create shop"
+                    className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white font-mono focus:border-emerald-500 focus:outline-hidden"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+                    Shop Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={recShopName}
+                    onChange={(e) => {
+                      setRecShopName(e.target.value);
+                      setBanner(null);
+                    }}
+                    placeholder="Your shop name"
+                    className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+                    Admin Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={recAdminName}
+                    onChange={(e) => {
+                      setRecAdminName(e.target.value);
+                      setBanner(null);
+                    }}
+                    placeholder="Admin name"
+                    className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full min-h-[42px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[14px] font-bold cursor-pointer"
+                >
+                  Verify My Shop
+                </button>
+              </form>
+            )}
+
+            {forgotStep === 2 && (
+              <form onSubmit={handleVerifySecurityStep} className="space-y-3">
+                <p className="text-[12px] text-neutral-400">
+                  Step 2: Security Question
+                </p>
+
+                <div className="bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2.5 text-[13px] font-bold text-emerald-300">
+                  {recQuestion}
+                </div>
+
+                <div>
+                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+                    Answer
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    value={recAnswer}
+                    onChange={(e) => {
+                      setRecAnswer(e.target.value);
+                      setBanner(null);
+                    }}
+                    placeholder="Enter your saved answer"
+                    className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
+                  />
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForgotStep(1);
+                      setBanner(null);
+                    }}
+                    className="px-3 min-h-[42px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl text-[13px] font-bold cursor-pointer"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 min-h-[42px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[14px] font-bold cursor-pointer"
+                  >
+                    Verify Answer
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {forgotStep === 3 && (
+              <form onSubmit={handleResetPinStep} className="space-y-3">
+                <p className="text-[12px] text-neutral-400">
+                  Step 3: Create New PIN (4 digits only)
+                </p>
+
+                <div>
+                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+                    New PIN (4 digits)
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    required
+                    autoFocus
+                    maxLength={4}
+                    value={recNewPin}
+                    onChange={(e) => {
+                      setRecNewPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                      setBanner(null);
+                    }}
+                    placeholder="••••"
+                    className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white font-mono tracking-widest focus:border-emerald-500 focus:outline-hidden"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
+                    Confirm New PIN
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    required
+                    maxLength={4}
+                    value={recConfirmPin}
+                    onChange={(e) => {
+                      setRecConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                      setBanner(null);
+                    }}
+                    placeholder="••••"
+                    className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white font-mono tracking-widest focus:border-emerald-500 focus:outline-hidden"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full min-h-[42px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[14px] font-bold cursor-pointer"
+                >
+                  Reset PIN
+                </button>
+              </form>
+            )}
+          </div>
+        )}
       </div>
 
-      <footer className="text-center pt-4 space-y-1.5">
-        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[12px] font-semibold text-neutral-400">
+      {/* Bottom Text Links: New Shop | Join Shop | Restore | Forgot PIN + Legal Footer */}
+      <footer className="text-center pt-5 space-y-2.5 max-w-md mx-auto w-full">
+        <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[12px] font-semibold text-neutral-400">
+          <button
+            type="button"
+            onClick={() => openSubview('NEW_SHOP')}
+            className={`hover:text-emerald-400 hover:underline cursor-pointer ${
+              subview === 'NEW_SHOP' ? 'text-emerald-400 underline' : ''
+            }`}
+          >
+            New Shop
+          </button>
+          <span className="text-neutral-700" aria-hidden="true">|</span>
+          <button
+            type="button"
+            onClick={() => openSubview('JOIN_SHOP')}
+            className={`hover:text-emerald-400 hover:underline cursor-pointer ${
+              subview === 'JOIN_SHOP' ? 'text-emerald-400 underline' : ''
+            }`}
+          >
+            Join Shop
+          </button>
+          <span className="text-neutral-700" aria-hidden="true">|</span>
+          <button
+            type="button"
+            onClick={() => openSubview('RESTORE')}
+            className={`hover:text-emerald-400 hover:underline cursor-pointer ${
+              subview === 'RESTORE' ? 'text-emerald-400 underline' : ''
+            }`}
+          >
+            Restore
+          </button>
+          <span className="text-neutral-700" aria-hidden="true">|</span>
+          <button
+            type="button"
+            onClick={() => openSubview('FORGOT_PIN')}
+            className={`hover:text-emerald-400 hover:underline cursor-pointer ${
+              subview === 'FORGOT_PIN' ? 'text-emerald-400 underline' : ''
+            }`}
+          >
+            Forgot PIN
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] font-medium text-neutral-500">
           <button
             type="button"
             onClick={() => navigateToPublicPage('PRIVACY_POLICY')}
@@ -1016,11 +1139,14 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
             onClick={() => navigateToPublicPage('TERMS')}
             className="hover:text-emerald-400 hover:underline cursor-pointer"
           >
-            Terms
+            Terms of Use
           </button>
         </div>
+
         <div>
-          <span className="text-[11px] font-semibold text-neutral-600">Muso Pos</span>
+          <span className="text-[11px] font-semibold text-neutral-600">
+            Muso Pos · Purestride Investments
+          </span>
         </div>
       </footer>
     </div>

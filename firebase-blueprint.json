@@ -56,13 +56,15 @@
     },
     "ShopRecord": {
       "title": "ShopRecord",
-      "description": "Retail entity document scoped to a shop workspace and Shop Code.",
+      "description": "Retail entity document scoped to a shop workspace and Shop Code (sales/shifts optionally record tillId & tillName).",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
         "shopId": { "type": "string", "maxLength": 128 },
         "shopCode": { "type": "string", "minLength": 1, "maxLength": 32 },
-        "ownerUid": { "type": "string", "maxLength": 128 }
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "tillId": { "type": "string", "maxLength": 128 },
+        "tillName": { "type": "string", "maxLength": 128 }
       },
       "required": ["id", "shopId", "shopCode", "ownerUid"]
     }
@@ -151,6 +153,14 @@
     "/shops/{shopId}/heldSales/{docId}": {
       "schema": { "$ref": "#/entities/ShopRecord" },
       "description": "Sales held for manual discount approval."
+    },
+    "/shops/{shopId}/commissionSellers/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Outside commission sellers, commission rates, stock holding value, and running balances."
+    },
+    "/shops/{shopId}/commissionDispatches/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Commission stock dispatches, return records, and balancing slips."
     }
   }
 }

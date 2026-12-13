@@ -7,6 +7,7 @@ import {
   ClipboardCheck,
   Clock,
   FileText,
+  Handshake,
   Lock,
   Package,
   PackageCheck,
@@ -27,6 +28,8 @@ import { formatUsd, getTrialDaysLeft, round2 } from '../../utils/packUtils';
 import { computeSummarisedBalanceReport } from '../../utils/balancesReport';
 import { toLocalDateKey } from '../../utils/stockReport';
 import { computeSupplierDebtSummaries } from '../../utils/supplierDebt';
+import { getDispatchOutstandingValueUsd } from '../../utils/commissionUtils';
+import { navigateToAppRoute } from '../../utils/publicRoutes';
 import { DashboardCharts } from './DashboardCharts';
 
 interface DashboardViewProps {
@@ -52,6 +55,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     supplierTransactions,
     shifts,
     activeShift,
+    commissionSellers,
+    commissionDispatches,
     notifications,
     markNotificationRead,
     markAllNotificationsRead,
@@ -102,6 +107,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     )
   );
 
+  const canAccessCommission =
+    activePermissions.canSellPos ||
+    activePermissions.canManageProducts ||
+    activePermissions.canViewReports;
+  const commissionStockOutUsd = round2(
+    commissionDispatches.reduce((sum, d) => sum + getDispatchOutstandingValueUsd(d), 0)
+  );
+  const commissionOwedToShopUsd = round2(
+    commissionSellers.reduce(
+      (sum, s) => sum + (s.balanceOwedUsd < 0 ? Math.abs(s.balanceOwedUsd) : 0),
+      0
+    )
+  );
+  const commissionYouOweUsd = round2(
+    commissionSellers.reduce(
+      (sum, s) => sum + (s.balanceOwedUsd > 0 ? s.balanceOwedUsd : 0),
+      0
+    )
+  );
+
   // SOD / EOD Shift status checks
   const openShift = activeShift || shifts.find((s) => s.status === 'OPEN') || null;
   const hasUnclosedPriorDay = shifts.some((sh) => {
@@ -131,7 +156,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }> = [
     {
       tab: 'POS',
-      label: hasUnclosedPriorDay ? 'Do End of Day to continue' : 'POS Sell',
+      label: hasUnclosedPriorDay ? 'Do End of Day to continue' : 'Open POS Till',
       icon: ShoppingCart,
       allowed: activePermissions.canSellPos,
       accent: !hasUnclosedPriorDay,
@@ -146,6 +171,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       label: 'Clients',
       icon: Users,
       allowed: activePermissions.canManageCustomers || activePermissions.canManageSuppliers,
+    },
+    {
+      tab: 'COMMISSION',
+      label: 'Commission',
+      icon: Handshake,
+      allowed: canAccessCommission,
     },
     { tab: 'STOCKTAKE', label: 'Stocktake', icon: ClipboardCheck, allowed: activePermissions.canDoStockwalk },
     {
@@ -197,7 +228,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={logoutUser}
+            onClick={() => {
+              logoutUser();
+              navigateToAppRoute('LOGIN');
+            }}
             className="h-8 px-2.5 rounded-lg bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 text-[12px] font-semibold text-neutral-300 flex items-center gap-1 shrink-0 cursor-pointer"
           >
             <Lock className="w-3 h-3" />
@@ -368,6 +402,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Commission Sellers Summary Card */}
+      {canAccessCommission && (
+        <button
+          type="button"
+          onClick={() => onNavigate('COMMISSION')}
+          className="w-full text-left bg-neutral-900 hover:bg-neutral-800/80 border border-neutral-800 hover:border-amber-500/40 rounded-xl p-2.5 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-bold text-neutral-300 flex items-center gap-1.5">
+              <Handshake className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>Commission Sellers</span>
+            </span>
+            <span className="text-[11px] font-semibold text-neutral-400">
+              {commissionSellers.length} {commissionSellers.length === 1 ? 'seller' : 'sellers'} &rarr;
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2 mt-2">
+            <div className="bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-1.5">
+              <span className="text-[11px] text-neutral-400 block truncate">Stock Out</span>
+              <span className="text-[16px] font-extrabold font-mono tabular-nums text-amber-400 block truncate">
+                {formatUsd(commissionStockOutUsd)}
+              </span>
+            </div>
+            <div className="bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-1.5">
+              <span className="text-[11px] text-neutral-400 block truncate">Sellers Owe You</span>
+              <span
+                className={`text-[16px] font-extrabold font-mono tabular-nums block truncate ${
+                  commissionOwedToShopUsd > 0 ? 'text-rose-400' : 'text-emerald-400'
+                }`}
+              >
+                {formatUsd(commissionOwedToShopUsd)}
+              </span>
+              {commissionYouOweUsd > 0 && (
+                <span className="text-[10px] font-semibold text-emerald-400 block truncate">
+                  You owe: {formatUsd(commissionYouOweUsd)}
+                </span>
+              )}
+            </div>
+          </div>
+        </button>
+      )}
 
       {/* Compact Quick Actions */}
       <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-2.5 space-y-2">

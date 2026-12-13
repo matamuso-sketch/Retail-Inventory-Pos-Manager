@@ -4,6 +4,8 @@ export type PaymentMethod = 'Cash' | 'EcoCash' | 'Bank Transfer' | 'Card' | 'Cre
 
 export type UserRole = 'ADMIN' | 'MANAGER' | 'CASHIER' | 'STOCK_CLERK';
 
+export type LoginMode = 'pos' | 'backoffice';
+
 export type PlanTier = 'TRIAL' | 'STARTER' | 'GROWTH' | 'PRO';
 
 export type BillingCycle = 'MONTHLY' | 'YEARLY';
@@ -22,6 +24,7 @@ export type AppTab =
   | 'STOCKWALK'
   | 'SHIFTS'
   | 'EXPENSES'
+  | 'COMMISSION'
   | 'REPORTS'
   | 'SYNC'
   | 'SETTINGS';
@@ -240,6 +243,7 @@ export interface Product {
   supplierId: string;
   baseUnit?: UomUnitType;
   sellingUnits?: ProductSellingUnit[];
+  photoDataUrl?: string;
   createdAt: string;
   updatedAt: string;
   updatedBy: string;
@@ -299,7 +303,31 @@ export interface Sale {
   note?: string;
   noteEditedBy?: string;
   noteEditedAt?: string;
+  shopId?: string;
+  tillId?: string;
+  tillName?: string;
   shiftId: string;
+  createdAt: string;
+}
+
+export interface PosHeldCart {
+  id: string;
+  tillId?: string;
+  tillName?: string;
+  cashierId: string;
+  cashierName: string;
+  customerId: string;
+  customerName: string;
+  items: Array<{
+    productId: string;
+    selectedUnitId: string;
+    displayQty: number;
+    manualDiscountType: 'AMOUNT' | 'PERCENT';
+    manualDiscountInput: string;
+  }>;
+  cartDiscountType: 'AMOUNT' | 'PERCENT';
+  cartDiscountInput: string;
+  note: string;
   createdAt: string;
 }
 
@@ -642,6 +670,9 @@ export interface ProductionVarianceRecord {
 
 export interface ShiftSession {
   id: string;
+  shopId?: string;
+  tillId?: string;
+  tillName?: string;
   businessDate?: string;
   cashierId: string;
   cashierName: string;
@@ -747,11 +778,116 @@ export interface PendingSyncItem {
     | 'RECIPE'
     | 'PRODUCTION'
     | 'VARIANCE'
+    | 'COMMISSION_SELLER'
+    | 'COMMISSION_DISPATCH'
     | 'USER'
     | 'SHOP';
   entityId: string;
   action: 'UPSERT' | 'DELETE';
   summary: string;
+  updatedAt: string;
+}
+
+export interface CommissionAccountSettlement {
+  id: string;
+  sellerId: string;
+  direction: 'SELLER_PAID_SHOP' | 'SHOP_PAID_SELLER';
+  amountUsd: number;
+  method: 'Cash' | 'EcoCash';
+  note?: string;
+  recordedBy: string;
+  createdAt: string;
+}
+
+export interface CommissionSeller {
+  id: string;
+  name: string;
+  phone: string;
+  commissionPct: number;
+  balanceOwedUsd: number; // Negative = seller owes shop; Positive = shop owes seller
+  stockHoldingValueUsd: number;
+  notes?: string;
+  settlements?: CommissionAccountSettlement[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CommissionDispatchLine {
+  productId: string;
+  productName: string;
+  unitName: UomUnitType;
+  conversionFactor: number;
+  qtyDispatched: number;
+  qtyUnitsDispatched: number;
+  qtyReturned: number;
+  qtyReturnedUnits: number;
+  qtySold: number;
+  qtySoldUnits: number;
+  sellingPriceAtDispatch: number;
+  unitCostAtDispatch: number;
+  lineTotalUsd: number;
+}
+
+export interface CommissionBalanceItemSnapshot {
+  productId: string;
+  productName: string;
+  unitName: UomUnitType;
+  dispatchedQty: number;
+  returnedQty: number;
+  soldQty: number;
+  sellingPrice: number;
+  soldValueUsd: number;
+}
+
+export interface CommissionDispatchBalanceRecord {
+  id: string;
+  dispatchId: string;
+  dispatchNumber: string;
+  sellerId: string;
+  sellerName: string;
+  sellerPhone: string;
+  balancedAt: string;
+  balancedBy: string;
+  balancedById: string;
+  isPartial: boolean;
+  items: CommissionBalanceItemSnapshot[];
+  totalDispatchedValueUsd: number;
+  totalReturnedValueUsd: number;
+  totalSoldValueUsd: number;
+  cashReceivedUsd: number;
+  ecocashReceivedUsd: number;
+  totalReceivedUsd: number;
+  shortageUsd: number;
+  overpaymentUsd: number;
+  shortageForgiven: boolean;
+  forgivenByAdminName?: string;
+  commissionPct: number;
+  commissionEarnedUsd: number;
+  previousBalanceUsd: number;
+  netPayUsd: number;
+  paidToSellerNowUsd: number;
+  balanceAfterUsd: number;
+  linkedSaleId?: string;
+  note?: string;
+}
+
+export type CommissionDispatchStatus = 'OPEN' | 'PARTIALLY_RETURNED' | 'CLOSED';
+
+export interface CommissionDispatch {
+  id: string;
+  dispatchNumber: string;
+  sellerId: string;
+  sellerName: string;
+  sellerPhone: string;
+  commissionPct: number;
+  items: CommissionDispatchLine[];
+  totalQty: number;
+  totalValueUsd: number;
+  status: CommissionDispatchStatus;
+  balances: CommissionDispatchBalanceRecord[];
+  issuedBy: string;
+  issuedById: string;
+  createdAt: string;
   updatedAt: string;
 }
 
@@ -772,6 +908,9 @@ export interface SubscriptionState {
   upgradedAt: string;
   testingUnlocked?: boolean;
   googlePlayProductId?: string;
+  specialCode?: string;
+  specialCodeDays?: number;
+  specialCodeExpiresAt?: string;
 }
 
 export interface PlanDefinition {
