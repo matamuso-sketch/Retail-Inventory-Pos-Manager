@@ -38,6 +38,7 @@ jobs:
           npx cap add android
           npx capacitor-assets generate --android --iconBackgroundColor '#00A651' --splashBackgroundColor '#00A651'
           node scripts/setup-android-branding.mjs
+          cp scripts/debug.keystore android/app/debug.keystore || true
           npx cap sync android
       - name: Build APK
         run: |

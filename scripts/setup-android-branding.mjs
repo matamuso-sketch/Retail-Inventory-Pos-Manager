@@ -6,8 +6,8 @@ const manifestPath = path.resolve('android/app/src/main/AndroidManifest.xml');
 const appGradlePath = path.resolve('android/app/build.gradle');
 const javaSrcRoot = path.resolve('android/app/src/main/java');
 
-const APP_VERSION_NAME = '1.5';
-const APP_VERSION_CODE = 15;
+const APP_VERSION_NAME = '1.6';
+const APP_VERSION_CODE = 16;
 
 function ensureDir(dirPath) {
   fs.mkdirSync(dirPath, { recursive: true });
@@ -27,7 +27,7 @@ function findMainActivity(dir) {
   return null;
 }
 
-// 1. Ensure AndroidManifest.xml declares launcher icon, roundIcon, and INTERNET permission
+// 1. Ensure AndroidManifest.xml declares launcher icon, roundIcon, permissions, and Samsung A02 compatibility flags
 if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf8');
   if (!manifest.includes('android:icon=')) {
@@ -45,6 +45,42 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace(
       /android:roundIcon="[^"]*"/,
       'android:roundIcon="@mipmap/ic_launcher_round"'
+    );
+  }
+
+  // Samsung Galaxy A02 & Android 10/11 Go compatibility: force extraction of native libraries (.so)
+  if (!manifest.includes('android:extractNativeLibs=')) {
+    manifest = manifest.replace(
+      '<application',
+      '<application\n        android:extractNativeLibs="true"'
+    );
+  } else {
+    manifest = manifest.replace(
+      /android:extractNativeLibs="[^"]*"/,
+      'android:extractNativeLibs="true"'
+    );
+  }
+
+  // Prevent OOM during APK unpack/run on budget 2GB/3GB RAM devices like Galaxy A02
+  if (!manifest.includes('android:largeHeap=')) {
+    manifest = manifest.replace(
+      '<application',
+      '<application\n        android:largeHeap="true"'
+    );
+  }
+
+  // Support file storage on Android 10 (Galaxy A02 base OS)
+  if (!manifest.includes('android:requestLegacyExternalStorage=')) {
+    manifest = manifest.replace(
+      '<application',
+      '<application\n        android:requestLegacyExternalStorage="true"'
+    );
+  }
+
+  if (!manifest.includes('android:usesCleartextTraffic=')) {
+    manifest = manifest.replace(
+      '<application',
+      '<application\n        android:usesCleartextTraffic="true"'
     );
   }
 
@@ -194,13 +230,49 @@ const v31StylesXml = isSplashThemeParent
 `;
 fs.writeFileSync(path.join(valuesV31Dir, 'styles.xml'), v31StylesXml, 'utf8');
 
-// 6. Keep Android versionCode and versionName cleanly synced
+// 6. Ensure persistent signing keystore, v1/v2 signatures, and 32-bit (armeabi-v7a) ABI support for devices like Samsung Galaxy A02
+const keystoreSrc = path.resolve('scripts/debug.keystore');
+const keystoreDest = path.resolve('android/app/debug.keystore');
+if (fs.existsSync(keystoreSrc)) {
+  fs.copyFileSync(keystoreSrc, keystoreDest);
+}
+
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
   gradle = gradle
     .replace(/versionCode\s+\d+/, `versionCode ${APP_VERSION_CODE}`)
     .replace(/versionName\s+"[^"]*"/, `versionName "${APP_VERSION_NAME}"`);
+
+  // Explicitly support 32-bit (armeabi-v7a) alongside 64-bit for Samsung Galaxy A02 MT6739
+  if (!gradle.includes('abiFilters')) {
+    gradle = gradle.replace(
+      /(versionName\s+"[^"]*")/,
+      `$1\n        ndk {\n            abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'\n        }`
+    );
+  }
+
+  // Configure deterministic signing so updates don't fail with "App not installed" (INSTALL_FAILED_UPDATE_INCOMPATIBLE)
+  if (!gradle.includes('signingConfigs') && fs.existsSync(keystoreDest)) {
+    gradle = gradle.replace(
+      /(android\s*\{)/,
+      `$1\n    signingConfigs {\n        debug {\n            storeFile file('debug.keystore')\n            storePassword 'android'\n            keyAlias 'androiddebugkey'\n            keyPassword 'android'\n            v1SigningEnabled true\n            v2SigningEnabled true\n        }\n    }`
+    );
+    if (gradle.includes('buildTypes {') && gradle.includes('debug {')) {
+      gradle = gradle.replace(
+        /(buildTypes\s*\{[\s\S]*?debug\s*\{)/,
+        `$1\n            signingConfig signingConfigs.debug`
+      );
+    }
+  }
+
   fs.writeFileSync(appGradlePath, gradle, 'utf8');
+}
+
+const variablesGradlePath = path.resolve('android/variables.gradle');
+if (fs.existsSync(variablesGradlePath)) {
+  let varGradle = fs.readFileSync(variablesGradlePath, 'utf8');
+  varGradle = varGradle.replace(/minSdkVersion\s*=\s*\d+/, 'minSdkVersion = 22');
+  fs.writeFileSync(variablesGradlePath, varGradle, 'utf8');
 }
 
 // 7. Keep MainActivity clean with persistent WebView DOM storage enabled for offline localStorage
