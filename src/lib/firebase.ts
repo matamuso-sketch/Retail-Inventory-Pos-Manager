@@ -27,6 +27,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   AppNotification,
+  BalanceAdjustmentRecord,
   CommissionDispatch,
   CommissionSeller,
   Customer,
@@ -155,14 +156,9 @@ function randomFromAlphabet(alphabet: string, length: number): string {
   return out.join('');
 }
 
-export function generateShopCode(shopName: string): string {
-  const alpha = shopName
-    .toUpperCase()
-    .replace(/[^A-Z]/g, '')
-    .slice(0, 4);
-  const prefix = (alpha + 'SHOP').slice(0, 4);
+export function generateShopCode(_shopName?: string): string {
   const token = randomFromAlphabet('23456789ABCDEFGHJKLMNPQRSTUVWXYZ', 6);
-  return `${prefix}-${token}`;
+  return `MUSO-${token}`;
 }
 
 export function generateShopId(shopName: string): string {
@@ -279,6 +275,7 @@ export interface RetailCloudPayload {
   productionVariances?: ProductionVarianceRecord[];
   commissionSellers?: CommissionSeller[];
   commissionDispatches?: CommissionDispatch[];
+  balanceAdjustments?: BalanceAdjustmentRecord[];
   notifications?: AppNotification[];
 }
 
@@ -600,6 +597,10 @@ export function mergeWithConflictResolution(
       remote.commissionDispatches || [],
       deletedCommissionDispatchIds
     ).sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime()),
+    balanceAdjustments: mergeByLatestUpdatedAt(
+      local.balanceAdjustments || [],
+      remote.balanceAdjustments || []
+    ).sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime()),
     notifications: mergeNotifications(local.notifications || [], remote.notifications || []),
   };
 
@@ -684,6 +685,12 @@ export async function syncShopToCloud(
         openingBankUsd: Number(payload.shopProfile.openingBankUsd ?? 0),
         openingMobileMoneyUsd: Number(payload.shopProfile.openingMobileMoneyUsd ?? 0),
         drawingsUsd: Number(payload.shopProfile.drawingsUsd ?? 0),
+        openingBalancesLocked: Boolean(payload.shopProfile.openingBalancesLocked),
+        openingBalancesLockedBy: (payload.shopProfile.openingBalancesLockedBy || '').slice(0, 140),
+        openingBalancesLockedByRole: payload.shopProfile.openingBalancesLockedByRole || '',
+        openingBalancesLockedAt: (payload.shopProfile.openingBalancesLockedAt || '').slice(0, 64),
+        openingBalancesUnlockedAt: (payload.shopProfile.openingBalancesUnlockedAt || '').slice(0, 64),
+        openingBalancesUnlockedBy: (payload.shopProfile.openingBalancesUnlockedBy || '').slice(0, 140),
         allowNegativeStock: Boolean(payload.shopProfile.allowNegativeStock),
         visibleReports: Array.isArray(payload.shopProfile.visibleReports)
           ? payload.shopProfile.visibleReports
@@ -777,6 +784,7 @@ export async function syncShopToCloud(
     pushCollection('expenseCodes', payload.expenseCodes || []);
     pushCollection('commissionSellers', payload.commissionSellers || []);
     pushCollection('commissionDispatches', payload.commissionDispatches || []);
+    pushCollection('balanceAdjustments', payload.balanceAdjustments || []);
 
     deletions.forEach((d) => {
       ops.push({
@@ -927,6 +935,7 @@ export async function pullShopFromCloud(
       expenseCodes,
       commissionSellers,
       commissionDispatches,
+      balanceAdjustments,
     ] = await Promise.all([
       querySubCollectionByShopCode<StaffUser>(safeShopId, 'staff', activeCode, allowLegacyUnstamped),
       querySubCollectionByShopCode<Department>(safeShopId, 'departments', activeCode, allowLegacyUnstamped),
@@ -948,6 +957,7 @@ export async function pullShopFromCloud(
       querySubCollectionByShopCode<ExpenseCode>(safeShopId, 'expenseCodes', activeCode, allowLegacyUnstamped),
       querySubCollectionByShopCode<CommissionSeller>(safeShopId, 'commissionSellers', activeCode, allowLegacyUnstamped),
       querySubCollectionByShopCode<CommissionDispatch>(safeShopId, 'commissionDispatches', activeCode, allowLegacyUnstamped),
+      querySubCollectionByShopCode<BalanceAdjustmentRecord>(safeShopId, 'balanceAdjustments', activeCode, allowLegacyUnstamped),
     ]);
 
     const now = new Date();
@@ -977,6 +987,12 @@ export async function pullShopFromCloud(
         openingBankUsd: Number(rootData.openingBankUsd ?? 0),
         openingMobileMoneyUsd: Number(rootData.openingMobileMoneyUsd ?? 0),
         drawingsUsd: Number(rootData.drawingsUsd ?? 0),
+        openingBalancesLocked: Boolean(rootData.openingBalancesLocked),
+        openingBalancesLockedBy: rootData.openingBalancesLockedBy || '',
+        openingBalancesLockedByRole: rootData.openingBalancesLockedByRole || undefined,
+        openingBalancesLockedAt: rootData.openingBalancesLockedAt || '',
+        openingBalancesUnlockedAt: rootData.openingBalancesUnlockedAt || '',
+        openingBalancesUnlockedBy: rootData.openingBalancesUnlockedBy || '',
         allowNegativeStock: Boolean(rootData.allowNegativeStock),
         visibleReports: Array.isArray(rootData.visibleReports)
           ? rootData.visibleReports.filter((r): r is string => typeof r === 'string')
@@ -1022,6 +1038,7 @@ export async function pullShopFromCloud(
         : [],
       commissionSellers,
       commissionDispatches,
+      balanceAdjustments,
       notifications: Array.isArray(rootData.notifications)
         ? (rootData.notifications as AppNotification[])
         : [],
@@ -1041,7 +1058,7 @@ export async function joinShopByCodeAndPin(
   }
   const code = normalizeShopCode(rawCode);
   if (!code) {
-    return { ok: false, error: 'Enter a valid Shop Code (e.g. SHOP-4K8M29).' };
+    return { ok: false, error: 'Enter a valid Shop Code (e.g. MUSO-RJR3TN).' };
   }
   const invitePath = `shopInvites/${code}`;
   try {
@@ -1152,6 +1169,7 @@ export function subscribeToShopRealtime(
     watchCol('expenseCodes'),
     watchCol('commissionSellers'),
     watchCol('commissionDispatches'),
+    watchCol('balanceAdjustments'),
   ];
 
   return () => {

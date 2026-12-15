@@ -37,7 +37,7 @@ service cloud.firestore {
         'suppliers', 'supplierTxs', 'purchaseOrders', 'grns',
         'stockwalks', 'stockAdjustments', 'shifts', 'expenses', 'expenseCodes',
         'departments', 'promotions', 'quotations', 'heldSales',
-        'commissionSellers', 'commissionDispatches'
+        'commissionSellers', 'commissionDispatches', 'balanceAdjustments'
       ];
     }
 
@@ -142,7 +142,7 @@ service cloud.firestore {
           canAccessShop(shopId);
         allow list: if isValidId(shopId) && isAllowedSubCol(subCol) &&
           canAccessShop(shopId);
-        allow create, update: if isValidId(shopId) && isValidId(docId) && isAllowedSubCol(subCol) &&
+        allow create: if isValidId(shopId) && isValidId(docId) && isAllowedSubCol(subCol) &&
           canAccessShop(shopId) &&
           isValidId(request.resource.data.id) &&
           request.resource.data.id == docId &&
@@ -151,7 +151,25 @@ service cloud.firestore {
           request.resource.data.shopCode.size() >= 1 &&
           request.resource.data.shopCode.size() <= 32 &&
           request.resource.data.shopCode == get(/databases/$(database)/documents/shops/$(shopId)).data.shopCode;
+        allow update: if isValidId(shopId) && isValidId(docId) && isAllowedSubCol(subCol) &&
+          canAccessShop(shopId) &&
+          isValidId(request.resource.data.id) &&
+          request.resource.data.id == docId &&
+          request.resource.data.shopId == shopId &&
+          request.resource.data.shopCode is string &&
+          request.resource.data.shopCode.size() >= 1 &&
+          request.resource.data.shopCode.size() <= 32 &&
+          request.resource.data.shopCode == get(/databases/$(database)/documents/shops/$(shopId)).data.shopCode &&
+          (subCol != 'balanceAdjustments' || (
+            request.resource.data.adjustmentNumber == resource.data.adjustmentNumber &&
+            request.resource.data.amountUsd == resource.data.amountUsd &&
+            request.resource.data.note == resource.data.note &&
+            request.resource.data.doneById == resource.data.doneById &&
+            request.resource.data.account == resource.data.account &&
+            request.resource.data.direction == resource.data.direction
+          ));
         allow delete: if isValidId(shopId) && isValidId(docId) && isAllowedSubCol(subCol) &&
+          subCol != 'balanceAdjustments' &&
           canAccessShop(shopId) &&
           (!(subCol in ['staff', 'sales', 'grns', 'shifts']) || isShopOwner(shopId));
       }

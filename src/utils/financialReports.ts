@@ -1,4 +1,5 @@
 import {
+  BalanceAdjustmentRecord,
   Customer,
   CustomerTransaction,
   Department,
@@ -210,23 +211,45 @@ export function computePnlReport({
   };
 }
 
+export interface BalanceChannelBreakdown {
+  opening: number;
+  salesReceipts: number;
+  customerPayments: number;
+  adjustmentsIn: number;
+  increases: number;
+  supplierPayments: number;
+  expensesPaid: number;
+  drawingsOut: number;
+  adjustmentsOut: number;
+  decreases: number;
+  closing: number;
+}
+
 export interface BalanceSheetData {
   asAtDate: string;
   // Assets
   cashOnHand: number;
   bankBalance: number;
   mobileMoneyBalance: number;
+  cashBreakdown: BalanceChannelBreakdown;
+  bankBreakdown: BalanceChannelBreakdown;
+  mobileBreakdown: BalanceChannelBreakdown;
   stockAtCost: number;
   customerBalances: number;
   totalAssets: number;
   // Liabilities
   supplierBalances: number;
   unpaidExpensesAccruals: number;
+  loansPayable: number;
   totalLiabilities: number;
   // Equity
   openingCapital: number;
+  capitalInjections: number;
+  openingDrawings: number;
+  adjustmentDrawings: number;
   netProfitForPeriod: number;
   drawings: number;
+  closingCapital: number;
   totalEquity: number;
   // Check
   totalLiabilitiesAndEquity: number;
@@ -260,6 +283,7 @@ export function computeBalanceSheetReport({
   departments,
   expenses,
   shopProfile,
+  balanceAdjustments = [],
 }: {
   asAtDate: string;
   products: Product[];
@@ -274,28 +298,40 @@ export function computeBalanceSheetReport({
   departments: Department[];
   expenses: ExpenseRecord[];
   shopProfile: ShopProfile;
+  balanceAdjustments?: BalanceAdjustmentRecord[];
 }): BalanceSheetData {
   const toKey = asAtDate || getTodayLocalDateKey();
 
-  let cash = Number(shopProfile.openingCashUsd ?? 0);
-  let bank = Number(shopProfile.openingBankUsd ?? 0);
-  let mobile = Number(shopProfile.openingMobileMoneyUsd ?? 0);
+  const makeEmptyChannel = (opening: number): BalanceChannelBreakdown => ({
+    opening: round2(opening),
+    salesReceipts: 0,
+    customerPayments: 0,
+    adjustmentsIn: 0,
+    increases: 0,
+    supplierPayments: 0,
+    expensesPaid: 0,
+    drawingsOut: 0,
+    adjustmentsOut: 0,
+    decreases: 0,
+    closing: round2(opening),
+  });
 
-  const addToChannel = (ch: 'CASH' | 'BANK' | 'MOBILE', delta: number) => {
-    if (ch === 'BANK') bank += delta;
-    else if (ch === 'MOBILE') mobile += delta;
-    else cash += delta;
-  };
+  const cashBd = makeEmptyChannel(Number(shopProfile.openingCashUsd ?? 0));
+  const bankBd = makeEmptyChannel(Number(shopProfile.openingBankUsd ?? 0));
+  const mobileBd = makeEmptyChannel(Number(shopProfile.openingMobileMoneyUsd ?? 0));
+
+  const getBd = (ch: 'CASH' | 'BANK' | 'MOBILE') =>
+    ch === 'BANK' ? bankBd : ch === 'MOBILE' ? mobileBd : cashBd;
 
   // 1. Sales tender cashflows up to asAtDate
   sales.forEach((sale) => {
     if (toLocalDateKey(sale.createdAt) > toKey) return;
     sale.tenders.forEach((t) => {
       if (t.method === 'Credit') return;
-      addToChannel(classifyChannel(t.method), Number(t.amountUsd) || 0);
+      getBd(classifyChannel(t.method)).salesReceipts += Number(t.amountUsd) || 0;
     });
     if ((sale.changeUsd || 0) > 0) {
-      cash -= Number(sale.changeUsd) || 0;
+      cashBd.salesReceipts -= Number(sale.changeUsd) || 0;
     }
   });
 
@@ -303,7 +339,7 @@ export function computeBalanceSheetReport({
   customerTransactions.forEach((tx) => {
     if (toLocalDateKey(tx.createdAt) > toKey) return;
     if (tx.type === 'DEBT_PAYMENT' || tx.type === 'DEPOSIT_TOPUP') {
-      addToChannel(classifyChannel(tx.method), Number(tx.amountUsd) || 0);
+      getBd(classifyChannel(tx.method)).customerPayments += Number(tx.amountUsd) || 0;
     }
   });
 
@@ -311,7 +347,8 @@ export function computeBalanceSheetReport({
   grns.forEach((g) => {
     if (toLocalDateKey(g.createdAt) > toKey) return;
     if ((g.paidUsd || 0) > 0) {
-      addToChannel(classifyChannel('Cash', g.paymentReference), -(Number(g.paidUsd) || 0));
+      getBd(classifyChannel('Cash', g.paymentReference)).supplierPayments +=
+        Number(g.paidUsd) || 0;
     }
   });
 
@@ -319,7 +356,7 @@ export function computeBalanceSheetReport({
   supplierTransactions.forEach((tx) => {
     if (toLocalDateKey(tx.createdAt) > toKey) return;
     if (tx.type === 'DEBT_PAYMENT') {
-      addToChannel(classifyChannel(tx.method), -(Number(tx.amountUsd) || 0));
+      getBd(classifyChannel(tx.method)).supplierPayments += Number(tx.amountUsd) || 0;
     }
   });
 
@@ -332,14 +369,81 @@ export function computeBalanceSheetReport({
     if (exp.isPaid === false) {
       unpaidExpensesAccruals += amt;
     } else {
-      addToChannel(classifyChannel(exp.paymentMethod), -amt);
+      getBd(classifyChannel(exp.paymentMethod)).expensesPaid += amt;
     }
   });
 
-  const cashOnHand = round2(cash);
-  const bankBalance = round2(bank);
-  const mobileMoneyBalance = round2(mobile);
+  // 5b. Approved Balance Adjustments & Reversals up to asAtDate
+  let capitalDelta = 0;
+  let drawingsDelta = 0;
+  let loansDelta = 0;
+
+  balanceAdjustments.forEach((adj) => {
+    if (adj.approvalStatus !== 'APPROVED') return;
+    if (adj.eventType !== 'ADJUSTMENT' && adj.eventType !== 'REVERSAL') return;
+    const effKey = adj.effectiveDate || toLocalDateKey(adj.createdAt);
+    if (effKey > toKey) return;
+
+    (adj.legs || []).forEach((leg) => {
+      const amt = Number(leg.amountUsd) || 0;
+      if (amt <= 0) return;
+
+      if (leg.account === 'CASH' || leg.account === 'BANK' || leg.account === 'MOBILE') {
+        const bd = getBd(leg.account);
+        if (leg.direction === 'INCREASE') {
+          bd.adjustmentsIn += amt;
+        } else {
+          if (adj.reasonCategory === 'Owner Drawings' && adj.eventType === 'ADJUSTMENT') {
+            bd.drawingsOut += amt;
+          } else {
+            bd.adjustmentsOut += amt;
+          }
+        }
+      } else if (leg.account === 'CAPITAL') {
+        capitalDelta += leg.direction === 'INCREASE' ? amt : -amt;
+      } else if (leg.account === 'DRAWINGS') {
+        drawingsDelta += leg.direction === 'INCREASE' ? amt : -amt;
+      } else if (leg.account === 'LOANS_PAYABLE') {
+        loansDelta += leg.direction === 'INCREASE' ? amt : -amt;
+      }
+    });
+  });
+
+  const finalizeChannel = (bd: BalanceChannelBreakdown): BalanceChannelBreakdown => {
+    const salesReceipts = round2(bd.salesReceipts);
+    const customerPayments = round2(bd.customerPayments);
+    const adjustmentsIn = round2(bd.adjustmentsIn);
+    const increases = round2(salesReceipts + customerPayments + adjustmentsIn);
+    const supplierPayments = round2(bd.supplierPayments);
+    const expensesPaid = round2(bd.expensesPaid);
+    const drawingsOut = round2(bd.drawingsOut);
+    const adjustmentsOut = round2(bd.adjustmentsOut);
+    const decreases = round2(supplierPayments + expensesPaid + drawingsOut + adjustmentsOut);
+    const closing = round2(bd.opening + increases - decreases);
+    return {
+      opening: round2(bd.opening),
+      salesReceipts,
+      customerPayments,
+      adjustmentsIn,
+      increases,
+      supplierPayments,
+      expensesPaid,
+      drawingsOut,
+      adjustmentsOut,
+      decreases,
+      closing,
+    };
+  };
+
+  const cashBreakdown = finalizeChannel(cashBd);
+  const bankBreakdown = finalizeChannel(bankBd);
+  const mobileBreakdown = finalizeChannel(mobileBd);
+
+  const cashOnHand = cashBreakdown.closing;
+  const bankBalance = bankBreakdown.closing;
+  const mobileMoneyBalance = mobileBreakdown.closing;
   unpaidExpensesAccruals = round2(unpaidExpensesAccruals);
+  const loansPayable = round2(loansDelta);
 
   // 6. Closing Stock at Cost as at toKey
   const stockReport = computeStockReport({
@@ -388,7 +492,7 @@ export function computeBalanceSheetReport({
     suppSummary.rows.reduce((sum, r) => sum + Math.max(0, r.closingBalance), 0)
   );
 
-  // 9. Equity: Opening Capital + Net Profit (from P&L up to toKey) - Drawings
+  // 9. Equity: Opening Capital + Capital Injections - Drawings + Net Profit = Closing Capital
   const pnlUpToDate = computePnlReport({
     sales,
     expenses,
@@ -398,14 +502,22 @@ export function computeBalanceSheetReport({
     departmentFilter: 'ALL',
   });
   const openingCapital = round2(Number(shopProfile.openingCapitalUsd ?? 0));
+  const capitalInjections = round2(capitalDelta);
+  const openingDrawings = round2(Number(shopProfile.drawingsUsd ?? 0));
+  const adjustmentDrawings = round2(drawingsDelta);
+  const drawings = round2(openingDrawings + adjustmentDrawings);
   const netProfitForPeriod = pnlUpToDate.netProfitBeforeTax;
-  const drawings = round2(Number(shopProfile.drawingsUsd ?? 0));
+  const closingCapital = round2(
+    openingCapital + capitalInjections - drawings + netProfitForPeriod
+  );
 
   const totalAssets = round2(
     cashOnHand + bankBalance + mobileMoneyBalance + stockAtCost + customerBalances
   );
-  const totalLiabilities = round2(supplierBalances + unpaidExpensesAccruals);
-  const totalEquity = round2(openingCapital + netProfitForPeriod - drawings);
+  const totalLiabilities = round2(
+    supplierBalances + unpaidExpensesAccruals + loansPayable
+  );
+  const totalEquity = closingCapital;
   const totalLiabilitiesAndEquity = round2(totalLiabilities + totalEquity);
   const difference = round2(totalAssets - totalLiabilitiesAndEquity);
   const isBalanced = Math.abs(difference) < 0.01;
@@ -415,15 +527,23 @@ export function computeBalanceSheetReport({
     cashOnHand,
     bankBalance,
     mobileMoneyBalance,
+    cashBreakdown,
+    bankBreakdown,
+    mobileBreakdown,
     stockAtCost,
     customerBalances,
     totalAssets,
     supplierBalances,
     unpaidExpensesAccruals,
+    loansPayable,
     totalLiabilities,
     openingCapital,
+    capitalInjections,
+    openingDrawings,
+    adjustmentDrawings,
     netProfitForPeriod,
     drawings,
+    closingCapital,
     totalEquity,
     totalLiabilitiesAndEquity,
     difference,

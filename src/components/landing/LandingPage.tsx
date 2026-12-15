@@ -2,20 +2,21 @@ import React, { useState } from 'react';
 import {
   ArrowRight,
   BarChart3,
+  Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
+  KeyRound,
   MapPin,
   Menu,
   MessageCircle,
   PackageCheck,
   Plus,
-  Send,
   Smartphone,
   Trash2,
-  Wallet,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -42,47 +43,174 @@ const WHATSAPP_DISPLAY = '+263 71 910 9755';
 const SUPPORT_EMAIL = 'matamuso@gmail.com';
 const ZIG_RATE = 27.5;
 
+const BUSINESS_CHIPS = [
+  'Shops',
+  'Tuckshops',
+  'Butcheries',
+  'Hardware',
+  'Salons',
+  'Vendors',
+];
+
+const CONTACT_BUSINESS_TYPES = [
+  'Shop',
+  'Tuckshop',
+  'Butchery',
+  'Hardware',
+  'Salon',
+  'Vendor',
+];
+
 const DEMO_POS_CATALOG: DemoPosItem[] = [
   { id: 'oil', name: 'Cooking Oil 2L', priceUsd: 3.5 },
   { id: 'mazoe', name: 'Mazoe Orange 2L', priceUsd: 3.0 },
   { id: 'mealie', name: 'Roller Meal 10kg', priceUsd: 6.5 },
-  { id: 'braids', name: 'Salon Braiding', priceUsd: 10.0 },
+  { id: 'bread', name: 'Bread Loaf', priceUsd: 1.0 },
 ];
 
-function buildWhatsAppUrl(message: string): string {
+export function buildWhatsAppUrl(message: string): string {
   return `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(message)}`;
+}
+
+export function formatContactWhatsAppMessage(fields: {
+  shopName: string;
+  businessType: string;
+  whatsappPhone: string;
+  message: string;
+}): string {
+  const lines = [
+    'Hello Muso Pos, I want setup help.',
+    `Shop Name: ${fields.shopName.trim()}`,
+    `Business Type: ${fields.businessType.trim()}`,
+    `My WhatsApp: ${fields.whatsappPhone.trim()}`,
+  ];
+  if (fields.message.trim()) {
+    lines.push(`Message: ${fields.message.trim()}`);
+  } else {
+    lines.push('Message: Please help me set up Muso Pos.');
+  }
+  return lines.join('\n');
+}
+
+function openExternalWhatsAppUrl(url: string) {
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
 }
 
 const FEATURES = [
   {
     icon: WifiOff,
     title: 'Sell Offline',
-    description: 'No data needed, works during load-shedding.',
-  },
-  {
-    icon: Wallet,
-    title: 'EcoCash & Cash & Card',
-    description: 'Accept all payments in USD or ZiG on one screen.',
+    description: 'No data bundle needed. Sell fast even when network drops.',
   },
   {
     icon: PackageCheck,
     title: 'Stock Tracking',
-    description: 'Know what is finished before shelves go empty.',
+    description: 'Track units, packs, and kg stock before shelves go empty.',
   },
   {
     icon: MessageCircle,
     title: 'WhatsApp Receipts',
-    description: 'Send receipt to customer instantly without paper.',
+    description: 'Send receipt to customer on WhatsApp without buying paper.',
   },
   {
     icon: BarChart3,
-    title: 'Daily Sales Report',
-    description: 'See how much you made today in one tap.',
+    title: 'Daily Reports',
+    description: 'See today Cash, EcoCash, USD/ZiG totals and profit in one tap.',
+  },
+  {
+    icon: KeyRound,
+    title: 'Staff PIN Control',
+    description: 'Cashiers log in to POS Till only while you control Back Office.',
   },
   {
     icon: Smartphone,
-    title: 'Works on Any Android Phone',
-    description: 'No extra machine or expensive cash register needed.',
+    title: 'Works on Android',
+    description: 'Runs on any Android phone — no expensive cash register needed.',
+  },
+];
+
+const BUSINESS_EXAMPLES = [
+  {
+    label: 'Butchery',
+    examples: 'Sell by kg e.g. Beef 0.5kg, mince, pork chops, boerewors.',
+  },
+  {
+    label: 'Hardware',
+    examples: 'Track cement, nails (kg or pack), paint, pipes, and fittings.',
+  },
+  {
+    label: 'Shop / Tuckshop',
+    examples: 'Fast taps for bread, milk, airtime, cooking oil, and mealie meal.',
+  },
+  {
+    label: 'Salon',
+    examples: 'Track haircut, braiding, cornrows, and hair products sold.',
+  },
+];
+
+const PROOF_CARDS = [
+  {
+    id: 'tuckshop',
+    shopType: 'Tuckshop',
+    shopName: 'Domboshava Tuckshop',
+    slotLabel: 'Tuckshop Screenshot Placeholder',
+    quote:
+      '“Even when ZESA goes and network is weak, my cashier rings up bread and airtime fast. End of day I check EcoCash and cash totals in one minute.”',
+  },
+  {
+    id: 'butchery',
+    shopType: 'Butchery',
+    shopName: 'Highfield Quality Butchery',
+    slotLabel: 'Butchery Screenshot Placeholder',
+    quote:
+      '“Customers buy 0.5kg or 1.25kg of beef steak and Muso Pos calculates the exact price and deducts the right kg from our cold room stock.”',
+  },
+  {
+    id: 'hardware',
+    shopType: 'Hardware',
+    shopName: 'Chitungwiza Hardware Supply',
+    slotLabel: 'Hardware Screenshot Placeholder',
+    quote:
+      '“Cement bags, nails, and 5L paint are easy to count. My worker uses a cashier PIN at the counter so profit numbers stay private.”',
+  },
+];
+
+const FAQS = [
+  {
+    id: 'no-data',
+    question: 'Does it work without data?',
+    answer:
+      'Yes. Muso Pos works 100% offline. Unokwanisa kutengesa usina data kana bundle, and your sales stay saved on your phone.',
+  },
+  {
+    id: 'pay-after-30',
+    question: 'How do I pay after 30 days?',
+    answer:
+      'After your free 30 days, pay with EcoCash on WhatsApp (+263 71 910 9755) and we send your activation code. Enter the code in the app to continue — hapana bank card inodiwa.',
+  },
+  {
+    id: 'worker-pin',
+    question: 'Can my worker use it with PIN?',
+    answer:
+      'Yes. Create a cashier PIN so your worker opens POS Till only to sell. Only you enter Back Office with your Admin PIN to check stock, profit, and settings.',
+  },
+  {
+    id: 'lost-phone-zesa',
+    question: 'What if my phone is lost or load-shedding?',
+    answer:
+      'During load-shedding, sales save safely on your phone without power or Wi-Fi. When you turn on Google Cloud backup in Settings, you can restore your whole shop on a new phone using your Shop Code — hapana basa rinorasika.',
+  },
+  {
+    id: 'butchery-hardware',
+    question: 'Does it work for butchery kg and hardware stock?',
+    answer:
+      'Hongu! When you create your shop, pick Butchery or Hardware and starter items load ready for you — including decimal kg like Beef 0.5kg, cement bags, nails, and paint.',
   },
 ];
 
@@ -96,24 +224,26 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  // Interactive Phone Mockup POS State
+  // Interactive Phone Mockup POS State (Tuckshop only)
   const [demoCart, setDemoCart] = useState<Record<string, number>>({
     oil: 1,
-    mazoe: 1,
+    bread: 2,
   });
   const [demoMethod, setDemoMethod] = useState<'EcoCash' | 'Cash'>('EcoCash');
   const [demoSaleDone, setDemoSaleDone] = useState(false);
 
-  // Optional Paid Plans visibility / billing cycle
-  const [showAllPlans, setShowAllPlans] = useState(false);
+  // Pricing billing cycle toggle (Monthly vs Yearly)
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('MONTHLY');
 
+  // FAQ accordion state
+  const [openFaqId, setOpenFaqId] = useState<string>(FAQS[0].id);
+
   // Contact form state
-  const [contactName, setContactName] = useState('');
+  const [contactShopName, setContactShopName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
+  const [contactBusinessType, setContactBusinessType] = useState(CONTACT_BUSINESS_TYPES[0]);
   const [contactMessage, setContactMessage] = useState('');
   const [contactError, setContactError] = useState<string | null>(null);
-  const [contactSent, setContactSent] = useState(false);
 
   const demoTotalUsd = DEMO_POS_CATALOG.reduce(
     (sum, item) => sum + item.priceUsd * (demoCart[item.id] || 0),
@@ -163,20 +293,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     }
   };
 
-  const handleContactSubmit = (e: React.FormEvent) => {
+  const handleContactWhatsAppSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setContactError(null);
 
-    if (!contactName.trim()) {
-      setContactError('Please enter your name or shop name.');
-      return;
-    }
-    if (contactPhone.trim().replace(/\D/g, '').length < 9) {
-      setContactError('Please enter a valid Zimbabwe phone number (e.g. 0772 123 456).');
+    if (!contactShopName.trim() || !contactPhone.trim()) {
+      setContactError('Please fill shop name and WhatsApp number');
       return;
     }
 
-    setContactSent(true);
+    const msg = formatContactWhatsAppMessage({
+      shopName: contactShopName,
+      businessType: contactBusinessType,
+      whatsappPhone: contactPhone,
+      message: contactMessage,
+    });
+    openExternalWhatsAppUrl(buildWhatsAppUrl(msg));
   };
 
   const whatsappDirectUrl = buildWhatsAppUrl(
@@ -188,16 +320,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const whatsappShareLinkUrl = buildWhatsAppUrl(
     `Install Muso Pos on Android here: ${typeof window !== 'undefined' ? window.location.origin : ''}`
   );
-  const whatsappContactUrl = buildWhatsAppUrl(
-    `Hello Muso Pos, my name is ${contactName.trim() || 'Shop Owner'} (${contactPhone.trim() || 'no phone'}). ${contactMessage.trim() || 'Please help me set up Muso Pos.'}`
-  );
 
   return (
-    <div className="min-h-screen bg-[#000000] text-white flex flex-col">
-      {/* 1. TOP NAVBAR: Logo left, 4 links center, Download App button right */}
+    <div className="min-h-screen bg-[#000000] text-white flex flex-col pb-24 md:pb-0">
+      {/* 1. TOP NAVBAR: Logo left, section links, small Login link in top menu only */}
       <header className="sticky top-0 z-40 bg-[#000000]/95 backdrop-blur-md border-b border-neutral-800">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Logo "Muso Pos" */}
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
           <a
             href="#top"
             className="inline-flex items-center gap-2.5 text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#00C853] rounded-md"
@@ -206,7 +334,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <span>Muso Pos</span>
           </a>
 
-          {/* Zone 2: Nav Links */}
           <nav
             aria-label="Primary"
             className="hidden md:flex items-center gap-7 text-sm font-medium text-neutral-300"
@@ -218,16 +345,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               Features
             </a>
             <a
-              href="#how-it-works"
+              href="#proof"
               className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
-              How It Works
+              Shops
             </a>
             <a
               href="#pricing"
               className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
               Pricing
+            </a>
+            <a
+              href="#faq"
+              className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            >
+              FAQ
             </a>
             <a
               href="#contact"
@@ -237,14 +370,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </a>
           </nav>
 
-          {/* Zone 3: Download App CTA + Mobile Menu Toggle */}
           <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
-              onClick={handleDownloadClick}
-              className="hidden md:inline-flex items-center justify-center min-h-[42px] px-4 py-2 rounded-xl bg-[#00C853] hover:bg-[#00E676] text-black text-sm font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00C853]"
+              onClick={() => onLaunchApp(hasExistingShop ? 'PIN_LOGIN' : 'PIN_LOGIN')}
+              className="inline-flex items-center justify-center min-h-[40px] px-3.5 py-1.5 rounded-xl border border-neutral-700 hover:border-[#00C853] bg-neutral-900/70 hover:bg-neutral-900 text-neutral-100 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00C853]"
             >
-              Download App
+              Login
             </button>
 
             <button
@@ -271,11 +403,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 Features
               </a>
               <a
-                href="#how-it-works"
+                href="#proof"
                 onClick={() => setMobileMenuOpen(false)}
                 className="min-h-[44px] flex items-center px-3 rounded-xl text-sm font-semibold text-neutral-200 hover:bg-neutral-900"
               >
-                How It Works
+                Shops
               </a>
               <a
                 href="#pricing"
@@ -285,23 +417,30 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 Pricing
               </a>
               <a
+                href="#faq"
+                onClick={() => setMobileMenuOpen(false)}
+                className="min-h-[44px] flex items-center px-3 rounded-xl text-sm font-semibold text-neutral-200 hover:bg-neutral-900"
+              >
+                FAQ
+              </a>
+              <a
                 href="#contact"
                 onClick={() => setMobileMenuOpen(false)}
                 className="min-h-[44px] flex items-center px-3 rounded-xl text-sm font-semibold text-neutral-200 hover:bg-neutral-900"
               >
                 Contact
               </a>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onLaunchApp('PIN_LOGIN');
+                }}
+                className="min-h-[44px] flex items-center px-3 rounded-xl text-sm font-bold text-[#00C853] hover:bg-neutral-900 cursor-pointer text-left"
+              >
+                Login
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                handleDownloadClick();
-              }}
-              className="w-full min-h-[46px] rounded-xl bg-[#00C853] hover:bg-[#00E676] text-black text-sm font-extrabold cursor-pointer"
-            >
-              Download App
-            </button>
           </div>
         )}
       </header>
@@ -310,36 +449,35 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {/* 2. HERO SECTION */}
         <section className="max-w-6xl mx-auto px-4 sm:px-6 pt-10 pb-14 sm:pt-14 sm:pb-20">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-8 items-center">
-            {/* Hero Left: Headline, Subtext, 2 Buttons */}
             <div className="lg:col-span-7 space-y-6">
               <p className="text-xs sm:text-sm font-semibold text-[#00C853] tracking-wide">
-                Mungate Village Domboshava <span aria-hidden="true">·</span> Tuckshops, Salons &amp; Vendors
+                For Shops, Tuckshops, Butcheries, Hardware &amp; Salons in Zimbabwe
               </p>
 
               <h1
                 className="font-extrabold text-white tracking-tight leading-[1.08]"
                 style={{
-                  fontSize: 'clamp(2.25rem, 4.3vw, 3.75rem)',
+                  fontSize: 'clamp(2.15rem, 4.2vw, 3.65rem)',
                   textWrap: 'balance',
                 }}
               >
-                Muso Pos - Sell Faster, Even Without Network
+                Muso Pos – Sell Faster, Even Without Network
               </h1>
 
               <p className="text-base sm:text-lg text-neutral-300 leading-relaxed max-w-xl">
-                Made for tuckshops, salons &amp; vendors in Harare. Works offline. EcoCash
-                ready. No expensive till needed.
+                Works offline, even during load-shedding. EcoCash, cash neUSD, zvese
+                panzvimbo imwe chete. No expensive till needed.
               </p>
 
               {/* 2 Hero Buttons */}
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5 pt-1">
                 <button
                   type="button"
-                  onClick={handleDownloadClick}
+                  onClick={() => onLaunchApp('NEW_SHOP')}
                   className="min-h-[54px] px-7 py-3.5 rounded-xl bg-[#00C853] hover:bg-[#00E676] text-black font-extrabold text-base inline-flex items-center justify-center gap-2.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00C853]"
                 >
-                  <Download className="w-5 h-5" />
-                  <span>Download Muso Pos App</span>
+                  <span>Start Free 30 Days</span>
+                  <ArrowRight className="w-5 h-5" />
                 </button>
 
                 <a
@@ -353,18 +491,28 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </a>
               </div>
 
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs sm:text-sm text-neutral-400 pt-1">
-                <span>Works offline on Android</span>
-                <span aria-hidden="true">·</span>
-                <span>Free to start</span>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => onLaunchApp(hasExistingShop ? 'PIN_LOGIN' : 'NEW_SHOP')}
-                  className="text-[#00C853] hover:underline underline-offset-4 font-semibold cursor-pointer"
+              <div className="space-y-3 pt-1">
+                <p className="text-xs sm:text-sm text-neutral-400">
+                  Works offline on Android · Free 30 days · Then from $5/month
+                </p>
+
+                <div
+                  aria-label="Supported shop types"
+                  className="flex flex-wrap items-center gap-2"
                 >
-                  {hasExistingShop ? 'Open POS Login' : 'Open Web POS Now'}
-                </button>
+                  {BUSINESS_CHIPS.map((chip, idx) => (
+                    <React.Fragment key={chip}>
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-[#111111] border border-neutral-800 text-xs font-semibold text-neutral-200">
+                        {chip}
+                      </span>
+                      {idx < BUSINESS_CHIPS.length - 1 && (
+                        <span className="text-neutral-700 text-xs select-none" aria-hidden="true">
+                          |
+                        </span>
+                      )}
+                    </React.Fragment>
+                  ))}
+                </div>
               </div>
 
               {downloadStatus && (
@@ -375,18 +523,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               )}
             </div>
 
-            {/* Hero Right: Interactive Phone Mockup with Live POS Screen */}
+            {/* Hero Right: Interactive Phone Mockup with Tuckshop POS Screen */}
             <div className="lg:col-span-5 flex justify-center lg:justify-end">
               <div
                 aria-label="Interactive Muso Pos phone screen preview"
                 className="w-full max-w-[330px] rounded-[2.25rem] bg-[#0f0f0f] border-2 border-neutral-800 p-3 shadow-2xl"
               >
-                {/* Phone Top Speaker */}
                 <div className="w-16 h-1.5 bg-neutral-800 rounded-full mx-auto mb-2.5" />
 
-                {/* Phone Screen */}
                 <div className="rounded-[1.6rem] bg-[#080808] border border-neutral-800 overflow-hidden">
-                  {/* POS Screen Top Bar */}
                   <div className="px-4 py-3 bg-[#111111] border-b border-neutral-800 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <MusoPosMark size={24} />
@@ -395,7 +540,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           Tadiwa Tuckshop
                         </div>
                         <div className="text-[11px] text-[#00C853] font-medium truncate">
-                          Offline Till Ready
+                          Offline Till
                         </div>
                       </div>
                     </div>
@@ -404,7 +549,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     </span>
                   </div>
 
-                  {/* Quick Tap Products */}
                   <div className="p-3.5 space-y-3">
                     <div className="flex items-center justify-between text-[11px] text-neutral-400">
                       <span>Tap item to ring up</span>
@@ -453,7 +597,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       })}
                     </div>
 
-                    {/* Payment Method Selector */}
                     <div className="grid grid-cols-2 gap-1.5 bg-[#121212] p-1 rounded-xl border border-neutral-800">
                       <button
                         type="button"
@@ -485,7 +628,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </button>
                     </div>
 
-                    {/* Cart Total & Charge Button */}
                     <div className="bg-[#121212] border border-neutral-800 rounded-xl p-3 space-y-2.5">
                       <div className="flex items-baseline justify-between">
                         <span className="text-xs text-neutral-400">
@@ -531,7 +673,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* 3. FEATURES SECTION - 6 cards with icons */}
+        {/* 3. FEATURES SECTION */}
         <section
           id="features"
           className="border-t border-neutral-800 bg-[#080808] py-16 sm:py-20"
@@ -547,9 +689,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               >
                 Built for how shops actually sell in Zimbabwe
               </h2>
-              <p className="text-sm sm:text-base text-neutral-400 leading-relaxed">
-                Simple, fast tools for tuckshops, salons, and market vendors — no training
-                needed.
+              <p className="text-sm sm:text-base text-neutral-300 leading-relaxed">
+                Works during load-shedding. Your sales are saved on your phone and sync
+                when network returns.
               </p>
             </div>
 
@@ -574,6 +716,28 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 );
               })}
             </div>
+
+            {/* Business Examples Strip */}
+            <div className="bg-[#111111] border border-neutral-800 rounded-2xl p-6 space-y-4">
+              <h3 className="text-base font-bold text-white">
+                Starter items ready for your shop type
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {BUSINESS_EXAMPLES.map((item) => (
+                  <div
+                    key={item.label}
+                    className="bg-black border border-neutral-800 rounded-xl p-4 space-y-1.5"
+                  >
+                    <div className="text-sm font-extrabold text-[#00C853]">
+                      {item.label}
+                    </div>
+                    <p className="text-xs sm:text-sm text-neutral-300 leading-relaxed">
+                      {item.examples}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </section>
 
@@ -595,19 +759,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
               <div className="bg-[#111111] border border-neutral-800 rounded-2xl p-6 sm:p-7 space-y-3">
                 <div className="font-mono text-sm font-bold text-[#00C853]">Step 1</div>
-                <h3 className="text-xl font-bold text-white">Download App</h3>
+                <h3 className="text-xl font-bold text-white">Create Your Shop</h3>
                 <p className="text-sm text-neutral-300 leading-relaxed">
-                  Install Muso Pos on any Android phone in seconds. Create your shop name
-                  and 4-digit PIN.
+                  Pick Shop, Tuckshop, Butchery, Hardware, Salon, or Vendor and set your
+                  4-digit PIN in under 1 minute.
                 </p>
               </div>
 
               <div className="bg-[#111111] border border-neutral-800 rounded-2xl p-6 sm:p-7 space-y-3">
                 <div className="font-mono text-sm font-bold text-[#00C853]">Step 2</div>
-                <h3 className="text-xl font-bold text-white">Add Your Products</h3>
+                <h3 className="text-xl font-bold text-white">Starter Items Load</h3>
                 <p className="text-sm text-neutral-300 leading-relaxed">
-                  Type your groceries, salon services, or stock items with USD or ZiG
-                  prices.
+                  Your products load automatically — including kg items like Beef 0.5kg for
+                  butcheries, cement for hardware, or groceries.
                 </p>
               </div>
 
@@ -623,13 +787,65 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* 5. PRICING SECTION */}
+        {/* 5. PROOF SECTION */}
         <section
-          id="pricing"
+          id="proof"
           className="border-t border-neutral-800 bg-[#080808] py-16 sm:py-20"
         >
-          <div className="max-w-4xl mx-auto px-4 sm:px-6 space-y-8">
-            <div className="text-center space-y-3">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-10">
+            <div className="max-w-2xl space-y-3">
+              <p className="text-xs font-semibold text-[#00C853] tracking-wide">
+                Real Shops
+              </p>
+              <h2
+                className="text-2xl sm:text-4xl font-extrabold text-white tracking-tight"
+                style={{ textWrap: 'balance' }}
+              >
+                Shops using Muso Pos
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {PROOF_CARDS.map((card) => (
+                <article
+                  key={card.id}
+                  className="bg-[#111111] border border-neutral-800 rounded-2xl p-5 flex flex-col justify-between space-y-4"
+                >
+                  <div className="space-y-4">
+                    {/* Screenshot placeholder slot for real shop photo */}
+                    <div className="aspect-video w-full rounded-xl bg-black border border-dashed border-neutral-700 flex flex-col items-center justify-center gap-2 text-center px-4">
+                      <Camera className="w-6 h-6 text-[#00C853]" />
+                      <span className="text-xs font-bold text-neutral-300">
+                        {card.slotLabel}
+                      </span>
+                      <span className="text-[11px] text-neutral-500">
+                        Real shop screen photo coming soon
+                      </span>
+                    </div>
+
+                    <p className="text-sm text-neutral-200 leading-relaxed">
+                      {card.quote}
+                    </p>
+                  </div>
+
+                  <div className="pt-2 border-t border-neutral-800 flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-white">
+                      {card.shopName}
+                    </span>
+                    <span className="text-xs font-semibold text-[#00C853]">
+                      {card.shopType}
+                    </span>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* 6. PRICING SECTION - Clear, no confusion */}
+        <section id="pricing" className="border-t border-neutral-800 py-16 sm:py-20">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-8">
+            <div className="text-center max-w-2xl mx-auto space-y-3">
               <p className="text-xs font-semibold text-[#00C853] tracking-wide">
                 Pricing
               </p>
@@ -637,171 +853,245 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 className="text-2xl sm:text-4xl font-extrabold text-white tracking-tight"
                 style={{ textWrap: 'balance' }}
               >
-                Simple pricing for growing shops
+                Clear pricing for every shop
               </h2>
+              <p className="text-sm sm:text-base text-neutral-300 leading-relaxed">
+                Start with a full 30-day free trial. Pick a monthly or yearly plan when you
+                are ready.
+              </p>
+
+              <div className="pt-1 flex justify-center">
+                <div className="inline-grid grid-cols-2 gap-1 p-1 bg-neutral-950 border border-neutral-800 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setBillingCycle('MONTHLY')}
+                    className={`min-h-[38px] px-4 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                      billingCycle === 'MONTHLY'
+                        ? 'bg-[#00C853] text-black'
+                        : 'text-neutral-300 hover:text-white'
+                    }`}
+                  >
+                    Monthly
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBillingCycle('YEARLY')}
+                    className={`min-h-[38px] px-4 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                      billingCycle === 'YEARLY'
+                        ? 'bg-[#00C853] text-black'
+                        : 'text-neutral-300 hover:text-white'
+                    }`}
+                  >
+                    Yearly (Save 2 Months)
+                  </button>
+                </div>
+              </div>
             </div>
 
-            {/* Primary Card: Free To Start */}
-            <div className="bg-[#111111] border-2 border-[#00C853] rounded-3xl p-7 sm:p-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-              <div className="space-y-3 max-w-xl">
-                <div className="flex items-baseline gap-3">
-                  <span className="text-4xl font-extrabold font-mono tabular-nums text-[#00C853]">
-                    $0
-                  </span>
-                  <h3 className="text-2xl font-extrabold text-white">Free To Start</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+              {/* Free Trial */}
+              <div className="bg-[#111111] border border-neutral-800 rounded-2xl p-6 flex flex-col justify-between space-y-5">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-base font-extrabold text-white">Free Trial</h3>
+                    <span className="text-xs font-bold text-[#00C853]">30 Days</span>
+                  </div>
+                  <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
+                    <span className="text-3xl font-extrabold text-[#00C853]">$0</span>
+                    <span className="text-xs text-neutral-400">for 30 days</span>
+                  </div>
+                  <p className="text-xs text-neutral-300">Full app, no bank card</p>
+                  <ul className="space-y-2 text-xs text-neutral-300 pt-1">
+                    <li className="flex items-start gap-2">
+                      <Check className="w-3.5 h-3.5 text-[#00C853] shrink-0 mt-0.5" />
+                      <span>All POS &amp; stock features unlocked</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <Check className="w-3.5 h-3.5 text-[#00C853] shrink-0 mt-0.5" />
+                      <span>No bank card needed to start</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <Check className="w-3.5 h-3.5 text-[#00C853] shrink-0 mt-0.5" />
+                      <span>Works offline from day one</span>
+                    </li>
+                  </ul>
                 </div>
-                <p className="text-base text-neutral-200 leading-relaxed">
-                  Try Muso Pos free. No monthly fee to start.
-                </p>
-                <p className="text-xs sm:text-sm text-neutral-400">
-                  Full 30-day shop trial included <span aria-hidden="true">·</span> No bank
-                  card needed <span aria-hidden="true">·</span> Your shop data stays safe
-                </p>
-              </div>
 
-              <div className="flex flex-col gap-2.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => onLaunchApp('NEW_SHOP')}
-                  className="min-h-[52px] px-7 py-3.5 rounded-xl bg-[#00C853] hover:bg-[#00E676] text-black font-extrabold text-base inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                  className="w-full min-h-[44px] rounded-xl bg-[#00C853] hover:bg-[#00E676] text-black text-xs font-extrabold cursor-pointer transition-colors"
                 >
-                  <span>Start Free Now</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowAllPlans((v) => !v)}
-                  className="min-h-[38px] text-xs font-semibold text-neutral-300 hover:text-white underline underline-offset-4 cursor-pointer"
-                >
-                  {showAllPlans
-                    ? 'Hide upgrade plans'
-                    : 'See optional upgrade plans ($5 – $20/mo)'}
+                  Start Free 30 Days
                 </button>
               </div>
-            </div>
 
-            {/* Expandable Paid Upgrade Tiers (aligned with app PaywallModal) */}
-            {showAllPlans && (
-              <div className="space-y-4 pt-2">
-                <div className="flex items-center justify-between flex-wrap gap-3">
-                  <span className="text-sm text-neutral-300 font-semibold">
-                    Optional plans after your 30-day free trial:
-                  </span>
-                  <div className="inline-grid grid-cols-2 gap-1 p-1 bg-neutral-950 border border-neutral-800 rounded-xl">
+              {/* Paid Plans: Starter, Growth (Most Popular), Pro */}
+              {PLAN_CATALOG.map((plan) => {
+                const isGrowth = plan.tier === 'GROWTH';
+                const price =
+                  billingCycle === 'MONTHLY' ? plan.priceMonthlyUsd : plan.priceYearlyUsd;
+                const period = billingCycle === 'MONTHLY' ? '/month' : '/year';
+                const displayName =
+                  plan.name.charAt(0) + plan.name.slice(1).toLowerCase();
+
+                return (
+                  <div
+                    key={plan.tier}
+                    className={`rounded-2xl p-6 flex flex-col justify-between space-y-5 ${
+                      isGrowth
+                        ? 'bg-[#0b1810] border-2 border-[#00C853]'
+                        : 'bg-[#111111] border border-neutral-800'
+                    }`}
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-base font-extrabold text-white">
+                          {displayName}
+                        </h3>
+                        {isGrowth && (
+                          <span className="px-2 py-0.5 rounded-md bg-[#00C853] text-black text-[11px] font-extrabold">
+                            Most Popular
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-baseline gap-1 font-mono tabular-nums">
+                        <span className="text-3xl font-extrabold text-white">${price}</span>
+                        <span className="text-xs text-neutral-400 font-sans">{period}</span>
+                      </div>
+
+                      <p className="text-xs text-neutral-400">{plan.tagline}</p>
+
+                      <ul className="space-y-2 text-xs text-neutral-300 pt-1">
+                        {plan.features.map((feat) => (
+                          <li key={feat} className="flex items-start gap-2">
+                            <Check className="w-3.5 h-3.5 text-[#00C853] shrink-0 mt-0.5" />
+                            <span>{feat}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
                     <button
                       type="button"
-                      onClick={() => setBillingCycle('MONTHLY')}
-                      className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                        billingCycle === 'MONTHLY'
-                          ? 'bg-[#00C853] text-black'
-                          : 'text-neutral-300 hover:text-white'
+                      onClick={() => onLaunchApp('NEW_SHOP')}
+                      className={`w-full min-h-[44px] rounded-xl text-xs font-extrabold cursor-pointer transition-colors ${
+                        isGrowth
+                          ? 'bg-[#00C853] hover:bg-[#00E676] text-black'
+                          : 'bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-white'
                       }`}
                     >
-                      Monthly
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBillingCycle('YEARLY')}
-                      className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                        billingCycle === 'YEARLY'
-                          ? 'bg-[#00C853] text-black'
-                          : 'text-neutral-300 hover:text-white'
-                      }`}
-                    >
-                      Yearly (Save 2 Months)
+                      Start Free 30 Days
                     </button>
                   </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {PLAN_CATALOG.map((plan) => {
-                    const price =
-                      billingCycle === 'MONTHLY'
-                        ? plan.priceMonthlyUsd
-                        : plan.priceYearlyUsd;
-                    const period = billingCycle === 'MONTHLY' ? '/month' : '/year';
-
-                    return (
-                      <div
-                        key={plan.tier}
-                        className="bg-[#111111] border border-neutral-800 rounded-2xl p-5 flex flex-col justify-between space-y-4"
-                      >
-                        <div className="space-y-3">
-                          <div className="flex items-baseline justify-between">
-                            <h4 className="text-sm font-extrabold text-white">
-                              {plan.name.charAt(0) + plan.name.slice(1).toLowerCase()}
-                            </h4>
-                            <span className="text-xl font-extrabold font-mono tabular-nums text-[#00C853]">
-                              ${price}
-                              <span className="text-xs text-neutral-400 font-sans font-normal">
-                                {period}
-                              </span>
-                            </span>
-                          </div>
-                          <ul className="space-y-2 text-xs text-neutral-300">
-                            {plan.features.map((feat) => (
-                              <li key={feat} className="flex items-start gap-2">
-                                <Check className="w-3.5 h-3.5 text-[#00C853] shrink-0 mt-0.5" />
-                                <span>{feat}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => onLaunchApp('NEW_SHOP')}
-                          className="w-full min-h-[40px] rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-white text-xs font-bold cursor-pointer"
-                        >
-                          Try Free for 30 Days
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* 6. DOWNLOAD SECTION */}
-        <section id="download" className="border-t border-neutral-800 py-16 sm:py-24">
-          <div className="max-w-4xl mx-auto px-4 sm:px-6 text-center space-y-6">
-            <div className="inline-flex justify-center">
-              <MusoPosMark size={64} />
+                );
+              })}
             </div>
 
-            <h2
-              className="text-3xl sm:text-5xl font-extrabold text-white tracking-tight"
-              style={{ textWrap: 'balance' }}
-            >
-              Get Muso Pos Today
-            </h2>
-
-            <p className="text-base sm:text-lg text-neutral-300 max-w-xl mx-auto leading-relaxed">
-              Start selling faster at your tuckshop, salon, or market stall — even when the
-              network is down.
-            </p>
-
-            <div className="pt-2 flex flex-col items-center gap-3">
-              <button
-                type="button"
-                onClick={handleDownloadClick}
-                className="w-full sm:w-auto min-w-[290px] min-h-[62px] px-10 py-4 rounded-2xl bg-[#00C853] hover:bg-[#00E676] active:scale-[0.99] text-black font-extrabold text-lg inline-flex items-center justify-center gap-3 transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#00C853]"
-              >
-                <Download className="w-6 h-6" />
-                <span>
-                  {isInstalled ? 'Open Installed Muso Pos' : 'Download Muso Pos App'}
-                </span>
-              </button>
-
-              <p className="text-xs sm:text-sm text-neutral-400">
-                Works on Android. Size small, fast install.
+            {/* EcoCash WhatsApp Code Payment Note */}
+            <div className="bg-[#111111] border border-neutral-800 rounded-2xl p-5 text-center">
+              <p className="text-sm sm:text-base font-semibold text-neutral-200">
+                After free trial, pay with EcoCash on WhatsApp and get activation code.
+                Enter code in app to continue.
               </p>
             </div>
           </div>
         </section>
 
-        {/* 7. CONTACT & FOOTER */}
+        {/* 7. FAQ SECTION */}
+        <section
+          id="faq"
+          className="border-t border-neutral-800 bg-[#080808] py-16 sm:py-20"
+        >
+          <div className="max-w-4xl mx-auto px-4 sm:px-6 space-y-8">
+            <div className="space-y-3">
+              <p className="text-xs font-semibold text-[#00C853] tracking-wide">FAQ</p>
+              <h2
+                className="text-2xl sm:text-4xl font-extrabold text-white tracking-tight"
+                style={{ textWrap: 'balance' }}
+              >
+                Common questions from shop owners
+              </h2>
+            </div>
+
+            <div className="space-y-3">
+              {FAQS.map((item) => {
+                const isOpen = openFaqId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className="bg-[#111111] border border-neutral-800 rounded-2xl overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      onClick={() => setOpenFaqId(isOpen ? '' : item.id)}
+                      className="w-full min-h-[54px] px-5 py-4 flex items-center justify-between gap-4 text-left cursor-pointer hover:bg-neutral-900/60 transition-colors"
+                    >
+                      <span className="text-sm sm:text-base font-bold text-white">
+                        {item.question}
+                      </span>
+                      <ChevronDown
+                        className={`w-5 h-5 text-[#00C853] shrink-0 transition-transform ${
+                          isOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {isOpen && (
+                      <div className="px-5 pb-4 text-sm text-neutral-300 leading-relaxed border-t border-neutral-800/80 pt-3">
+                        {item.answer}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* 8. DOWNLOAD SECTION */}
+        <section id="download" className="border-t border-neutral-800 py-16 sm:py-20">
+          <div className="max-w-4xl mx-auto px-4 sm:px-6 text-center space-y-6">
+            <div className="inline-flex justify-center">
+              <MusoPosMark size={56} />
+            </div>
+
+            <h2
+              className="text-2xl sm:text-4xl font-extrabold text-white tracking-tight"
+              style={{ textWrap: 'balance' }}
+            >
+              Get Muso Pos on Your Phone
+            </h2>
+
+            <p className="text-sm sm:text-base text-neutral-300 max-w-xl mx-auto leading-relaxed">
+              Install Muso Pos directly on Android or start in your browser now — works
+              offline during load-shedding.
+            </p>
+
+            <div className="pt-1 flex flex-col sm:flex-row items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => onLaunchApp('NEW_SHOP')}
+                className="w-full sm:w-auto min-w-[230px] min-h-[54px] px-8 py-3.5 rounded-xl bg-[#00C853] hover:bg-[#00E676] text-black font-extrabold text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <span>Start Free 30 Days</span>
+                <ArrowRight className="w-5 h-5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadClick}
+                className="w-full sm:w-auto min-w-[230px] min-h-[54px] px-8 py-3.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-white font-bold text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Download className="w-5 h-5 text-[#00C853]" />
+                <span>{isInstalled ? 'Open Installed App' : 'Install on Android'}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* 9. CONTACT & FOOTER */}
         <section
           id="contact"
           className="border-t border-neutral-800 bg-[#080808] py-16 sm:py-20"
@@ -818,8 +1108,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 Mungate Village, Domboshava, Zimbabwe
               </h2>
               <p className="text-sm sm:text-base text-neutral-300 leading-relaxed">
-                Need help installing Muso Pos or adding your shop items? Message us on
-                WhatsApp and we will help you get started.
+                Need help setting up your shop, loading kg items, or activating your plan?
+                Message us directly on WhatsApp.
               </p>
 
               <div className="space-y-3 text-sm text-neutral-300 pt-1">
@@ -839,156 +1129,116 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </a>
                 </div>
               </div>
-
-              <div className="pt-2">
-                <a
-                  href={whatsappDirectUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[52px] px-7 py-3.5 rounded-xl bg-[#00C853] hover:bg-[#00E676] text-black font-extrabold text-base inline-flex items-center justify-center gap-2.5 transition-colors whitespace-nowrap"
-                >
-                  <MessageCircle className="w-5 h-5" />
-                  <span>Chat on WhatsApp</span>
-                </a>
-              </div>
             </div>
 
-            {/* Quick Setup Inquiry Form */}
+            {/* WhatsApp Setup Help Form */}
             <div className="lg:col-span-7 bg-[#111111] border border-neutral-800 rounded-2xl p-6 sm:p-8">
-              {!contactSent ? (
-                <form onSubmit={handleContactSubmit} className="space-y-4" noValidate>
-                  <div>
-                    <h3 className="text-lg font-bold text-white">
-                      Ask a question or request setup help
-                    </h3>
-                    <p className="text-xs sm:text-sm text-neutral-400 mt-1">
-                      Leave your shop name and WhatsApp number below.
-                    </p>
+              <form onSubmit={handleContactWhatsAppSubmit} className="space-y-4" noValidate>
+                <div>
+                  <h3 className="text-lg font-bold text-white">
+                    Ask a question or request setup help
+                  </h3>
+                  <p className="text-xs sm:text-sm text-neutral-400 mt-1">
+                    Fill your details below to send directly to our WhatsApp team.
+                  </p>
+                </div>
+
+                {contactError && (
+                  <div
+                    role="alert"
+                    className="px-3.5 py-2.5 rounded-xl bg-rose-950/60 border border-rose-800 text-xs sm:text-sm text-rose-200 font-semibold"
+                  >
+                    {contactError}
                   </div>
+                )}
 
-                  {contactError && (
-                    <div className="px-3.5 py-2.5 rounded-xl bg-rose-950/60 border border-rose-800 text-xs sm:text-sm text-rose-200 font-semibold">
-                      {contactError}
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label
-                        htmlFor="muso-contact-name"
-                        className="block text-xs font-semibold text-neutral-300 mb-1.5"
-                      >
-                        Your Name or Shop Name
-                      </label>
-                      <input
-                        id="muso-contact-name"
-                        type="text"
-                        required
-                        value={contactName}
-                        onChange={(e) => {
-                          setContactName(e.target.value);
-                          setContactError(null);
-                        }}
-                        placeholder="e.g. Mbare Fresh Mart"
-                        className="w-full min-h-[44px] bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-neutral-500 focus:border-[#00C853] focus:outline-hidden"
-                      />
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="muso-contact-phone"
-                        className="block text-xs font-semibold text-neutral-300 mb-1.5"
-                      >
-                        WhatsApp Number
-                      </label>
-                      <input
-                        id="muso-contact-phone"
-                        type="tel"
-                        required
-                        value={contactPhone}
-                        onChange={(e) => {
-                          setContactPhone(e.target.value);
-                          setContactError(null);
-                        }}
-                        placeholder="0772 123 456"
-                        className="w-full min-h-[44px] bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white font-mono placeholder:text-neutral-500 focus:border-[#00C853] focus:outline-hidden"
-                      />
-                    </div>
-                  </div>
-
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label
-                      htmlFor="muso-contact-msg"
+                      htmlFor="muso-contact-name"
                       className="block text-xs font-semibold text-neutral-300 mb-1.5"
                     >
-                      Message (Optional)
+                      Shop Name
                     </label>
-                    <textarea
-                      id="muso-contact-msg"
-                      rows={3}
-                      value={contactMessage}
-                      onChange={(e) => setContactMessage(e.target.value)}
-                      placeholder="I run a tuckshop / salon in Harare and want to try Muso Pos..."
-                      className="w-full bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-neutral-500 focus:border-[#00C853] focus:outline-hidden resize-none"
+                    <input
+                      id="muso-contact-name"
+                      type="text"
+                      value={contactShopName}
+                      onChange={(e) => {
+                        setContactShopName(e.target.value);
+                        setContactError(null);
+                      }}
+                      placeholder="e.g. Muso Pos"
+                      className="w-full min-h-[44px] bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-neutral-500 focus:border-[#00C853] focus:outline-hidden"
                     />
                   </div>
-
-                  <div className="flex flex-col sm:flex-row gap-3">
-                    <button
-                      type="submit"
-                      className="flex-1 min-h-[48px] px-5 py-2.5 rounded-xl bg-[#00C853] hover:bg-[#00E676] text-black font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                  <div>
+                    <label
+                      htmlFor="muso-contact-phone"
+                      className="block text-xs font-semibold text-neutral-300 mb-1.5"
                     >
-                      <Send className="w-4 h-4" />
-                      <span>Send Request</span>
-                    </button>
-                    <a
-                      href={whatsappContactUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[48px] px-5 py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-white font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap"
-                    >
-                      <MessageCircle className="w-4 h-4 text-[#00C853]" />
-                      <span>Send on WhatsApp</span>
-                    </a>
-                  </div>
-                </form>
-              ) : (
-                <div className="py-4 space-y-4">
-                  <div className="w-11 h-11 rounded-xl bg-[#00C853]/15 border border-[#00C853]/30 flex items-center justify-center">
-                    <CheckCircle2 className="w-6 h-6 text-[#00C853]" />
-                  </div>
-                  <h3 className="text-xl font-bold text-white">
-                    Thank you, {contactName}
-                  </h3>
-                  <p className="text-sm text-neutral-300 leading-relaxed">
-                    We got your request for{' '}
-                    <span className="font-mono text-white">{contactPhone}</span>. Tap
-                    below to open WhatsApp if you want an instant reply right now.
-                  </p>
-                  <div className="flex flex-wrap gap-3">
-                    <a
-                      href={whatsappContactUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#00C853] hover:bg-[#00E676] text-black font-extrabold text-sm inline-flex items-center gap-2"
-                    >
-                      <MessageCircle className="w-4 h-4" />
-                      <span>Open WhatsApp</span>
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setContactSent(false);
-                        setContactName('');
-                        setContactPhone('');
-                        setContactMessage('');
+                      WhatsApp Number
+                    </label>
+                    <input
+                      id="muso-contact-phone"
+                      type="tel"
+                      value={contactPhone}
+                      onChange={(e) => {
+                        setContactPhone(e.target.value);
+                        setContactError(null);
                       }}
-                      className="min-h-[44px] px-4 py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 text-sm font-semibold cursor-pointer"
-                    >
-                      Send Another
-                    </button>
+                      placeholder="0772 123 456"
+                      className="w-full min-h-[44px] bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white font-mono placeholder:text-neutral-500 focus:border-[#00C853] focus:outline-hidden"
+                    />
                   </div>
                 </div>
-              )}
+
+                <div>
+                  <label
+                    htmlFor="muso-contact-business-type"
+                    className="block text-xs font-semibold text-neutral-300 mb-1.5"
+                  >
+                    Business Type
+                  </label>
+                  <select
+                    id="muso-contact-business-type"
+                    value={contactBusinessType}
+                    onChange={(e) => setContactBusinessType(e.target.value)}
+                    className="w-full min-h-[44px] bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:border-[#00C853] focus:outline-hidden"
+                  >
+                    {CONTACT_BUSINESS_TYPES.map((type) => (
+                      <option key={type} value={type}>
+                        {type}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="muso-contact-msg"
+                    className="block text-xs font-semibold text-neutral-300 mb-1.5"
+                  >
+                    Message
+                  </label>
+                  <textarea
+                    id="muso-contact-msg"
+                    rows={3}
+                    value={contactMessage}
+                    onChange={(e) => setContactMessage(e.target.value)}
+                    placeholder="I run a tuckshop / butchery / hardware and want help starting..."
+                    className="w-full bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-neutral-500 focus:border-[#00C853] focus:outline-hidden resize-none"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full min-h-[52px] px-6 py-3 rounded-xl bg-[#00C853] hover:bg-[#00E676] text-black font-extrabold text-base inline-flex items-center justify-center gap-2.5 cursor-pointer transition-colors"
+                >
+                  <MessageCircle className="w-5 h-5" />
+                  <span>Send on WhatsApp</span>
+                </button>
+              </form>
             </div>
           </div>
         </section>
@@ -1028,18 +1278,33 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <a href={`mailto:${SUPPORT_EMAIL}`} className="hover:text-white">
               {SUPPORT_EMAIL}
             </a>
-            <button
-              type="button"
-              onClick={() => onLaunchApp(hasExistingShop ? 'PIN_LOGIN' : 'NEW_SHOP')}
-              className="text-[#00C853] hover:underline underline-offset-4 font-semibold cursor-pointer"
-            >
-              {hasExistingShop ? 'Open POS Login' : 'Open POS App'}
-            </button>
           </div>
         </div>
       </footer>
 
-      {/* WORKING DOWNLOAD / INSTALL MODAL */}
+      {/* STICKY MOBILE BOTTOM BAR */}
+      <div className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#080808]/95 backdrop-blur-md border-t border-neutral-800 px-3 py-2.5">
+        <div className="grid grid-cols-2 gap-2.5 max-w-md mx-auto">
+          <button
+            type="button"
+            onClick={() => onLaunchApp('NEW_SHOP')}
+            className="min-h-[46px] px-3 rounded-xl bg-[#00C853] hover:bg-[#00E676] text-black font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <span>Start Free 30 Days</span>
+          </button>
+          <a
+            href={whatsappDirectUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="min-h-[46px] px-3 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-white font-bold text-sm inline-flex items-center justify-center gap-1.5"
+          >
+            <MessageCircle className="w-4 h-4 text-[#00C853]" />
+            <span>WhatsApp</span>
+          </a>
+        </div>
+      </div>
+
+      {/* DOWNLOAD / INSTALL MODAL */}
       {showDownloadModal && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 backdrop-blur-xs p-0 sm:p-4"
@@ -1054,7 +1319,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <MusoPosMark size={40} />
                 <div>
                   <h3 className="text-base font-extrabold text-white">
-                    Download Muso Pos App
+                    Install Muso Pos App
                   </h3>
                   <p className="text-xs text-neutral-400">
                     Small size · Works offline on Android &amp; iPhone
@@ -1071,7 +1336,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </button>
             </div>
 
-            {/* Option 1: Install Directly / Launch */}
             <div className="bg-black border border-neutral-800 rounded-2xl p-4 space-y-3">
               <div className="text-sm font-bold text-white">
                 1. Fast Install (No Play Store needed)
@@ -1093,8 +1357,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <p className="text-xs text-neutral-300 leading-relaxed">
                   In Chrome on Android, tap the menu (three dots at top right) and choose{' '}
                   <strong className="text-white">Install app</strong> or{' '}
-                  <strong className="text-white">Add to Home screen</strong> — or launch
-                  the full offline app right now.
+                  <strong className="text-white">Add to Home screen</strong> — or start
+                  setting up your shop right now.
                 </p>
               )}
 
@@ -1102,16 +1366,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 type="button"
                 onClick={() => {
                   setShowDownloadModal(false);
-                  onLaunchApp(hasExistingShop ? 'PIN_LOGIN' : 'NEW_SHOP');
+                  onLaunchApp('NEW_SHOP');
                 }}
                 className="w-full min-h-[46px] rounded-xl bg-[#00C853] hover:bg-[#00E676] text-black font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer"
               >
-                <span>Open &amp; Start Selling Now</span>
+                <span>Start Free 30 Days</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Option 2: Get Android APK or Send Link to Phone */}
             <div className="bg-black border border-neutral-800 rounded-2xl p-4 space-y-3">
               <div className="text-sm font-bold text-white">
                 2. Want the Android APK on WhatsApp?

@@ -22,6 +22,7 @@ interface PaywallModalProps {
   onClose?: () => void;
 }
 
+export const IS_PLAY_STORE_BUILD = true;
 export const validateSpecialCode = activateSpecialCodeWithSupabase;
 
 export const PaywallModal: React.FC<PaywallModalProps> = ({
@@ -54,12 +55,32 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
 
   if (!isOpen) return null;
 
+  const isTestModeEnabled =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('test') === '1';
+
   const selectedDef =
     PLAN_CATALOG.find((p) => p.tier === selectedPlan) || PLAN_CATALOG[1];
   const selectedProductId =
     billingCycle === 'MONTHLY'
       ? selectedDef.monthlyProductId
       : selectedDef.yearlyProductId;
+  const selectedPriceUsd =
+    billingCycle === 'MONTHLY' ? selectedDef.priceMonthlyUsd : selectedDef.priceYearlyUsd;
+  const selectedPlanLabel = `${selectedDef.name} ($${selectedPriceUsd}/${
+    billingCycle === 'MONTHLY' ? 'month' : 'year'
+  })`;
+  const shopNameForMessage = (shopProfile.shopName || '').trim() || 'My Shop';
+
+  const supportWhatsAppMessage = 'Hello Muso Pos, I need help with my subscription.';
+  const supportWhatsAppUrl = `https://wa.me/263719109755?text=${encodeURIComponent(
+    supportWhatsAppMessage
+  )}`;
+
+  const ecoCashPaymentMessage = `Hello Muso Pos, I want to pay for ${selectedPlanLabel} and get activation code. Shop name: ${shopNameForMessage}`;
+  const ecoCashPaymentUrl = `https://wa.me/263719109755?text=${encodeURIComponent(
+    ecoCashPaymentMessage
+  )}`;
 
   const handleClose = () => {
     if (blockingMode) return;
@@ -285,9 +306,6 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
                       ? `Current Plan (${plan.name})`
                       : `Choose ${plan.name.charAt(0) + plan.name.slice(1).toLowerCase()}`}
                   </button>
-                  <div className="text-[10px] font-mono text-neutral-500 text-center truncate">
-                    Product ID: {productId}
-                  </div>
                 </div>
               </div>
             );
@@ -308,24 +326,58 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
         )}
 
         {/* Google Play Action Buttons */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div
+          className={`grid grid-cols-1 ${
+            isTestModeEnabled ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+          } gap-2`}
+        >
           <button
             type="button"
             onClick={handleSubscribe}
-            className="sm:col-span-3 min-h-[46px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[14px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+            className="sm:col-span-full min-h-[46px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[14px] font-extrabold flex items-center justify-center gap-2 cursor-pointer"
           >
             <ShieldCheck className="w-4 h-4" />
             <span>
               Subscribe with Google Play · {selectedDef.name} ($
-              {billingCycle === 'MONTHLY'
-                ? selectedDef.priceMonthlyUsd
-                : selectedDef.priceYearlyUsd}
-              /{billingCycle === 'MONTHLY' ? 'mo' : 'yr'})
+              {selectedPriceUsd}/{billingCycle === 'MONTHLY' ? 'mo' : 'yr'})
             </span>
           </button>
 
+          {/* Support / WhatsApp CTA */}
+          {IS_PLAY_STORE_BUILD ? (
+            <div className="sm:col-span-full bg-neutral-900 border border-neutral-800 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <p className="text-[12px] text-neutral-300 font-medium">
+                Need help with your plan, subscription, or activation?
+              </p>
+              <a
+                href={supportWhatsAppUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[38px] px-3.5 bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-emerald-300 rounded-xl text-[12px] font-bold flex items-center justify-center gap-1.5 shrink-0 transition-colors"
+              >
+                <MessageCircle className="w-4 h-4 text-emerald-400" />
+                <span>Contact Support</span>
+              </a>
+            </div>
+          ) : (
+            <div className="sm:col-span-full bg-neutral-900 border border-neutral-800 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <p className="text-[12px] text-neutral-200 font-medium">
+                Pay on Google Play, or pay EcoCash on WhatsApp and get an activation code.
+              </p>
+              <a
+                href={ecoCashPaymentUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[38px] px-3.5 bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl text-[12px] font-bold flex items-center justify-center gap-1.5 shrink-0 transition-colors"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>Pay EcoCash on WhatsApp</span>
+              </a>
+            </div>
+          )}
+
           {/* OR Divider & Special Code Entry */}
-          <div className="sm:col-span-3 flex items-center gap-3 py-1">
+          <div className="sm:col-span-full flex items-center gap-3 py-1">
             <div className="flex-1 h-px bg-neutral-800" />
             <span className="text-[11px] font-extrabold text-neutral-400 tracking-wider">OR</span>
             <div className="flex-1 h-px bg-neutral-800" />
@@ -337,7 +389,7 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
               setShowSpecialCode((v) => !v);
               setStatusMsg(null);
             }}
-            className="sm:col-span-3 min-h-[42px] bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-100 rounded-xl text-[13px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+            className="sm:col-span-full min-h-[42px] bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-100 rounded-xl text-[13px] font-bold flex items-center justify-center gap-2 cursor-pointer"
           >
             <KeyRound className="w-4 h-4 text-emerald-400" />
             <span>I have a Special Code</span>
@@ -346,7 +398,7 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
           {showSpecialCode && (
             <form
               onSubmit={handleActivateSpecialCode}
-              className="sm:col-span-3 bg-neutral-900 border border-neutral-700 rounded-xl p-3 flex flex-col sm:flex-row gap-2 items-stretch sm:items-center"
+              className="sm:col-span-full bg-neutral-900 border border-neutral-700 rounded-xl p-3 flex flex-col sm:flex-row gap-2 items-stretch sm:items-center"
             >
               <input
                 type="text"
@@ -387,18 +439,20 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
             <span>Manage in Google Play</span>
           </a>
 
-          <button
-            type="button"
-            onClick={() => setShowTestUnlock((v) => !v)}
-            className="min-h-[40px] px-3 bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-amber-300 rounded-xl text-[12px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            <span>Unlock for Testing</span>
-          </button>
+          {isTestModeEnabled && (
+            <button
+              type="button"
+              onClick={() => setShowTestUnlock((v) => !v)}
+              className="min-h-[40px] px-3 bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-amber-300 rounded-xl text-[12px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Unlock for Testing</span>
+            </button>
+          )}
         </div>
 
-        {/* Inline Testing Code Unlock (code: 123456) */}
-        {showTestUnlock && (
+        {/* Inline Testing Code Unlock (only visible when ?test=1 is in URL) */}
+        {isTestModeEnabled && showTestUnlock && (
           <form
             onSubmit={handleTestUnlock}
             className="bg-neutral-900 border border-neutral-700 rounded-xl p-3 flex flex-col sm:flex-row gap-2 items-stretch sm:items-center"
@@ -425,13 +479,17 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 font-semibold">
             <div>✓ Cancel anytime in Google Play</div>
             <div>✓ Your stock &amp; sales are never deleted</div>
-            <div>✓ Pay with EcoCash / Bank Card via Google Play</div>
+            <div>
+              {IS_PLAY_STORE_BUILD
+                ? '✓ Secure in-app billing via Google Play'
+                : '✓ Pay via Google Play or EcoCash on WhatsApp'}
+            </div>
           </div>
           <div className="pt-1.5 border-t border-neutral-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-400">
             <span>
-              Questions? WhatsApp us:{' '}
+              {IS_PLAY_STORE_BUILD ? 'Support: WhatsApp us: ' : 'Questions? WhatsApp us: '}
               <a
-                href="https://wa.me/263719109755"
+                href={IS_PLAY_STORE_BUILD ? supportWhatsAppUrl : ecoCashPaymentUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-emerald-400 font-bold hover:underline inline-flex items-center gap-1"

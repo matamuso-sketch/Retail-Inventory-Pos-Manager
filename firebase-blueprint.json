@@ -20,6 +20,14 @@
         "autoBackupDaily": { "type": "boolean" },
         "expenseApprovalMode": { "type": "string", "maxLength": 32 },
         "expenseApprovalLimitUsd": { "type": "number" },
+        "openingCapitalUsd": { "type": "number" },
+        "openingCashUsd": { "type": "number" },
+        "openingBankUsd": { "type": "number" },
+        "openingMobileMoneyUsd": { "type": "number" },
+        "drawingsUsd": { "type": "number" },
+        "openingBalancesLocked": { "type": "boolean" },
+        "openingBalancesLockedBy": { "type": "string", "maxLength": 140 },
+        "openingBalancesLockedAt": { "type": "string", "maxLength": 64 },
         "visibleReports": { "type": "array" },
         "notifications": { "type": "array" },
         "updatedAt": { "type": "string", "maxLength": 64 }
@@ -161,6 +169,10 @@
     "/shops/{shopId}/commissionDispatches/{docId}": {
       "schema": { "$ref": "#/entities/ShopRecord" },
       "description": "Commission stock dispatches, return records, and balancing slips."
+    },
+    "/shops/{shopId}/balanceAdjustments/{docId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Permanent immutable Balance Sheet opening locks, adjustments, approvals, and reversals."
     }
   }
 }

@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import {
+  BalanceAdjustmentRecord,
   ExpenseRecord,
   GrnRecord,
   Product,
@@ -12,6 +13,7 @@ import {
   ShopProfile,
   StockwalkReport,
 } from '../types/retail';
+import { formatBalanceAccountLabel } from './balanceLedger';
 import { IndividualBalanceReport, SummarisedBalanceReport } from './balancesReport';
 import { DailySummaryData } from './dailySummary';
 import { formatDiscountTag, getSaleDiscountBreakdown } from './discountUtils';
@@ -1193,13 +1195,89 @@ export function downloadPnlPdf(
   );
 }
 
+function appendBalanceAuditPages(
+  doc: jsPDF,
+  shopProfile: ShopProfile,
+  records: BalanceAdjustmentRecord[],
+  startOnNewPage: boolean,
+  filterSummary?: string
+) {
+  let y = startOnNewPage
+    ? (() => {
+        doc.addPage();
+        return drawHeader(doc, shopProfile, 'Balance Sheet Adjustment Audit Trail', [
+          filterSummary || `Total Audit Records: ${records.length}`,
+          `Generated: ${new Date().toLocaleString()}`,
+        ]);
+      })()
+    : drawHeader(doc, shopProfile, 'Balance Sheet Adjustment Audit Trail', [
+        filterSummary || `Total Audit Records: ${records.length}`,
+        `Generated: ${new Date().toLocaleString()}`,
+      ]);
+
+  if (records.length === 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(100, 100, 100);
+    doc.text('No balance sheet lock, unlock, or adjustment records recorded yet.', 14, y + 4);
+    return;
+  }
+
+  records.forEach((rec) => {
+    if (y > 252) {
+      doc.addPage();
+      y = 16;
+    }
+    doc.setDrawColor(215, 220, 226);
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(14, y - 3.5, 182, 23, 1.5, 1.5, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.8);
+    doc.setTextColor(15, 23, 42);
+    const statusText = rec.isReversed ? `${rec.approvalStatus} · REVERSED` : rec.approvalStatus;
+    doc.text(
+      `${rec.adjustmentNumber}  |  ${rec.reasonCategory}  (${statusText})`,
+      17,
+      y + 0.5
+    );
+    doc.setTextColor(4, 120, 87);
+    doc.text(formatUsd(rec.amountUsd || 0), 193, y + 0.5, { align: 'right' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(71, 85, 105);
+    const metaLine = `${rec.effectiveDate} (${new Date(rec.createdAt).toLocaleString()}) · Done by: ${rec.doneByName} (${rec.doneByRole})${rec.approvedByName ? ` · Approved by: ${rec.approvedByName}` : ''}`;
+    doc.text(metaLine.slice(0, 118), 17, y + 5.5);
+
+    const legsLine =
+      rec.legs && rec.legs.length > 0
+        ? rec.legs
+            .map(
+              (l) =>
+                `${formatBalanceAccountLabel(l.account)} ${l.direction === 'INCREASE' ? '+' : '-'}${formatUsd(l.amountUsd)} (${formatUsd(l.balanceBeforeUsd)} -> ${formatUsd(l.balanceAfterUsd)})`
+            )
+            .join(' | ')
+        : `${formatBalanceAccountLabel(rec.account)} (${rec.direction})`;
+    doc.setTextColor(15, 23, 42);
+    doc.text(legsLine.slice(0, 118), 17, y + 10.5);
+
+    const noteLine = `Note: ${rec.note}${rec.referenceNo ? ` · Ref: ${rec.referenceNo}` : ''}${rec.reversedByAdjNumber ? ` · Reversed by ${rec.reversedByAdjNumber}` : ''}${rec.reversalOfAdjNumber ? ` · Reversal of ${rec.reversalOfAdjNumber}` : ''}`;
+    doc.setTextColor(51, 65, 85);
+    doc.text(noteLine.slice(0, 118), 17, y + 15.5);
+
+    y += 26;
+  });
+}
+
 export function downloadBalanceSheetPdf(
   bs: BalanceSheetData,
-  shopProfile: ShopProfile
+  shopProfile: ShopProfile,
+  balanceAdjustments: BalanceAdjustmentRecord[] = []
 ): ExportResult {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   let y = drawHeader(doc, shopProfile, 'Balance Sheet (Statement of Financial Position)', [
-    `As At Date: ${bs.asAtDate}    |    Status: ${bs.isBalanced ? 'BALANCED' : `OUT OF BALANCE (Diff: ${formatUsd(bs.difference)})`}`,
+    `As At Date: ${bs.asAtDate}    |    Status: ${bs.isBalanced ? 'BALANCED' : `NOT BALANCED (Diff: ${formatUsd(bs.difference)})`}`,
     `Generated: ${new Date().toLocaleString()}`,
   ]);
 
@@ -1217,8 +1295,8 @@ export function downloadBalanceSheetPdf(
     y += 6.8;
   };
 
-  const lineRow = (label: string, amount: number, bold = false) => {
-    if (y > 272) {
+  const lineRow = (label: string, amount: number, bold = false, subDetail?: string) => {
+    if (y > 270) {
       doc.addPage();
       y = 16;
     }
@@ -1227,13 +1305,35 @@ export function downloadBalanceSheetPdf(
     doc.setTextColor(15, 23, 42);
     doc.text(label, 18, y);
     doc.text(formatUsd(amount), 194, y, { align: 'right' });
-    y += 5.8;
+    y += subDetail ? 4.4 : 5.8;
+    if (subDetail) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.4);
+      doc.setTextColor(100, 116, 139);
+      doc.text(subDetail, 20, y);
+      y += 4.6;
+    }
   };
 
   sectionHeader('ASSETS');
-  lineRow('Cash on Hand', bs.cashOnHand);
-  lineRow('Bank', bs.bankBalance);
-  lineRow('Mobile Money', bs.mobileMoneyBalance);
+  lineRow(
+    'Cash on Hand',
+    bs.cashOnHand,
+    false,
+    `Open ${formatUsd(bs.cashBreakdown.opening)}  |  +In ${formatUsd(bs.cashBreakdown.increases)}  |  -Out ${formatUsd(bs.cashBreakdown.decreases)}`
+  );
+  lineRow(
+    'Bank',
+    bs.bankBalance,
+    false,
+    `Open ${formatUsd(bs.bankBreakdown.opening)}  |  +In ${formatUsd(bs.bankBreakdown.increases)}  |  -Out ${formatUsd(bs.bankBreakdown.decreases)}`
+  );
+  lineRow(
+    'Mobile Money',
+    bs.mobileMoneyBalance,
+    false,
+    `Open ${formatUsd(bs.mobileBreakdown.opening)}  |  +In ${formatUsd(bs.mobileBreakdown.increases)}  |  -Out ${formatUsd(bs.mobileBreakdown.decreases)}`
+  );
   lineRow('Stock at Cost (Closing Stock)', bs.stockAtCost);
   lineRow('Customer Balances (What Customers Owe You)', bs.customerBalances);
   lineRow('Total Assets', bs.totalAssets, true);
@@ -1242,14 +1342,16 @@ export function downloadBalanceSheetPdf(
   sectionHeader('LIABILITIES');
   lineRow('Supplier Balances (What You Owe Suppliers)', bs.supplierBalances);
   lineRow('Unpaid Expenses / Accruals', bs.unpaidExpensesAccruals);
+  lineRow('Loans Payable', bs.loansPayable);
   lineRow('Total Liabilities', bs.totalLiabilities, true);
   y += 3;
 
   sectionHeader('EQUITY');
   lineRow('Opening Capital', bs.openingCapital);
-  lineRow('Net Profit (from P&L)', bs.netProfitForPeriod);
+  lineRow('Add: Capital Injections', bs.capitalInjections);
   lineRow('Less: Drawings', -bs.drawings);
-  lineRow('Total Equity', bs.totalEquity, true);
+  lineRow('Add: Net Profit (from P&L)', bs.netProfitForPeriod);
+  lineRow('Closing Capital (Total Equity)', bs.closingCapital, true);
   y += 4;
 
   doc.setDrawColor(160, 160, 160);
@@ -1261,16 +1363,38 @@ export function downloadBalanceSheetPdf(
   doc.setTextColor(bs.isBalanced ? 4 : 185, bs.isBalanced ? 120 : 28, bs.isBalanced ? 87 : 28);
   doc.text(`Total Liabilities + Equity: ${formatUsd(bs.totalLiabilitiesAndEquity)}`, 14, y);
   doc.text(
-    bs.isBalanced ? 'BALANCED' : `OUT OF BALANCE (${formatUsd(bs.difference)})`,
+    bs.isBalanced ? 'BALANCED' : `NOT BALANCED (${formatUsd(bs.difference)})`,
     194,
     y,
     { align: 'right' }
+  );
+
+  appendBalanceAuditPages(
+    doc,
+    shopProfile,
+    balanceAdjustments,
+    true,
+    `Balance Sheet As At ${bs.asAtDate}  |  Audit Entries: ${balanceAdjustments.length}`
   );
 
   return deliverJsPdf(
     doc,
     `Balance_Sheet_As_At_${bs.asAtDate}.pdf`,
     `${shopProfile.shopName || 'Muso Pos'} — Balance Sheet as at ${bs.asAtDate}: Assets ${formatUsd(bs.totalAssets)}, Equity ${formatUsd(bs.totalEquity)}`
+  );
+}
+
+export function downloadBalanceAuditPdf(
+  records: BalanceAdjustmentRecord[],
+  shopProfile: ShopProfile,
+  filterSummary?: string
+): ExportResult {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  appendBalanceAuditPages(doc, shopProfile, records, false, filterSummary);
+  return deliverJsPdf(
+    doc,
+    `Balance_Audit_Trail_${new Date().toISOString().slice(0, 10)}.pdf`,
+    `${shopProfile.shopName || 'Muso Pos'} — Balance Sheet Audit Trail (${records.length} records)`
   );
 }
 

@@ -7,15 +7,11 @@ export const SPECIAL_CODE_EXPIRY_STORAGE_KEY = 'muso_pos_special_code_expiry';
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 
-export interface SpecialCodeRow {
-  code: string;
-  days: number | null;
-  plan: string | null;
-  customer_phone: string | null;
-  is_used: boolean | null;
-  used_by: string | null;
-  used_at: string | null;
-  expires_at: string | null;
+export interface ActivateSpecialCodeRpcResponse {
+  status?: string;
+  plan?: string | null;
+  days?: number | null;
+  message?: string | null;
 }
 
 export interface SpecialCodeActivationResult {
@@ -35,7 +31,7 @@ export function normalizePlanTier(rawPlan: string | null | undefined): Exclude<P
 }
 
 export function cleanSpecialCodeInput(rawCode: string): string {
-  return rawCode.replace(/[-\s]/g, '').toUpperCase();
+  return rawCode.trim().replace(/[-\s]/g, '').toUpperCase();
 }
 
 export function saveSpecialCodeExpiryToLocalStorage(expiresAtIso: string): void {
@@ -60,100 +56,77 @@ export async function activateSpecialCodeWithSupabase(params: {
   rawCode: string;
   usedByLabel?: string;
 }): Promise<SpecialCodeActivationResult> {
-  const cleanCode = cleanSpecialCodeInput(params.rawCode);
-  if (!cleanCode) {
+  const cleanedCode = cleanSpecialCodeInput(params.rawCode);
+  if (!cleanedCode) {
     return { valid: false, message: 'Invalid code' };
   }
 
+  const shopNameOrPhone = (params.usedByLabel || '').trim() || 'Muso POS';
+
   try {
-    // 1. Search special_codes where code = entered code
-    const { data, error } = await supabase
-      .from('special_codes')
-      .select('code, days, plan, customer_phone, is_used, used_by, used_at, expires_at')
-      .eq('code', cleanCode)
-      .maybeSingle<SpecialCodeRow>();
+    const { data, error } = await supabase.rpc('activate_special_code', {
+      p_code: cleanedCode,
+      p_used_by: shopNameOrPhone,
+    });
 
     if (error) {
-      if (error.code === '42501' || /permission denied/i.test(error.message || '')) {
-        return {
-          valid: false,
-          message:
-            'Unable to verify code: permission denied on special_codes table in Supabase.',
-        };
-      }
+      const detailParts = [error.message, error.details, error.hint].filter(
+        (part): part is string => typeof part === 'string' && part.trim().length > 0
+      );
       return {
         valid: false,
-        message: error.message || 'Could not verify code. Please check your connection.',
+        message: detailParts.join(' — ') || 'Could not activate special code.',
       };
     }
 
-    // 2. If not found, show "Invalid code"
-    if (!data) {
-      return { valid: false, message: 'Invalid code' };
+    const rpcData = (Array.isArray(data) ? data[0] : data) as
+      | ActivateSpecialCodeRpcResponse
+      | null
+      | undefined;
+    const status = String(rpcData?.status || '')
+      .trim()
+      .toLowerCase();
+
+    if (status === 'not_found') {
+      return { valid: false, message: rpcData?.message || 'Invalid code' };
     }
 
-    // 3. If is_used = true, show "Code already used"
-    if (data.is_used === true) {
-      return { valid: false, message: 'Code already used' };
+    if (status === 'already_used') {
+      return { valid: false, message: rpcData?.message || 'Code already used' };
     }
 
-    // 4. If expires_at is past, show "Code expired"
-    if (data.expires_at) {
-      const codeExpMs = new Date(data.expires_at).getTime();
-      if (!Number.isNaN(codeExpMs) && codeExpMs <= Date.now()) {
-        return { valid: false, message: 'Code expired' };
-      }
+    if (status === 'expired') {
+      return { valid: false, message: rpcData?.message || 'Code expired' };
     }
 
-    // 5. Valid: prepare activated plan & days and local expiry timestamp
-    const activeDays = Math.max(1, Math.round(Number(data.days) || 30));
-    const activatedPlan = normalizePlanTier(data.plan);
-    const nowIso = new Date().toISOString();
+    if (status !== 'success') {
+      return {
+        valid: false,
+        message:
+          rpcData?.message ||
+          (status
+            ? `Activation failed (${status})`
+            : 'Unexpected activation response from server.'),
+      };
+    }
+
+    const activeDays = Math.max(1, Math.round(Number(rpcData?.days) || 30));
+    const activatedPlan = normalizePlanTier(rpcData?.plan);
     const activationExpiresAt = new Date(
       Date.now() + activeDays * 24 * 60 * 60 * 1000
     ).toISOString();
 
-    // 6. Update that row: is_used = true, used_at = now, used_by = shop phone/name if available
-    const usedByValue = (params.usedByLabel || '').trim() || 'Muso POS';
-    const { data: updatedRows, error: updateError } = await supabase
-      .from('special_codes')
-      .update({
-        is_used: true,
-        used_at: nowIso,
-        used_by: usedByValue,
-      })
-      .eq('code', data.code)
-      .or('is_used.is.null,is_used.eq.false')
-      .select('code');
-
-    if (updateError) {
-      if (updateError.code === '42501' || /permission denied/i.test(updateError.message || '')) {
-        return {
-          valid: false,
-          message:
-            'Unable to activate code: update permission denied on special_codes table in Supabase.',
-        };
-      }
-      return {
-        valid: false,
-        message: updateError.message || 'Could not activate special code. Please try again.',
-      };
-    }
-
-    if (!updatedRows || updatedRows.length === 0) {
-      return { valid: false, message: 'Code already used' };
-    }
-
     saveSpecialCodeExpiryToLocalStorage(activationExpiresAt);
 
-    // 7. Show success message "Activated for X days"
     return {
       valid: true,
-      message: `Activated for ${activeDays} ${activeDays === 1 ? 'day' : 'days'}`,
+      message:
+        rpcData?.message ||
+        `Activated ${activatedPlan} for ${activeDays} ${activeDays === 1 ? 'day' : 'days'}`,
       plan: activatedPlan,
       days: activeDays,
       expiresAt: activationExpiresAt,
-      code: data.code,
+      code: cleanedCode,
     };
   } catch (err) {
     return {

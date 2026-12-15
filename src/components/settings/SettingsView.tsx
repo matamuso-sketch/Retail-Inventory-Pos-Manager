@@ -15,6 +15,7 @@ import {
   HelpCircle,
   Info,
   KeyRound,
+  Lock,
   MessageCircle,
   Monitor,
   Plus,
@@ -476,11 +477,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       autoBackupDaily: draft.autoBackupDaily,
       expenseApprovalMode: draft.expenseApprovalMode || 'ALL',
       expenseApprovalLimitUsd: Math.max(0, Number(draft.expenseApprovalLimitUsd ?? 20) || 0),
-      openingCapitalUsd: Number(draft.openingCapitalUsd ?? 0) || 0,
-      openingCashUsd: Number(draft.openingCashUsd ?? 0) || 0,
-      openingBankUsd: Number(draft.openingBankUsd ?? 0) || 0,
-      openingMobileMoneyUsd: Number(draft.openingMobileMoneyUsd ?? 0) || 0,
-      drawingsUsd: Math.max(0, Number(draft.drawingsUsd ?? 0) || 0),
       allowNegativeStock: Boolean(draft.allowNegativeStock),
     });
     notify('Shop Profile & Receipt settings saved.');
@@ -1014,93 +1010,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  <div>
-                    <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
-                      Opening Capital ($)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={draft.openingCapitalUsd ?? 0}
-                      onChange={(e) =>
-                        setDraft((d) => ({
-                          ...d,
-                          openingCapitalUsd: Number(e.target.value) || 0,
-                        }))
-                      }
-                      className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
-                    />
+                <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[12px] font-bold text-neutral-200">
+                      <Lock className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Opening Balances, Capital &amp; Drawings (Read-Only)</span>
+                    </div>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                        shopProfile.openingBalancesLocked
+                          ? 'bg-emerald-950/60 border-emerald-700 text-emerald-300'
+                          : 'bg-amber-950/60 border-amber-700 text-amber-300'
+                      }`}
+                    >
+                      {shopProfile.openingBalancesLocked ? 'LOCKED' : 'SETUP REQUIRED'}
+                    </span>
                   </div>
-                  <div>
-                    <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
-                      Owner Drawings ($)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={draft.drawingsUsd ?? 0}
-                      onChange={(e) =>
-                        setDraft((d) => ({
-                          ...d,
-                          drawingsUsd: Number(e.target.value) || 0,
-                        }))
-                      }
-                      className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
-                    />
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                    <div className="bg-neutral-900 border border-neutral-800 rounded-lg px-2.5 py-1.5">
+                      <div className="text-neutral-400">Opening Capital</div>
+                      <div className="font-mono font-bold text-white">
+                        ${(Number(shopProfile.openingCapitalUsd ?? 0)).toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="bg-neutral-900 border border-neutral-800 rounded-lg px-2.5 py-1.5">
+                      <div className="text-neutral-400">Opening Drawings</div>
+                      <div className="font-mono font-bold text-white">
+                        ${(Number(shopProfile.drawingsUsd ?? 0)).toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="bg-neutral-900 border border-neutral-800 rounded-lg px-2.5 py-1.5">
+                      <div className="text-neutral-400">Opening Cash</div>
+                      <div className="font-mono font-bold text-white">
+                        ${(Number(shopProfile.openingCashUsd ?? 0)).toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="bg-neutral-900 border border-neutral-800 rounded-lg px-2.5 py-1.5">
+                      <div className="text-neutral-400">Opening Bank</div>
+                      <div className="font-mono font-bold text-white">
+                        ${(Number(shopProfile.openingBankUsd ?? 0)).toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="bg-neutral-900 border border-neutral-800 rounded-lg px-2.5 py-1.5">
+                      <div className="text-neutral-400">Opening Mobile Money</div>
+                      <div className="font-mono font-bold text-white">
+                        ${(Number(shopProfile.openingMobileMoneyUsd ?? 0)).toFixed(2)}
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
-                      Opening Cash ($)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={draft.openingCashUsd ?? 0}
-                      onChange={(e) =>
-                        setDraft((d) => ({
-                          ...d,
-                          openingCashUsd: Number(e.target.value) || 0,
-                        }))
-                      }
-                      className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
-                      Opening Bank ($)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={draft.openingBankUsd ?? 0}
-                      onChange={(e) =>
-                        setDraft((d) => ({
-                          ...d,
-                          openingBankUsd: Number(e.target.value) || 0,
-                        }))
-                      }
-                      className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-neutral-300 font-semibold block mb-1">
-                      Opening Mobile Money ($)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={draft.openingMobileMoneyUsd ?? 0}
-                      onChange={(e) =>
-                        setDraft((d) => ({
-                          ...d,
-                          openingMobileMoneyUsd: Number(e.target.value) || 0,
-                        }))
-                      }
-                      className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono"
-                    />
-                  </div>
+                  <p className="text-[11px] text-neutral-400">
+                    To lock, unlock with Owner PIN, or record capital/drawings/cash adjustments with full audit history, go to{' '}
+                    <span className="text-emerald-400 font-semibold">Reports &gt; Balance Sheet</span>.
+                  </p>
                 </div>
 
                 {activeUser?.role === 'ADMIN' && (

@@ -1,4 +1,5 @@
 import {
+  BalanceAdjustmentRecord,
   ExpenseRecord,
   GrnRecord,
   Product,
@@ -10,6 +11,7 @@ import {
   ShiftSession,
   StockwalkReport,
 } from '../types/retail';
+import { formatBalanceAccountLabel } from './balanceLedger';
 import { IndividualBalanceReport, SummarisedBalanceReport } from './balancesReport';
 import { DailySummaryData } from './dailySummary';
 import { formatDiscountTag, getSaleDiscountBreakdown } from './discountUtils';
@@ -1073,33 +1075,134 @@ export function downloadPnlToCsv(pnl: PnlReportData, shopName: string): ExportRe
 function buildBalanceSheetRows(bs: BalanceSheetData, shopName: string): (string | number)[][] {
   return [
     [`${shopName || 'Muso Pos'} — Balance Sheet`],
-    ['As At Date', bs.asAtDate, bs.isBalanced ? 'BALANCED' : `OUT OF BALANCE (Diff: ${bs.difference.toFixed(2)})`],
+    ['As At Date', bs.asAtDate, bs.isBalanced ? 'BALANCED' : `NOT BALANCED (Diff: ${bs.difference.toFixed(2)})`],
     [],
-    ['Section', 'Account', 'Amount (USD)'],
-    ['ASSETS', 'Cash on Hand', Number(bs.cashOnHand.toFixed(2))],
-    ['ASSETS', 'Bank', Number(bs.bankBalance.toFixed(2))],
-    ['ASSETS', 'Mobile Money', Number(bs.mobileMoneyBalance.toFixed(2))],
-    ['ASSETS', 'Stock at Cost (Closing Stock)', Number(bs.stockAtCost.toFixed(2))],
-    ['ASSETS', 'Customer Balances (What Customers Owe You)', Number(bs.customerBalances.toFixed(2))],
-    ['ASSETS', 'Total Assets', Number(bs.totalAssets.toFixed(2))],
+    ['Section', 'Account', 'Opening (USD)', 'Increases (USD)', 'Decreases (USD)', 'Closing / Amount (USD)'],
+    [
+      'ASSETS',
+      'Cash on Hand',
+      Number(bs.cashBreakdown.opening.toFixed(2)),
+      Number(bs.cashBreakdown.increases.toFixed(2)),
+      Number(bs.cashBreakdown.decreases.toFixed(2)),
+      Number(bs.cashOnHand.toFixed(2)),
+    ],
+    [
+      'ASSETS',
+      'Bank',
+      Number(bs.bankBreakdown.opening.toFixed(2)),
+      Number(bs.bankBreakdown.increases.toFixed(2)),
+      Number(bs.bankBreakdown.decreases.toFixed(2)),
+      Number(bs.bankBalance.toFixed(2)),
+    ],
+    [
+      'ASSETS',
+      'Mobile Money',
+      Number(bs.mobileBreakdown.opening.toFixed(2)),
+      Number(bs.mobileBreakdown.increases.toFixed(2)),
+      Number(bs.mobileBreakdown.decreases.toFixed(2)),
+      Number(bs.mobileMoneyBalance.toFixed(2)),
+    ],
+    ['ASSETS', 'Stock at Cost (Closing Stock)', '', '', '', Number(bs.stockAtCost.toFixed(2))],
+    ['ASSETS', 'Customer Balances (What Customers Owe You)', '', '', '', Number(bs.customerBalances.toFixed(2))],
+    ['ASSETS', 'Total Assets', '', '', '', Number(bs.totalAssets.toFixed(2))],
     [],
-    ['LIABILITIES', 'Supplier Balances (What You Owe Suppliers)', Number(bs.supplierBalances.toFixed(2))],
-    ['LIABILITIES', 'Unpaid Expenses / Accruals', Number(bs.unpaidExpensesAccruals.toFixed(2))],
-    ['LIABILITIES', 'Total Liabilities', Number(bs.totalLiabilities.toFixed(2))],
+    ['LIABILITIES', 'Supplier Balances (What You Owe Suppliers)', '', '', '', Number(bs.supplierBalances.toFixed(2))],
+    ['LIABILITIES', 'Unpaid Expenses / Accruals', '', '', '', Number(bs.unpaidExpensesAccruals.toFixed(2))],
+    ['LIABILITIES', 'Loans Payable', '', '', '', Number(bs.loansPayable.toFixed(2))],
+    ['LIABILITIES', 'Total Liabilities', '', '', '', Number(bs.totalLiabilities.toFixed(2))],
     [],
-    ['EQUITY', 'Opening Capital', Number(bs.openingCapital.toFixed(2))],
-    ['EQUITY', 'Net Profit (from P&L)', Number(bs.netProfitForPeriod.toFixed(2))],
-    ['EQUITY', 'Less: Drawings', Number((-bs.drawings).toFixed(2))],
-    ['EQUITY', 'Total Equity', Number(bs.totalEquity.toFixed(2))],
+    ['EQUITY', 'Opening Capital', '', '', '', Number(bs.openingCapital.toFixed(2))],
+    ['EQUITY', 'Add: Capital Injections', '', '', '', Number(bs.capitalInjections.toFixed(2))],
+    ['EQUITY', 'Less: Drawings', '', '', '', Number((-bs.drawings).toFixed(2))],
+    ['EQUITY', 'Add: Net Profit (from P&L)', '', '', '', Number(bs.netProfitForPeriod.toFixed(2))],
+    ['EQUITY', 'Closing Capital (Total Equity)', '', '', '', Number(bs.closingCapital.toFixed(2))],
     [],
-    ['CHECK', 'Total Liabilities + Equity', Number(bs.totalLiabilitiesAndEquity.toFixed(2))],
+    ['CHECK', 'Total Liabilities + Equity', '', '', '', Number(bs.totalLiabilitiesAndEquity.toFixed(2))],
   ];
 }
 
-export function downloadBalanceSheetToExcel(bs: BalanceSheetData, shopName: string): ExportResult {
-  const rows = buildBalanceSheetRows(bs, shopName);
+function buildBalanceAuditRows(
+  records: BalanceAdjustmentRecord[],
+  shopName: string
+): (string | number)[][] {
+  const rows: (string | number)[][] = [
+    [`${shopName || 'Muso Pos'} — Balance Sheet Adjustment Audit Trail`],
+    ['Generated', new Date().toLocaleString(), `Records: ${records.length}`],
+    [],
+    [
+      'Adjustment No',
+      'Event Type',
+      'Status',
+      'Effective Date',
+      'Recorded At',
+      'Accounts / Legs',
+      'Direction',
+      'Amount (USD)',
+      'Balance Before (USD)',
+      'Balance After (USD)',
+      'Reason Category',
+      'Note / Documentation',
+      'Reference',
+      'Done By',
+      'Approved / Action By',
+      'Reversed By / Note',
+    ],
+  ];
+
+  records.forEach((rec) => {
+    const legSummary =
+      rec.legs && rec.legs.length > 0
+        ? rec.legs
+            .map(
+              (l) =>
+                `${formatBalanceAccountLabel(l.account)} (${l.direction === 'INCREASE' ? '+' : '-'}$${l.amountUsd.toFixed(2)}: $${l.balanceBeforeUsd.toFixed(2)} -> $${l.balanceAfterUsd.toFixed(2)})`
+            )
+            .join(' | ')
+        : formatBalanceAccountLabel(rec.account);
+
+    rows.push([
+      rec.adjustmentNumber,
+      rec.eventType,
+      rec.isReversed ? `${rec.approvalStatus} (REVERSED)` : rec.approvalStatus,
+      rec.effectiveDate,
+      new Date(rec.createdAt).toLocaleString(),
+      legSummary,
+      rec.direction,
+      Number((rec.amountUsd || 0).toFixed(2)),
+      Number((rec.balanceBeforeUsd || 0).toFixed(2)),
+      Number((rec.balanceAfterUsd || 0).toFixed(2)),
+      rec.reasonCategory,
+      rec.note,
+      rec.referenceNo || '',
+      `${rec.doneByName} (${rec.doneByRole})`,
+      rec.approvedByName
+        ? `${rec.approvedByName} (${rec.approvedByRole || 'ADMIN'})`
+        : rec.rejectedByName
+        ? `Rejected: ${rec.rejectedByName}`
+        : '',
+      rec.isReversed
+        ? `Reversed by ${rec.reversedByAdjNumber || ''} (${rec.reversedReason || ''})`
+        : rec.reversalOfAdjNumber
+        ? `Reversal of ${rec.reversalOfAdjNumber}`
+        : '',
+    ]);
+  });
+
+  return rows;
+}
+
+export function downloadBalanceSheetToExcel(
+  bs: BalanceSheetData,
+  shopName: string,
+  balanceAdjustments: BalanceAdjustmentRecord[] = []
+): ExportResult {
+  const sheetRows = buildBalanceSheetRows(bs, shopName);
+  const auditRows = buildBalanceAuditRows(balanceAdjustments, shopName);
   return deliverXlsx(
-    [{ name: 'Balance Sheet', rows }],
+    [
+      { name: 'Balance Sheet', rows: sheetRows },
+      { name: 'Audit Trail', rows: auditRows },
+    ],
     `Balance_Sheet_As_At_${bs.asAtDate}.xlsx`,
     `${shopName || 'Muso Pos'} — Balance Sheet (${bs.asAtDate}): Total Assets ${formatUsd(bs.totalAssets)}`
   );
@@ -1111,6 +1214,30 @@ export function downloadBalanceSheetToCsv(bs: BalanceSheetData, shopName: string
     rows.slice(3),
     `Balance_Sheet_As_At_${bs.asAtDate}.csv`,
     `${shopName || 'Muso Pos'} — Balance Sheet CSV (${bs.asAtDate})`
+  );
+}
+
+export function downloadBalanceAuditToExcel(
+  records: BalanceAdjustmentRecord[],
+  shopName: string
+): ExportResult {
+  const rows = buildBalanceAuditRows(records, shopName);
+  return deliverXlsx(
+    [{ name: 'Audit Trail', rows }],
+    `Balance_Audit_Trail_${new Date().toISOString().slice(0, 10)}.xlsx`,
+    `${shopName || 'Muso Pos'} — Balance Audit Trail (${records.length} records)`
+  );
+}
+
+export function downloadBalanceAuditToCsv(
+  records: BalanceAdjustmentRecord[],
+  shopName: string
+): ExportResult {
+  const rows = buildBalanceAuditRows(records, shopName);
+  return deliverCsv(
+    rows.slice(3),
+    `Balance_Audit_Trail_${new Date().toISOString().slice(0, 10)}.csv`,
+    `${shopName || 'Muso Pos'} — Balance Audit Trail CSV (${records.length} records)`
   );
 }
 

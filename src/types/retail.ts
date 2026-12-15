@@ -1,3 +1,5 @@
+export const IS_PLAY_STORE_BUILD = true;
+
 export type CurrencyCode = 'USD' | 'ZiG' | 'ZAR' | 'BWP';
 
 export type PaymentMethod = 'Cash' | 'EcoCash' | 'Bank Transfer' | 'Card' | 'Credit';
@@ -168,10 +170,30 @@ export interface TillRegister {
   createdAt: string;
 }
 
+export type ShopType =
+  | 'Shop'
+  | 'Tuckshop'
+  | 'Butchery'
+  | 'Bakery'
+  | 'Hardware'
+  | 'Salon'
+  | 'Vendor';
+
+export const SHOP_TYPES: ShopType[] = [
+  'Shop',
+  'Tuckshop',
+  'Butchery',
+  'Bakery',
+  'Hardware',
+  'Salon',
+  'Vendor',
+];
+
 export interface ShopProfile {
   shopId: string;
   shopCode: string;
   shopName: string;
+  shopType?: ShopType;
   adminName?: string;
   phone: string;
   address: string;
@@ -190,6 +212,12 @@ export interface ShopProfile {
   openingBankUsd?: number;
   openingMobileMoneyUsd?: number;
   drawingsUsd?: number;
+  openingBalancesLocked?: boolean;
+  openingBalancesLockedBy?: string;
+  openingBalancesLockedByRole?: UserRole;
+  openingBalancesLockedAt?: string;
+  openingBalancesUnlockedAt?: string;
+  openingBalancesUnlockedBy?: string;
   allowNegativeStock?: boolean;
   visibleReports?: string[];
 }
@@ -780,12 +808,103 @@ export interface PendingSyncItem {
     | 'VARIANCE'
     | 'COMMISSION_SELLER'
     | 'COMMISSION_DISPATCH'
+    | 'BALANCE_ADJUSTMENT'
     | 'USER'
     | 'SHOP';
   entityId: string;
   action: 'UPSERT' | 'DELETE';
   summary: string;
   updatedAt: string;
+}
+
+export type BalanceAccountType =
+  | 'CASH'
+  | 'BANK'
+  | 'MOBILE'
+  | 'CAPITAL'
+  | 'DRAWINGS'
+  | 'LOANS_PAYABLE';
+
+export type BalanceAdjustmentReasonCategory =
+  | 'Owner Capital Injection'
+  | 'Owner Drawings'
+  | 'Cash Deposit to Bank'
+  | 'Bank Withdrawal to Cash'
+  | 'EcoCash to Cash'
+  | 'Cash to EcoCash'
+  | 'Loan Received'
+  | 'Loan Repayment'
+  | 'Correction of Error'
+  | 'Other';
+
+export const BALANCE_ADJUSTMENT_REASONS: BalanceAdjustmentReasonCategory[] = [
+  'Owner Capital Injection',
+  'Owner Drawings',
+  'Cash Deposit to Bank',
+  'Bank Withdrawal to Cash',
+  'EcoCash to Cash',
+  'Cash to EcoCash',
+  'Loan Received',
+  'Loan Repayment',
+  'Correction of Error',
+  'Other',
+];
+
+export type BalanceAuditEventType =
+  | 'ADJUSTMENT'
+  | 'REVERSAL'
+  | 'LOCK_OPENING'
+  | 'UNLOCK_OPENING';
+
+export type BalanceApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface BalanceAccountLeg {
+  account: BalanceAccountType;
+  direction: 'INCREASE' | 'DECREASE';
+  amountUsd: number;
+  balanceBeforeUsd: number;
+  balanceAfterUsd: number;
+}
+
+export interface BalanceAdjustmentRecord {
+  id: string;
+  adjustmentNumber: string;
+  eventType: BalanceAuditEventType;
+  effectiveDate: string;
+  createdAt: string;
+  updatedAt: string;
+  account: BalanceAccountType | 'OPENING_LOCK';
+  direction: 'INCREASE' | 'DECREASE' | 'LOCK' | 'UNLOCK';
+  amountUsd: number;
+  balanceBeforeUsd: number;
+  balanceAfterUsd: number;
+  legs: BalanceAccountLeg[];
+  reasonCategory:
+    | BalanceAdjustmentReasonCategory
+    | 'Opening Balance Lock'
+    | 'Opening Balance Unlock';
+  note: string;
+  referenceNo?: string;
+  receiptPhotoDataUrl?: string;
+  doneById: string;
+  doneByName: string;
+  doneByRole: UserRole;
+  approvalStatus: BalanceApprovalStatus;
+  approvedById?: string;
+  approvedByName?: string;
+  approvedByRole?: UserRole;
+  approvedAt?: string;
+  rejectedById?: string;
+  rejectedByName?: string;
+  rejectedAt?: string;
+  rejectionReason?: string;
+  isReversed?: boolean;
+  reversedById?: string;
+  reversedByAdjNumber?: string;
+  reversedAt?: string;
+  reversedReason?: string;
+  reversalOfId?: string;
+  reversalOfAdjNumber?: string;
 }
 
 export interface CommissionAccountSettlement {

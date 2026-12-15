@@ -14,7 +14,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
-import { LoginMode } from '../../types/retail';
+import { LoginMode, SHOP_TYPES, ShopType } from '../../types/retail';
 import { navigateToPublicPage } from '../../utils/publicRoutes';
 import { MusoPosMark } from '../branding/MusoPosLogo';
 
@@ -114,6 +114,7 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
 
   // New Shop fields
   const [shopName, setShopName] = useState('');
+  const [shopType, setShopType] = useState<ShopType>('Shop');
   const [adminName, setAdminName] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [newPin, setNewPin] = useState('');
@@ -173,6 +174,7 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
     }
     createNewShop({
       shopName: shopName.trim(),
+      shopType,
       adminName: adminName.trim(),
       phone: newPhone.trim(),
       pin: newPin.trim(),
@@ -322,21 +324,16 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
           </div>
         )}
 
-        {/* Black & Green Muso Pos + Purestride Investments Branding */}
-        <div className="flex flex-col items-center text-center space-y-2 pt-1">
+        {/* Muso Pos Branding Header */}
+        <div className="flex flex-col items-center text-center space-y-1.5 pt-1">
           <MusoPosMark size={56} customLogoUrl={shopProfile.logoDataUrl || undefined} />
           <div>
             <h1 className="text-[20px] font-extrabold text-white tracking-tight">
               Muso Pos
             </h1>
-            <p className="text-[12px] text-emerald-400 font-bold tracking-wide uppercase">
-              Purestride Investments
+            <p className="text-[12px] text-emerald-400 font-semibold tracking-wide">
+              Sell Faster, Even Without Network
             </p>
-            {isShopInitialized && shopProfile.shopName && (
-              <p className="text-[12px] text-neutral-400 mt-0.5 truncate max-w-[300px]">
-                {shopProfile.shopName}
-              </p>
-            )}
           </div>
         </div>
 
@@ -490,7 +487,7 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
                   setLoginShopCode(e.target.value.toUpperCase());
                   setBanner(null);
                 }}
-                placeholder="e.g. SHOP-4K8M29"
+                placeholder="e.g. MUSO-RJR3TN"
                 className="w-full min-h-[42px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white font-mono uppercase tracking-wider focus:border-emerald-500 focus:outline-hidden"
               />
             </div>
@@ -578,9 +575,34 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
                 required
                 value={shopName}
                 onChange={(e) => setShopName(e.target.value)}
-                placeholder="e.g. Mbare Fresh Mart"
+                placeholder="e.g. Muso Pos"
                 className="w-full min-h-[42px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
               />
+            </div>
+
+            <div>
+              <label
+                htmlFor="new-shop-type"
+                className="text-[12px] text-neutral-300 font-semibold block mb-1"
+              >
+                Shop Type
+              </label>
+              <select
+                id="new-shop-type"
+                value={shopType}
+                onChange={(e) => setShopType(e.target.value as ShopType)}
+                className="w-full min-h-[42px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
+              >
+                {SHOP_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-neutral-400 mt-1">
+                Starter products load automatically for your {shopType}
+                {shopType === 'Butchery' ? ' (with kg decimals like 0.5kg)' : ''}.
+              </p>
             </div>
 
             <div>
@@ -721,7 +743,7 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
                 required
                 value={joinCode}
                 onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                placeholder="e.g. SHOP-4K8M29"
+                placeholder="e.g. MUSO-RJR3TN"
                 className="w-full min-h-[42px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-[14px] text-white font-mono uppercase tracking-wider focus:border-emerald-500 focus:outline-hidden"
               />
             </div>
@@ -830,7 +852,7 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
                       value={restoreShopCode}
                       readOnly={Boolean(isShopInitialized && shopProfile.shopCode)}
                       onChange={(e) => setRestoreShopCode(e.target.value.toUpperCase())}
-                      placeholder="e.g. SHOP-4K8M29"
+                      placeholder="e.g. MUSO-RJR3TN"
                       className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-1.5 text-[13px] text-white font-mono uppercase tracking-wider focus:border-emerald-500 focus:outline-hidden"
                     />
                   </div>
@@ -1145,7 +1167,7 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
 
         <div>
           <span className="text-[11px] font-semibold text-neutral-600">
-            Muso Pos · Purestride Investments
+            Muso Pos
           </span>
         </div>
       </footer>

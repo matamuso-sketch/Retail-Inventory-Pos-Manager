@@ -1,6 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppNotification,
+  BalanceAccountLeg,
+  BalanceAccountType,
+  BalanceAdjustmentReasonCategory,
+  BalanceAdjustmentRecord,
   BillingCycle,
   CommissionAccountSettlement,
   CommissionBalanceItemSnapshot,
@@ -47,6 +51,7 @@ import {
   SaleTender,
   ShiftSession,
   ShopProfile,
+  ShopType,
   StaffUser,
   StockAdjustment,
   StockwalkLine,
@@ -85,6 +90,16 @@ import {
   getUserInitials,
   resolveUniqueReceiptNumber,
 } from '../utils/receiptNumbering';
+import { getStarterProductsForShopType } from '../utils/starterCatalog';
+import {
+  buildAdjustmentPreview,
+  buildReversalLegs,
+  CorrectionOppositeAccount,
+  getAccountBalanceFromSheet,
+  getNextAdjustmentNumber,
+  isReversibleAdjustment,
+} from '../utils/balanceLedger';
+import { computeBalanceSheetReport } from '../utils/financialReports';
 import {
   loadVisibleReportsFromStorage,
   sanitizeVisibleReportIds,
@@ -169,6 +184,7 @@ interface WorkspacePersistedState {
   productionVariances: ProductionVarianceRecord[];
   commissionSellers: CommissionSeller[];
   commissionDispatches: CommissionDispatch[];
+  balanceAdjustments: BalanceAdjustmentRecord[];
   notifications: AppNotification[];
   pendingSync: PendingSyncItem[];
   syncLogs: SyncLogEntry[];
@@ -271,6 +287,11 @@ function createEmptyWorkspace(): WorkspacePersistedState {
       openingBankUsd: 0,
       openingMobileMoneyUsd: 0,
       drawingsUsd: 0,
+      openingBalancesLocked: false,
+      openingBalancesLockedBy: '',
+      openingBalancesLockedAt: '',
+      openingBalancesUnlockedAt: '',
+      openingBalancesUnlockedBy: '',
       allowNegativeStock: false,
       visibleReports: [],
     },
@@ -313,6 +334,7 @@ function createEmptyWorkspace(): WorkspacePersistedState {
     productionVariances: [],
     commissionSellers: [],
     commissionDispatches: [],
+    balanceAdjustments: [],
     notifications: [],
     pendingSync: [],
     syncLogs: [],
@@ -381,6 +403,9 @@ function loadSavedWorkspace(): WorkspacePersistedState {
       commissionSellers: Array.isArray(parsed.commissionSellers) ? parsed.commissionSellers : [],
       commissionDispatches: Array.isArray(parsed.commissionDispatches)
         ? parsed.commissionDispatches
+        : [],
+      balanceAdjustments: Array.isArray(parsed.balanceAdjustments)
+        ? parsed.balanceAdjustments
         : [],
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
       pendingSync: Array.isArray(parsed.pendingSync) ? parsed.pendingSync : [],
@@ -454,6 +479,7 @@ interface RetailContextValue {
   productionVariances: ProductionVarianceRecord[];
   commissionSellers: CommissionSeller[];
   commissionDispatches: CommissionDispatch[];
+  balanceAdjustments: BalanceAdjustmentRecord[];
   notifications: AppNotification[];
   pendingSync: PendingSyncItem[];
   syncLogs: SyncLogEntry[];
@@ -470,6 +496,7 @@ interface RetailContextValue {
   // Auth & Shop creation
   createNewShop: (params: {
     shopName: string;
+    shopType?: ShopType;
     adminName: string;
     phone: string;
     pin: string;
@@ -883,6 +910,45 @@ interface RetailContextValue {
     note?: string;
   }) => { ok: boolean; error?: string };
 
+  // Balance Sheet Opening Lock, Adjustment Ledger & Permanent Audit Trail
+  lockOpeningBalances: (params: {
+    openingCashUsd: number;
+    openingBankUsd: number;
+    openingMobileMoneyUsd: number;
+    openingCapitalUsd: number;
+    drawingsUsd: number;
+  }) => { ok: boolean; record?: BalanceAdjustmentRecord; error?: string };
+  unlockOpeningBalances: (params: {
+    ownerPin: string;
+    reason: string;
+  }) => { ok: boolean; record?: BalanceAdjustmentRecord; error?: string };
+  createBalanceAdjustment: (params: {
+    effectiveDate: string;
+    reasonCategory: BalanceAdjustmentReasonCategory;
+    primaryAccount: BalanceAccountType;
+    direction: 'INCREASE' | 'DECREASE';
+    amountUsd: number;
+    oppositeAccount?: CorrectionOppositeAccount;
+    note: string;
+    referenceNo?: string;
+    receiptPhotoDataUrl?: string;
+    ownerPin?: string;
+  }) => { ok: boolean; record?: BalanceAdjustmentRecord; error?: string };
+  approveBalanceAdjustment: (
+    adjustmentId: string,
+    ownerPin: string
+  ) => { ok: boolean; record?: BalanceAdjustmentRecord; error?: string };
+  rejectBalanceAdjustment: (
+    adjustmentId: string,
+    ownerPin: string,
+    rejectionReason: string
+  ) => { ok: boolean; error?: string };
+  reverseBalanceAdjustment: (
+    adjustmentId: string,
+    ownerPin: string,
+    reversalReason: string
+  ) => { ok: boolean; record?: BalanceAdjustmentRecord; error?: string };
+
   // Offline Sync & Backups
   syncNow: () => Promise<{ ok: boolean; message: string }>;
   signInWithGoogleCloud: () => Promise<void>;
@@ -1154,21 +1220,25 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const createNewShop = useCallback(
     ({
       shopName,
+      shopType = 'Shop',
       adminName,
       phone,
       pin,
       securityAnswer,
     }: {
       shopName: string;
+      shopType?: ShopType;
       adminName: string;
       phone: string;
       pin: string;
       securityAnswer: string;
     }) => {
       const now = new Date();
+      const nowIso = now.toISOString();
       const trialEnds = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
       const adminId = makeId('usr');
       const cleanShopName = shopName.trim();
+      const resolvedShopType: ShopType = shopType || 'Shop';
       const cleanAdminName = adminName.trim();
       const cleanPhone = phone.trim();
       const cleanAnswer = securityAnswer.trim();
@@ -1183,9 +1253,15 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         status: 'ACTIVE',
         initials: getUserInitials(cleanAdminName),
         nextReceiptSeq: 1,
-        createdAt: now.toISOString(),
-        updatedAt: now.toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
       };
+      const starterProducts = getStarterProductsForShopType(
+        resolvedShopType,
+        nowIso,
+        cleanAdminName || 'Admin'
+      );
+      const starterDepartments = buildInitialDepartments(starterProducts);
       const empty = createEmptyWorkspace();
       const nextState: WorkspacePersistedState = {
         ...empty,
@@ -1195,6 +1271,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           shopId,
           shopCode,
           shopName: cleanShopName,
+          shopType: resolvedShopType,
           adminName: cleanAdminName,
           phone: cleanPhone,
           securityQuestion: 'What is your favourite food?',
@@ -1203,7 +1280,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         subscription: {
           plan: 'TRIAL',
           billingCycle: 'MONTHLY',
-          trialStartedAt: now.toISOString(),
+          trialStartedAt: nowIso,
           trialEndsAt: trialEnds,
           upgradedAt: '',
           testingUnlocked: false,
@@ -1213,28 +1290,30 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           {
             id: 'till-1',
             name: 'Till 1',
-            createdAt: now.toISOString(),
+            createdAt: nowIso,
           },
         ],
         staffUsers: [adminUser],
+        departments: starterDepartments,
+        products: starterProducts,
         pendingSync: [
           {
             id: makeId('sync'),
             entityType: 'SHOP',
             entityId: 'root',
             action: 'UPSERT',
-            summary: `Created shop ${cleanShopName} (${shopCode})`,
-            updatedAt: now.toISOString(),
+            summary: `Created ${resolvedShopType} ${cleanShopName} (${shopCode}) with ${starterProducts.length} starter items`,
+            updatedAt: nowIso,
           },
         ],
         syncLogs: [
           {
             id: makeId('log'),
-            timestamp: now.toISOString(),
+            timestamp: nowIso,
             status: 'SYNCED',
             entityType: 'SHOP',
             summary: `Shop Created · Code ${shopCode}`,
-            detail: `${cleanShopName} initialized (30-Day Free Trial).`,
+            detail: `${cleanShopName} (${resolvedShopType}) initialized with ${starterProducts.length} starter items (30-Day Free Trial).`,
           },
         ],
       };
@@ -1670,18 +1749,32 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const updateShopProfile = useCallback((patch: Partial<ShopProfile>) => {
     setState((prev) => {
+      const {
+        openingCapitalUsd: _oc,
+        openingCashUsd: _ocash,
+        openingBankUsd: _ob,
+        openingMobileMoneyUsd: _om,
+        drawingsUsd: _od,
+        openingBalancesLocked: _obl,
+        openingBalancesLockedBy: _oblb,
+        openingBalancesLockedByRole: _oblr,
+        openingBalancesLockedAt: _obla,
+        openingBalancesUnlockedAt: _obua,
+        openingBalancesUnlockedBy: _obub,
+        ...safePatch
+      } = patch;
       const nextVisibleReports =
-        patch.visibleReports !== undefined
-          ? sanitizeVisibleReportIds(patch.visibleReports)
+        safePatch.visibleReports !== undefined
+          ? sanitizeVisibleReportIds(safePatch.visibleReports)
           : prev.shopProfile.visibleReports;
-      if (patch.visibleReports !== undefined) {
+      if (safePatch.visibleReports !== undefined) {
         saveVisibleReportsToStorage(nextVisibleReports || [], prev.shopProfile.shopId);
       }
       return {
         ...prev,
         shopProfile: {
           ...prev.shopProfile,
-          ...patch,
+          ...safePatch,
           ...(nextVisibleReports !== undefined ? { visibleReports: nextVisibleReports } : {}),
         },
         pendingSync: enqueueSync(prev, 'SHOP', 'root', 'Updated shop profile'),
@@ -6187,6 +6280,612 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [activeUser]
   );
 
+  const lockOpeningBalances = useCallback(
+    ({
+      openingCashUsd,
+      openingBankUsd,
+      openingMobileMoneyUsd,
+      openingCapitalUsd,
+      drawingsUsd,
+    }: {
+      openingCashUsd: number;
+      openingBankUsd: number;
+      openingMobileMoneyUsd: number;
+      openingCapitalUsd: number;
+      drawingsUsd: number;
+    }): { ok: boolean; record?: BalanceAdjustmentRecord; error?: string } => {
+      if (!activeUser || activeUser.role !== 'ADMIN') {
+        return {
+          ok: false,
+          error: 'Only Shop Owner / Admin can save and lock opening balances.',
+        };
+      }
+      const cur = stateRef.current;
+      if (cur.shopProfile.openingBalancesLocked) {
+        return {
+          ok: false,
+          error: 'Opening balances are already locked. Unlock with Owner PIN first.',
+        };
+      }
+
+      const cleanCash = round2(Number(openingCashUsd) || 0);
+      const cleanBank = round2(Number(openingBankUsd) || 0);
+      const cleanMobile = round2(Number(openingMobileMoneyUsd) || 0);
+      const cleanCap = round2(Number(openingCapitalUsd) || 0);
+      const cleanDraw = round2(Math.max(0, Number(drawingsUsd) || 0));
+
+      const openingAssets = round2(cleanCash + cleanBank + cleanMobile);
+      const openingEquity = round2(cleanCap - cleanDraw);
+      const diff = round2(openingAssets - openingEquity);
+      if (Math.abs(diff) >= 0.01) {
+        return {
+          ok: false,
+          error: `NOT BALANCED: Opening Assets ($${openingAssets.toFixed(2)}) must equal Opening Capital${cleanDraw > 0 ? ' less Drawings' : ''} ($${openingEquity.toFixed(2)}). Diff: $${Math.abs(diff).toFixed(2)}.`,
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const adjNo = getNextAdjustmentNumber(cur.balanceAdjustments);
+      const record: BalanceAdjustmentRecord = {
+        id: makeId('badj'),
+        adjustmentNumber: adjNo,
+        eventType: 'LOCK_OPENING',
+        effectiveDate: getTodayLocalDateKey(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        account: 'OPENING_LOCK',
+        direction: 'LOCK',
+        amountUsd: openingAssets,
+        balanceBeforeUsd: round2(Number(cur.shopProfile.openingCapitalUsd ?? 0)),
+        balanceAfterUsd: cleanCap,
+        legs: [
+          {
+            account: 'CASH',
+            direction: 'INCREASE',
+            amountUsd: cleanCash,
+            balanceBeforeUsd: round2(Number(cur.shopProfile.openingCashUsd ?? 0)),
+            balanceAfterUsd: cleanCash,
+          },
+          {
+            account: 'BANK',
+            direction: 'INCREASE',
+            amountUsd: cleanBank,
+            balanceBeforeUsd: round2(Number(cur.shopProfile.openingBankUsd ?? 0)),
+            balanceAfterUsd: cleanBank,
+          },
+          {
+            account: 'MOBILE',
+            direction: 'INCREASE',
+            amountUsd: cleanMobile,
+            balanceBeforeUsd: round2(Number(cur.shopProfile.openingMobileMoneyUsd ?? 0)),
+            balanceAfterUsd: cleanMobile,
+          },
+          {
+            account: 'CAPITAL',
+            direction: 'INCREASE',
+            amountUsd: cleanCap,
+            balanceBeforeUsd: round2(Number(cur.shopProfile.openingCapitalUsd ?? 0)),
+            balanceAfterUsd: cleanCap,
+          },
+          {
+            account: 'DRAWINGS',
+            direction: 'INCREASE',
+            amountUsd: cleanDraw,
+            balanceBeforeUsd: round2(Number(cur.shopProfile.drawingsUsd ?? 0)),
+            balanceAfterUsd: cleanDraw,
+          },
+        ],
+        reasonCategory: 'Opening Balance Lock',
+        note: `Locked Opening Balances: Cash $${cleanCash.toFixed(2)}, Bank $${cleanBank.toFixed(2)}, Mobile $${cleanMobile.toFixed(2)}, Capital $${cleanCap.toFixed(2)}, Drawings $${cleanDraw.toFixed(2)}.`,
+        doneById: activeUser.id,
+        doneByName: activeUser.displayName,
+        doneByRole: activeUser.role,
+        approvalStatus: 'APPROVED',
+        approvedById: activeUser.id,
+        approvedByName: activeUser.displayName,
+        approvedByRole: activeUser.role,
+        approvedAt: nowIso,
+      };
+
+      setState((prev) => {
+        let nextSync = enqueueSync(prev, 'SHOP', 'root', 'Locked opening balances');
+        nextSync = enqueueSync(
+          { ...prev, pendingSync: nextSync },
+          'BALANCE_ADJUSTMENT',
+          record.id,
+          `${record.adjustmentNumber} Lock Opening Balances`
+        );
+        return {
+          ...prev,
+          shopProfile: {
+            ...prev.shopProfile,
+            openingCashUsd: cleanCash,
+            openingBankUsd: cleanBank,
+            openingMobileMoneyUsd: cleanMobile,
+            openingCapitalUsd: cleanCap,
+            drawingsUsd: cleanDraw,
+            openingBalancesLocked: true,
+            openingBalancesLockedBy: activeUser.displayName,
+            openingBalancesLockedByRole: activeUser.role,
+            openingBalancesLockedAt: nowIso,
+          },
+          balanceAdjustments: [record, ...prev.balanceAdjustments],
+          pendingSync: nextSync,
+        };
+      });
+
+      return { ok: true, record };
+    },
+    [activeUser]
+  );
+
+  const unlockOpeningBalances = useCallback(
+    ({
+      ownerPin,
+      reason,
+    }: {
+      ownerPin: string;
+      reason: string;
+    }): { ok: boolean; record?: BalanceAdjustmentRecord; error?: string } => {
+      if (!activeUser || activeUser.role !== 'ADMIN') {
+        return {
+          ok: false,
+          error: 'Staff/Cashier can never unlock or edit opening balances.',
+        };
+      }
+      const cleanReason = reason.trim();
+      if (!cleanReason) {
+        return {
+          ok: false,
+          error: 'Written reason is required to unlock opening balances.',
+        };
+      }
+      const pinCheck = verifyOwnerAdminPin(ownerPin);
+      if (!pinCheck.ok || !pinCheck.admin) {
+        return { ok: false, error: pinCheck.error || 'Invalid Owner PIN.' };
+      }
+
+      const cur = stateRef.current;
+      const nowIso = new Date().toISOString();
+      const adjNo = getNextAdjustmentNumber(cur.balanceAdjustments);
+      const openAssets = round2(
+        Number(cur.shopProfile.openingCashUsd ?? 0) +
+          Number(cur.shopProfile.openingBankUsd ?? 0) +
+          Number(cur.shopProfile.openingMobileMoneyUsd ?? 0)
+      );
+      const record: BalanceAdjustmentRecord = {
+        id: makeId('badj'),
+        adjustmentNumber: adjNo,
+        eventType: 'UNLOCK_OPENING',
+        effectiveDate: getTodayLocalDateKey(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        account: 'OPENING_LOCK',
+        direction: 'UNLOCK',
+        amountUsd: openAssets,
+        balanceBeforeUsd: round2(Number(cur.shopProfile.openingCapitalUsd ?? 0)),
+        balanceAfterUsd: round2(Number(cur.shopProfile.openingCapitalUsd ?? 0)),
+        legs: [],
+        reasonCategory: 'Opening Balance Unlock',
+        note: cleanReason,
+        doneById: activeUser.id,
+        doneByName: activeUser.displayName,
+        doneByRole: activeUser.role,
+        approvalStatus: 'APPROVED',
+        approvedById: pinCheck.admin.id,
+        approvedByName: pinCheck.admin.displayName,
+        approvedByRole: pinCheck.admin.role,
+        approvedAt: nowIso,
+      };
+
+      setState((prev) => {
+        let nextSync = enqueueSync(prev, 'SHOP', 'root', 'Unlocked opening balances');
+        nextSync = enqueueSync(
+          { ...prev, pendingSync: nextSync },
+          'BALANCE_ADJUSTMENT',
+          record.id,
+          `${record.adjustmentNumber} Unlock Opening Balances`
+        );
+        return {
+          ...prev,
+          shopProfile: {
+            ...prev.shopProfile,
+            openingBalancesLocked: false,
+            openingBalancesUnlockedAt: nowIso,
+            openingBalancesUnlockedBy: pinCheck.admin!.displayName,
+          },
+          balanceAdjustments: [record, ...prev.balanceAdjustments],
+          pendingSync: nextSync,
+        };
+      });
+
+      return { ok: true, record };
+    },
+    [activeUser, verifyOwnerAdminPin]
+  );
+
+  const createBalanceAdjustment = useCallback(
+    (params: {
+      effectiveDate: string;
+      reasonCategory: BalanceAdjustmentReasonCategory;
+      primaryAccount: BalanceAccountType;
+      direction: 'INCREASE' | 'DECREASE';
+      amountUsd: number;
+      oppositeAccount?: CorrectionOppositeAccount;
+      note: string;
+      referenceNo?: string;
+      receiptPhotoDataUrl?: string;
+      ownerPin?: string;
+    }): { ok: boolean; record?: BalanceAdjustmentRecord; error?: string } => {
+      if (!activeUser) {
+        return { ok: false, error: 'You must be logged in.' };
+      }
+      const cleanNote = (params.note || '').trim();
+      if (!cleanNote) {
+        return { ok: false, error: 'Note / Documentation is required.' };
+      }
+      const cleanAmt = round2(Number(params.amountUsd) || 0);
+      if (cleanAmt <= 0) {
+        return { ok: false, error: 'Amount must be greater than $0.00.' };
+      }
+
+      const cur = stateRef.current;
+      const effectiveDate = params.effectiveDate || getTodayLocalDateKey();
+      const bs = computeBalanceSheetReport({
+        asAtDate: effectiveDate,
+        products: cur.products,
+        sales: cur.sales,
+        customers: cur.customers,
+        customerTransactions: cur.customerTransactions,
+        suppliers: cur.suppliers,
+        grns: cur.grns,
+        supplierTransactions: cur.supplierTransactions,
+        stockwalks: cur.stockwalks,
+        stockAdjustments: cur.stockAdjustments,
+        departments: cur.departments,
+        expenses: cur.expenses,
+        shopProfile: cur.shopProfile,
+        balanceAdjustments: cur.balanceAdjustments,
+      });
+
+      const preview = buildAdjustmentPreview(bs, {
+        reasonCategory: params.reasonCategory,
+        primaryAccount: params.primaryAccount,
+        direction: params.direction,
+        amountUsd: cleanAmt,
+        oppositeAccount: params.oppositeAccount,
+      });
+      if (!preview.primaryLeg || preview.legs.length === 0) {
+        return { ok: false, error: 'Select valid adjustment account and amount.' };
+      }
+
+      const isAdminActor = activeUser.role === 'ADMIN';
+      let approvedBy: StaffUser | undefined;
+
+      if (isAdminActor) {
+        const pinRes = verifyOwnerAdminPin(params.ownerPin || '');
+        if (!pinRes.ok || !pinRes.admin) {
+          return {
+            ok: false,
+            error: pinRes.error || 'Owner PIN is required to confirm your adjustment.',
+          };
+        }
+        approvedBy = pinRes.admin;
+      } else if (preview.goesNegativeAccounts.length > 0) {
+        const pinRes = verifyOwnerAdminPin(params.ownerPin || '');
+        if (!pinRes.ok || !pinRes.admin) {
+          return {
+            ok: false,
+            error: `Balance would go negative (${preview.goesNegativeAccounts.map((g) => g.account).join(', ')}). Owner PIN is required.`,
+          };
+        }
+        approvedBy = pinRes.admin;
+      }
+
+      const nowIso = new Date().toISOString();
+      const adjNo = getNextAdjustmentNumber(cur.balanceAdjustments);
+      const isApproved = isAdminActor;
+
+      const record: BalanceAdjustmentRecord = {
+        id: makeId('badj'),
+        adjustmentNumber: adjNo,
+        eventType: 'ADJUSTMENT',
+        effectiveDate,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        account: preview.primaryLeg.account,
+        direction: preview.primaryLeg.direction,
+        amountUsd: cleanAmt,
+        balanceBeforeUsd: preview.primaryLeg.balanceBeforeUsd,
+        balanceAfterUsd: preview.primaryLeg.balanceAfterUsd,
+        legs: preview.legs,
+        reasonCategory: params.reasonCategory,
+        note: cleanNote,
+        ...(params.referenceNo?.trim() ? { referenceNo: params.referenceNo.trim() } : {}),
+        ...(params.receiptPhotoDataUrl ? { receiptPhotoDataUrl: params.receiptPhotoDataUrl } : {}),
+        doneById: activeUser.id,
+        doneByName: activeUser.displayName,
+        doneByRole: activeUser.role,
+        approvalStatus: isApproved ? 'APPROVED' : 'PENDING',
+        ...(isApproved && approvedBy
+          ? {
+              approvedById: approvedBy.id,
+              approvedByName: approvedBy.displayName,
+              approvedByRole: approvedBy.role,
+              approvedAt: nowIso,
+            }
+          : {}),
+      };
+
+      setState((prev) => ({
+        ...prev,
+        balanceAdjustments: [record, ...prev.balanceAdjustments],
+        pendingSync: enqueueSync(
+          prev,
+          'BALANCE_ADJUSTMENT',
+          record.id,
+          `${record.adjustmentNumber} ${record.reasonCategory} $${cleanAmt.toFixed(2)}`
+        ),
+      }));
+
+      return { ok: true, record };
+    },
+    [activeUser, verifyOwnerAdminPin]
+  );
+
+  const approveBalanceAdjustment = useCallback(
+    (
+      adjustmentId: string,
+      ownerPin: string
+    ): { ok: boolean; record?: BalanceAdjustmentRecord; error?: string } => {
+      if (!activeUser || activeUser.role !== 'ADMIN') {
+        return { ok: false, error: 'Only Owner/Admin can approve balance adjustments.' };
+      }
+      const pinRes = verifyOwnerAdminPin(ownerPin);
+      if (!pinRes.ok || !pinRes.admin) {
+        return { ok: false, error: pinRes.error || 'Invalid Owner PIN.' };
+      }
+
+      const cur = stateRef.current;
+      const existing = cur.balanceAdjustments.find((r) => r.id === adjustmentId);
+      if (!existing) {
+        return { ok: false, error: 'Adjustment record not found.' };
+      }
+      if (existing.approvalStatus !== 'PENDING') {
+        return { ok: false, error: 'Only pending adjustments can be approved.' };
+      }
+
+      const bs = computeBalanceSheetReport({
+        asAtDate: existing.effectiveDate || getTodayLocalDateKey(),
+        products: cur.products,
+        sales: cur.sales,
+        customers: cur.customers,
+        customerTransactions: cur.customerTransactions,
+        suppliers: cur.suppliers,
+        grns: cur.grns,
+        supplierTransactions: cur.supplierTransactions,
+        stockwalks: cur.stockwalks,
+        stockAdjustments: cur.stockAdjustments,
+        departments: cur.departments,
+        expenses: cur.expenses,
+        shopProfile: cur.shopProfile,
+        balanceAdjustments: cur.balanceAdjustments,
+      });
+
+      const updatedLegs: BalanceAccountLeg[] = (existing.legs || []).map((leg) => {
+        const before = getAccountBalanceFromSheet(bs, leg.account);
+        const after = round2(
+          leg.direction === 'INCREASE' ? before + leg.amountUsd : before - leg.amountUsd
+        );
+        return {
+          ...leg,
+          balanceBeforeUsd: before,
+          balanceAfterUsd: after,
+        };
+      });
+
+      const nowIso = new Date().toISOString();
+      const updatedRecord: BalanceAdjustmentRecord = {
+        ...existing,
+        legs: updatedLegs,
+        balanceBeforeUsd: updatedLegs[0]?.balanceBeforeUsd ?? existing.balanceBeforeUsd,
+        balanceAfterUsd: updatedLegs[0]?.balanceAfterUsd ?? existing.balanceAfterUsd,
+        approvalStatus: 'APPROVED',
+        approvedById: pinRes.admin.id,
+        approvedByName: pinRes.admin.displayName,
+        approvedByRole: pinRes.admin.role,
+        approvedAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        balanceAdjustments: prev.balanceAdjustments.map((r) =>
+          r.id === adjustmentId ? updatedRecord : r
+        ),
+        pendingSync: enqueueSync(
+          prev,
+          'BALANCE_ADJUSTMENT',
+          adjustmentId,
+          `Approved ${existing.adjustmentNumber}`
+        ),
+      }));
+
+      return { ok: true, record: updatedRecord };
+    },
+    [activeUser, verifyOwnerAdminPin]
+  );
+
+  const rejectBalanceAdjustment = useCallback(
+    (
+      adjustmentId: string,
+      ownerPin: string,
+      rejectionReason: string
+    ): { ok: boolean; error?: string } => {
+      if (!activeUser || activeUser.role !== 'ADMIN') {
+        return { ok: false, error: 'Only Owner/Admin can reject balance adjustments.' };
+      }
+      const pinRes = verifyOwnerAdminPin(ownerPin);
+      if (!pinRes.ok || !pinRes.admin) {
+        return { ok: false, error: pinRes.error || 'Invalid Owner PIN.' };
+      }
+
+      const cur = stateRef.current;
+      const existing = cur.balanceAdjustments.find((r) => r.id === adjustmentId);
+      if (!existing || existing.approvalStatus !== 'PENDING') {
+        return { ok: false, error: 'Pending adjustment not found.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const cleanReason = (rejectionReason || '').trim() || 'Rejected by Owner';
+      setState((prev) => ({
+        ...prev,
+        balanceAdjustments: prev.balanceAdjustments.map((r) =>
+          r.id === adjustmentId
+            ? {
+                ...r,
+                approvalStatus: 'REJECTED',
+                rejectedById: pinRes.admin!.id,
+                rejectedByName: pinRes.admin!.displayName,
+                rejectedAt: nowIso,
+                rejectionReason: cleanReason,
+                updatedAt: nowIso,
+              }
+            : r
+        ),
+        pendingSync: enqueueSync(
+          prev,
+          'BALANCE_ADJUSTMENT',
+          adjustmentId,
+          `Rejected ${existing.adjustmentNumber}`
+        ),
+      }));
+
+      return { ok: true };
+    },
+    [activeUser, verifyOwnerAdminPin]
+  );
+
+  const reverseBalanceAdjustment = useCallback(
+    (
+      adjustmentId: string,
+      ownerPin: string,
+      reversalReason: string
+    ): { ok: boolean; record?: BalanceAdjustmentRecord; error?: string } => {
+      if (!activeUser || activeUser.role !== 'ADMIN') {
+        return { ok: false, error: 'Only Owner/Admin can reverse a balance adjustment.' };
+      }
+      const cleanReason = (reversalReason || '').trim();
+      if (!cleanReason) {
+        return { ok: false, error: 'Reversal reason is required.' };
+      }
+      const pinRes = verifyOwnerAdminPin(ownerPin);
+      if (!pinRes.ok || !pinRes.admin) {
+        return { ok: false, error: pinRes.error || 'Invalid Owner PIN.' };
+      }
+
+      const cur = stateRef.current;
+      const original = cur.balanceAdjustments.find((r) => r.id === adjustmentId);
+      if (!original) {
+        return { ok: false, error: 'Original adjustment not found.' };
+      }
+      if (!isReversibleAdjustment(original)) {
+        return {
+          ok: false,
+          error: 'Only non-reversed approved adjustments can be reversed.',
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const todayKey = getTodayLocalDateKey();
+      const bs = computeBalanceSheetReport({
+        asAtDate: todayKey,
+        products: cur.products,
+        sales: cur.sales,
+        customers: cur.customers,
+        customerTransactions: cur.customerTransactions,
+        suppliers: cur.suppliers,
+        grns: cur.grns,
+        supplierTransactions: cur.supplierTransactions,
+        stockwalks: cur.stockwalks,
+        stockAdjustments: cur.stockAdjustments,
+        departments: cur.departments,
+        expenses: cur.expenses,
+        shopProfile: cur.shopProfile,
+        balanceAdjustments: cur.balanceAdjustments,
+      });
+
+      const revLegs = buildReversalLegs(bs, original);
+      const revAdjNo = getNextAdjustmentNumber(cur.balanceAdjustments);
+      const revId = makeId('badj');
+      const reversalRecord: BalanceAdjustmentRecord = {
+        id: revId,
+        adjustmentNumber: revAdjNo,
+        eventType: 'REVERSAL',
+        effectiveDate: todayKey,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        account: revLegs[0].account,
+        direction: revLegs[0].direction,
+        amountUsd: original.amountUsd,
+        balanceBeforeUsd: revLegs[0].balanceBeforeUsd,
+        balanceAfterUsd: revLegs[0].balanceAfterUsd,
+        legs: revLegs,
+        reasonCategory: original.reasonCategory,
+        note: `Reversal of ${original.adjustmentNumber}: ${cleanReason}`,
+        referenceNo: original.adjustmentNumber,
+        doneById: activeUser.id,
+        doneByName: activeUser.displayName,
+        doneByRole: activeUser.role,
+        approvalStatus: 'APPROVED',
+        approvedById: pinRes.admin.id,
+        approvedByName: pinRes.admin.displayName,
+        approvedByRole: pinRes.admin.role,
+        approvedAt: nowIso,
+        reversalOfId: original.id,
+        reversalOfAdjNumber: original.adjustmentNumber,
+      };
+
+      setState((prev) => {
+        let nextSync = enqueueSync(
+          prev,
+          'BALANCE_ADJUSTMENT',
+          reversalRecord.id,
+          `${reversalRecord.adjustmentNumber} Reversal of ${original.adjustmentNumber}`
+        );
+        nextSync = enqueueSync(
+          { ...prev, pendingSync: nextSync },
+          'BALANCE_ADJUSTMENT',
+          original.id,
+          `Marked ${original.adjustmentNumber} Reversed`
+        );
+        return {
+          ...prev,
+          balanceAdjustments: [
+            reversalRecord,
+            ...prev.balanceAdjustments.map((r) =>
+              r.id === original.id
+                ? {
+                    ...r,
+                    isReversed: true,
+                    reversedById: reversalRecord.id,
+                    reversedByAdjNumber: reversalRecord.adjustmentNumber,
+                    reversedAt: nowIso,
+                    reversedReason: cleanReason,
+                    updatedAt: nowIso,
+                  }
+                : r
+            ),
+          ],
+          pendingSync: nextSync,
+        };
+      });
+
+      return { ok: true, record: reversalRecord };
+    },
+    [activeUser, verifyOwnerAdminPin]
+  );
+
   const pendingSyncSignature = useMemo(
     () => state.pendingSync.map((i) => `${i.id}:${i.updatedAt}`).join('|'),
     [state.pendingSync]
@@ -6292,6 +6991,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         productionVariances: state.productionVariances,
         commissionSellers: state.commissionSellers,
         commissionDispatches: state.commissionDispatches,
+        balanceAdjustments: state.balanceAdjustments,
         notifications: state.notifications,
       };
 
@@ -6462,6 +7162,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             productionVariances: cur.productionVariances,
             commissionSellers: cur.commissionSellers,
             commissionDispatches: cur.commissionDispatches,
+            balanceAdjustments: cur.balanceAdjustments,
             notifications: cur.notifications,
           };
           const localDeletions = extractPendingDeletions(cur.pendingSync);
@@ -6609,6 +7310,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : [],
           commissionDispatches: Array.isArray(remote.commissionDispatches)
             ? remote.commissionDispatches
+            : [],
+          balanceAdjustments: Array.isArray(remote.balanceAdjustments)
+            ? remote.balanceAdjustments
             : [],
           notifications: Array.isArray(remote.notifications) ? remote.notifications : [],
           isShopInitialized: true,
@@ -6803,6 +7507,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             : [],
           commissionDispatches: Array.isArray(payload.commissionDispatches)
             ? payload.commissionDispatches
+            : [],
+          balanceAdjustments: Array.isArray(payload.balanceAdjustments)
+            ? payload.balanceAdjustments
             : [],
           notifications: Array.isArray(payload.notifications)
             ? payload.notifications
@@ -7063,6 +7770,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     productionVariances: state.productionVariances,
     commissionSellers: state.commissionSellers,
     commissionDispatches: state.commissionDispatches,
+    balanceAdjustments: state.balanceAdjustments,
     notifications: state.notifications,
     pendingSync: state.pendingSync,
     syncLogs: state.syncLogs,
@@ -7171,6 +7879,12 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     verifyOwnerAdminPin,
     saveCommissionReturnBalance,
     recordCommissionSellerSettlement,
+    lockOpeningBalances,
+    unlockOpeningBalances,
+    createBalanceAdjustment,
+    approveBalanceAdjustment,
+    rejectBalanceAdjustment,
+    reverseBalanceAdjustment,
     syncNow,
     signInWithGoogleCloud,
     signOutCloud,
