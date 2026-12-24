@@ -20,38 +20,38 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: '/',
+          id: './',
           name: 'Muso Pos - POS & Stock Manager',
           short_name: 'Muso Pos',
           description:
             'Offline-first retail POS, pack & unit stock management, GRV, purchase orders, supplier debt reconciliation, and multi-currency receipts.',
-          start_url: '/',
-          scope: '/',
+          start_url: './',
+          scope: './',
           display: 'standalone',
           orientation: 'any',
           theme_color: '#0a0a0a',
           background_color: '#0a0a0a',
           icons: [
             {
-              src: '/icon.png',
+              src: 'icon.png',
               sizes: '1080x1080',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-192x192.png',
+              src: 'pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: 'pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: 'pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -60,7 +60,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-          navigateFallback: '/index.html',
+          navigateFallback: 'index.html',
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           runtimeCaching: [
             {
