@@ -6,6 +6,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    base: '/Retail-Inventory-Pos-Manager/',
     plugins: [
       react(),
       tailwindcss(),
