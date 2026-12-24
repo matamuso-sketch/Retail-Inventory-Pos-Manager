@@ -155,8 +155,28 @@ export const PartnersWorkspace: React.FC = () => {
       }
 
       if (custDraftFilters.status !== 'ALL') {
-        if (custDraftFilters.status === 'OWES' && c.balanceOwedUsd <= 0) return false;
-        if (custDraftFilters.status === 'HAS_DEPOSIT' && c.advanceDepositUsd <= 0) return false;
+        if (
+          (custDraftFilters.status === 'OWES_ME' || custDraftFilters.status === 'OWES') &&
+          c.balanceOwedUsd <= 0
+        ) {
+          return false;
+        }
+        if (
+          (custDraftFilters.status === 'I_OWE_THEM' ||
+            custDraftFilters.status === 'HAS_DEPOSIT') &&
+          c.advanceDepositUsd <= 0
+        ) {
+          return false;
+        }
+        if (
+          custDraftFilters.status === 'ACTIVE' &&
+          c.balanceOwedUsd <= 0 &&
+          c.advanceDepositUsd <= 0 &&
+          custSales.length === 0 &&
+          custTxs.length === 0
+        ) {
+          return false;
+        }
         if (
           custDraftFilters.status === 'SETTLED' &&
           (c.balanceOwedUsd > 0 || c.advanceDepositUsd > 0)
@@ -228,7 +248,24 @@ export const PartnersWorkspace: React.FC = () => {
       }
 
       if (suppDraftFilters.status !== 'ALL') {
-        if (suppDraftFilters.status === 'OWED' && row.outstandingDebtUsd <= 0) return false;
+        if (suppDraftFilters.status === 'OWES_ME' && row.outstandingDebtUsd >= 0) {
+          return false;
+        }
+        if (
+          (suppDraftFilters.status === 'I_OWE_THEM' || suppDraftFilters.status === 'OWED') &&
+          row.outstandingDebtUsd <= 0
+        ) {
+          return false;
+        }
+        if (
+          suppDraftFilters.status === 'ACTIVE' &&
+          row.outstandingDebtUsd <= 0 &&
+          row.grnCount === 0 &&
+          suppTxs.length === 0 &&
+          suppProds.length === 0
+        ) {
+          return false;
+        }
         if (suppDraftFilters.status === 'SETTLED' && row.outstandingDebtUsd > 0) return false;
       }
 
@@ -604,8 +641,9 @@ export const PartnersWorkspace: React.FC = () => {
               setCustPage(1);
             }}
             statusOptions={[
-              { value: 'OWES', label: 'Owes Balance' },
-              { value: 'HAS_DEPOSIT', label: 'Has Deposit' },
+              { value: 'OWES_ME', label: 'Owes Me' },
+              { value: 'I_OWE_THEM', label: 'I Owe Them' },
+              { value: 'ACTIVE', label: 'Active' },
               { value: 'SETTLED', label: 'Settled ($0)' },
             ]}
             departmentOptions={departmentOptions}
@@ -613,6 +651,31 @@ export const PartnersWorkspace: React.FC = () => {
             partyOptions={customers.map((c) => ({ value: c.id, label: c.name }))}
             searchPlaceholder="Search customer, phone, ref..."
           />
+
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { value: 'ALL', label: 'All' },
+              { value: 'OWES_ME', label: 'Owes Me' },
+              { value: 'I_OWE_THEM', label: 'I Owe Them' },
+              { value: 'ACTIVE', label: 'Active' },
+            ].map((chip) => (
+              <button
+                key={chip.value}
+                type="button"
+                onClick={() => {
+                  setCustDraftFilters((prev) => ({ ...prev, status: chip.value }));
+                  setCustPage(1);
+                }}
+                className={`px-3 min-h-[34px] rounded-xl border text-[12px] font-bold cursor-pointer shrink-0 ${
+                  custDraftFilters.status === chip.value
+                    ? 'bg-emerald-600 border-emerald-500 text-white'
+                    : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                }`}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
 
           <div className="space-y-2">
             <PaginationBar
@@ -803,7 +866,9 @@ export const PartnersWorkspace: React.FC = () => {
               setSuppPage(1);
             }}
             statusOptions={[
-              { value: 'OWED', label: 'Balance Owed' },
+              { value: 'OWES_ME', label: 'Owes Me' },
+              { value: 'I_OWE_THEM', label: 'I Owe Them' },
+              { value: 'ACTIVE', label: 'Active' },
               { value: 'SETTLED', label: 'Settled ($0)' },
             ]}
             departmentOptions={departmentOptions}
@@ -811,6 +876,31 @@ export const PartnersWorkspace: React.FC = () => {
             partyOptions={suppliers.map((s) => ({ value: s.id, label: s.name }))}
             searchPlaceholder="Search supplier, phone, GRV..."
           />
+
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { value: 'ALL', label: 'All' },
+              { value: 'OWES_ME', label: 'Owes Me' },
+              { value: 'I_OWE_THEM', label: 'I Owe Them' },
+              { value: 'ACTIVE', label: 'Active' },
+            ].map((chip) => (
+              <button
+                key={chip.value}
+                type="button"
+                onClick={() => {
+                  setSuppDraftFilters((prev) => ({ ...prev, status: chip.value }));
+                  setSuppPage(1);
+                }}
+                className={`px-3 min-h-[34px] rounded-xl border text-[12px] font-bold cursor-pointer shrink-0 ${
+                  suppDraftFilters.status === chip.value
+                    ? 'bg-emerald-600 border-emerald-500 text-white'
+                    : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                }`}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
 
           <div className="space-y-2">
             <PaginationBar

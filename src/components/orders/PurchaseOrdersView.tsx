@@ -32,6 +32,7 @@ import { downloadOrderPdf, getPoStatusLabel } from '../../utils/pdfExport';
 import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
 import { FixedTotalsBar } from '../common/FixedTotalsBar';
 import { PaginationBar } from '../common/SearchPanel';
+import { SearchableSupplierSelect } from '../common/SearchableSupplierSelect';
 import { ProductModal } from '../inventory/ProductModal';
 import { ReportExportBar } from '../reports/ReportExportBar';
 
@@ -70,6 +71,8 @@ export const PurchaseOrdersView: React.FC = () => {
   const {
     products,
     suppliers,
+    grns,
+    supplierTransactions,
     purchaseOrders,
     shopProfile,
     addProduct,
@@ -641,18 +644,16 @@ export const PurchaseOrdersView: React.FC = () => {
               <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
                 Supplier
               </label>
-              <select
+              <SearchableSupplierSelect
+                suppliers={suppliers}
+                grns={grns}
+                supplierTransactions={supplierTransactions}
                 value={supplierId}
-                onChange={(e) => setSupplierId(e.target.value)}
-                className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white"
-              >
-                <option value="">General / Direct Supplier</option>
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setSupplierId}
+                allowEmpty
+                emptyOptionLabel="General / Direct Supplier"
+                placeholder="General / Direct Supplier"
+              />
             </div>
 
             <div>

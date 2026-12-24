@@ -30,6 +30,7 @@ import {
 } from '../../utils/packUtils';
 import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
 import { PickFromContactsButton } from '../common/PickFromContactsControl';
+import { SearchableSupplierSelect } from '../common/SearchableSupplierSelect';
 
 interface ProductModalProps {
   isOpen: boolean;
@@ -83,7 +84,7 @@ const ProductModalInner: React.FC<ProductModalProps> = ({
   onClose,
   onSave,
 }) => {
-  const { suppliers, departments, addSupplier } = useRetail();
+  const { suppliers, grns, supplierTransactions, departments, addSupplier } = useRetail();
 
   // Compute initial field values ONCE on mount — never reset while modal is open
   const [initialValues] = useState(() => {
@@ -738,23 +739,17 @@ const ProductModalInner: React.FC<ProductModalProps> = ({
                   )}
                 </div>
               ) : (
-                <select
-                  required
+                <SearchableSupplierSelect
+                  suppliers={suppliers}
+                  grns={grns}
+                  supplierTransactions={supplierTransactions}
                   value={supplierId}
-                  onChange={(e) => {
-                    setSupplierId(e.target.value);
+                  onChange={(nextId) => {
+                    setSupplierId(nextId);
                     setFormError(null);
                   }}
-                  className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 py-2 text-white focus:border-emerald-500 focus:outline-hidden"
-                >
-                  <option value="">-- Select Supplier (Required) --</option>
-                  {suppliers.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                      {s.phone ? ` (${s.phone})` : ''}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="-- Select Supplier (Required) --"
+                />
               )}
 
               {showQuickSupplier && (

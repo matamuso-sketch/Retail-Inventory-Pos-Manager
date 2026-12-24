@@ -57,3 +57,12 @@ export function computeSupplierDebtSummaries(
     };
   });
 }
+
+export function formatSupplierBalanceLabel(name: string, debtUsd: number): string {
+  const normalized = round2(Number.isFinite(debtUsd) ? debtUsd : 0);
+  if (Math.abs(normalized) < 0.005) {
+    return `${name} - Owe $0`;
+  }
+  return `${name} - Owe $${normalized.toFixed(2)}`;
+}
+

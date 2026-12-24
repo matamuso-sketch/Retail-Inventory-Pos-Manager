@@ -241,11 +241,10 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
 
   const filteredProducts = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return products.slice(0, 40);
+    if (!q) return products;
     return products.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
         p.barcode.toLowerCase().includes(q) ||
         (p.sellingUnits || []).some((su) => (su.barcode || '').toLowerCase().includes(q))
     );
@@ -1007,15 +1006,27 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
         <div className="lg:col-span-7 space-y-2.5">
           <div className="flex gap-2">
             <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
-                placeholder="Search product, SKU, barcode..."
-                className="w-full min-h-[42px] bg-neutral-900 border border-neutral-800 rounded-xl pl-9 pr-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
+                placeholder="Search product..."
+                autoComplete="off"
+                className="w-full min-h-[42px] bg-neutral-900 border border-neutral-800 rounded-xl pl-9 pr-9 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
               />
+              {query.length > 0 && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setQuery('')}
+                  className="w-7 h-7 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -1030,6 +1041,17 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
           {products.length === 0 ? (
             <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 text-center text-[13px] text-neutral-400">
               No products in inventory yet. Add products under Stock, Orders, or GRV.
+            </div>
+          ) : filteredProducts.length === 0 ? (
+            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 text-center space-y-2">
+              <p className="text-[14px] font-bold text-white">No product found</p>
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-lg text-[12px] font-semibold cursor-pointer"
+              >
+                Clear search
+              </button>
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">

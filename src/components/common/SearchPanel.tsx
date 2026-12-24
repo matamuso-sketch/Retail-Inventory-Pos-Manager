@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronLeft, ChevronRight, RotateCcw, Search } from 'lucide-react';
+import { ChevronLeft, ChevronRight, RotateCcw, Search, X } from 'lucide-react';
 
 export interface SearchFilterState {
   query: string;
@@ -91,15 +91,27 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
 
       {/* Text search + Date Range */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-        <div className="sm:col-span-2 relative">
-          <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        <div className="sm:col-span-2 relative min-w-0">
+          <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={filters.query}
             onChange={(e) => onChange({ ...filters, query: e.target.value })}
             placeholder={searchPlaceholder}
-            className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl pl-8 pr-3 text-white focus:border-emerald-500 focus:outline-hidden"
+            autoComplete="off"
+            className="w-full min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl pl-8 pr-9 text-white focus:border-emerald-500 focus:outline-hidden"
           />
+          {filters.query.length > 0 && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onChange({ ...filters, query: '' })}
+              className="w-7 h-7 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 flex items-center justify-center absolute right-1 top-1/2 -translate-y-1/2 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
         <div>
           <input

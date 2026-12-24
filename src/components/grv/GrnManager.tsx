@@ -27,6 +27,7 @@ import { downloadGrnPdf } from '../../utils/pdfExport';
 import { toLocalDateKey } from '../../utils/stockReport';
 import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
 import { FixedTotalsBar } from '../common/FixedTotalsBar';
+import { SearchableSupplierSelect } from '../common/SearchableSupplierSelect';
 import {
   EMPTY_SEARCH_FILTERS,
   PaginationBar,
@@ -59,6 +60,7 @@ export const GrnManager: React.FC = () => {
     departments,
     purchaseOrders,
     grns,
+    supplierTransactions,
     shopProfile,
     addProduct,
     createGrn,
@@ -639,18 +641,16 @@ export const GrnManager: React.FC = () => {
               <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
                 Supplier
               </label>
-              <select
+              <SearchableSupplierSelect
+                suppliers={suppliers}
+                grns={grns}
+                supplierTransactions={supplierTransactions}
                 value={supplierId}
-                onChange={(e) => setSupplierId(e.target.value)}
-                className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white"
-              >
-                <option value="">Direct / Cash Supplier</option>
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setSupplierId}
+                allowEmpty
+                emptyOptionLabel="Direct / Cash Supplier"
+                placeholder="Direct / Cash Supplier"
+              />
             </div>
           </div>
 

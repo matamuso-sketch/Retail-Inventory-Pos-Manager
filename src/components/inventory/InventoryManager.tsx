@@ -46,7 +46,7 @@ export const InventoryManager: React.FC = () => {
   const [query, setQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [supplierFilter, setSupplierFilter] = useState('ALL');
-  const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [stockFilter, setStockFilter] = useState<'ALL' | 'LOW' | 'OUT'>('ALL');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
@@ -59,6 +59,7 @@ export const InventoryManager: React.FC = () => {
   const [notFoundBarcode, setNotFoundBarcode] = useState<string | null>(null);
   const [newProdInitialBarcode, setNewProdInitialBarcode] = useState('');
   const csvInputRef = useRef<HTMLInputElement>(null);
+  const categorySelectRef = useRef<HTMLSelectElement>(null);
 
   const supplierMap = useMemo(() => {
     const map = new Map<string, Supplier>();
@@ -86,7 +87,12 @@ export const InventoryManager: React.FC = () => {
       } else if (supplierFilter !== 'ALL') {
         if (p.supplierId !== supplierFilter) return false;
       }
-      if (lowStockOnly && p.stockUnits > p.reorderLevel) return false;
+      if (stockFilter === 'LOW' && (p.stockUnits <= 0 || p.stockUnits > p.reorderLevel)) {
+        return false;
+      }
+      if (stockFilter === 'OUT' && p.stockUnits > 0) {
+        return false;
+      }
       if (!q) return true;
       const suppName = p.supplierId ? supplierMap.get(p.supplierId)?.name || '' : '';
       return (
@@ -98,7 +104,7 @@ export const InventoryManager: React.FC = () => {
         suppName.toLowerCase().includes(q)
       );
     });
-  }, [products, query, categoryFilter, supplierFilter, lowStockOnly, supplierMap]);
+  }, [products, query, categoryFilter, supplierFilter, stockFilter, supplierMap]);
 
   const handleOpenNew = () => {
     const limit = checkProductLimit();
@@ -323,15 +329,27 @@ export const InventoryManager: React.FC = () => {
       {/* Search & Filters */}
       <div className="space-y-2">
         <div className="flex gap-2">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search product, SKU, barcode..."
-              className="w-full min-h-[40px] bg-neutral-900 border border-neutral-800 rounded-xl pl-9 pr-3 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
+              autoComplete="off"
+              className="w-full min-h-[40px] bg-neutral-900 border border-neutral-800 rounded-xl pl-9 pr-9 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
             />
+            {query.length > 0 && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setQuery('')}
+                className="w-7 h-7 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
           <button
             type="button"
@@ -342,8 +360,62 @@ export const InventoryManager: React.FC = () => {
             <span>Scan</span>
           </button>
         </div>
+
+        {/* Filter Chips */}
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setStockFilter('ALL');
+              setCategoryFilter('ALL');
+            }}
+            className={`px-3 min-h-[34px] rounded-xl border text-[12px] font-bold cursor-pointer shrink-0 ${
+              stockFilter === 'ALL' && categoryFilter === 'ALL'
+                ? 'bg-emerald-600 border-emerald-500 text-white'
+                : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+            }`}
+          >
+            All
+          </button>
+          <button
+            type="button"
+            onClick={() => setStockFilter(stockFilter === 'LOW' ? 'ALL' : 'LOW')}
+            className={`px-3 min-h-[34px] rounded-xl border text-[12px] font-bold flex items-center gap-1 cursor-pointer shrink-0 ${
+              stockFilter === 'LOW'
+                ? 'bg-amber-600 border-amber-500 text-white'
+                : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            <span>Low Stock</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setStockFilter(stockFilter === 'OUT' ? 'ALL' : 'OUT')}
+            className={`px-3 min-h-[34px] rounded-xl border text-[12px] font-bold cursor-pointer shrink-0 ${
+              stockFilter === 'OUT'
+                ? 'bg-rose-600 border-rose-500 text-white'
+                : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+            }`}
+          >
+            Out of Stock
+          </button>
+          <button
+            type="button"
+            onClick={() => categorySelectRef.current?.focus()}
+            className={`px-3 min-h-[34px] rounded-xl border text-[12px] font-bold cursor-pointer shrink-0 ${
+              categoryFilter !== 'ALL'
+                ? 'bg-emerald-600 border-emerald-500 text-white'
+                : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+            }`}
+          >
+            {categoryFilter !== 'ALL' ? `Category: ${categoryFilter}` : 'By Category'}
+          </button>
+        </div>
+
         <div className="flex flex-wrap gap-1.5">
           <select
+            ref={categorySelectRef}
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
             className="flex-1 min-w-[130px] min-h-[38px] bg-neutral-900 border border-neutral-800 rounded-xl px-2.5 text-[12px] text-white font-semibold focus:border-emerald-500 focus:outline-hidden"
@@ -369,19 +441,6 @@ export const InventoryManager: React.FC = () => {
               </option>
             ))}
           </select>
-
-          <button
-            type="button"
-            onClick={() => setLowStockOnly((v) => !v)}
-            className={`px-3 min-h-[38px] rounded-xl border text-[12px] font-bold flex items-center gap-1 cursor-pointer shrink-0 ${
-              lowStockOnly
-                ? 'bg-amber-600 border-amber-500 text-white'
-                : 'bg-neutral-900 border-neutral-800 text-neutral-300'
-            }`}
-          >
-            <AlertTriangle className="w-3.5 h-3.5" />
-            <span>Low</span>
-          </button>
         </div>
       </div>
 
@@ -390,9 +449,24 @@ export const InventoryManager: React.FC = () => {
         <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 text-center space-y-2">
           <Package className="w-8 h-8 text-neutral-500 mx-auto" />
           <p className="text-[14px] font-bold text-white">No Products Found</p>
-          <p className="text-[12px] text-neutral-400">
-            Tap &ldquo;+ New Product&rdquo; to add items with Supplier, Department, Pack Cost, and Selling Price.
-          </p>
+          {products.length === 0 ? (
+            <p className="text-[12px] text-neutral-400">
+              Tap &ldquo;+ New Product&rdquo; to add items with Supplier, Department, Pack Cost, and Selling Price.
+            </p>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                setCategoryFilter('ALL');
+                setSupplierFilter('ALL');
+                setStockFilter('ALL');
+              }}
+              className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-lg text-[12px] font-semibold cursor-pointer"
+            >
+              Clear filters
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-2">
