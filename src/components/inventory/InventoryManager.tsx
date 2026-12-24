@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -6,6 +6,7 @@ import {
   Download,
   Edit2,
   Edit3,
+  Lock,
   Package,
   Phone,
   Plus,
@@ -41,6 +42,7 @@ export const InventoryManager: React.FC = () => {
     importProductsBatch,
     checkProductLimit,
     openPaywall,
+    verifyAdminPin,
   } = useRetail();
 
   const [query, setQuery] = useState('');
@@ -60,6 +62,22 @@ export const InventoryManager: React.FC = () => {
   const [newProdInitialBarcode, setNewProdInitialBarcode] = useState('');
   const csvInputRef = useRef<HTMLInputElement>(null);
   const categorySelectRef = useRef<HTMLSelectElement>(null);
+  const adminPasswordInputRef = useRef<HTMLInputElement>(null);
+  const [authAction, setAuthAction] = useState<{
+    type: 'EDIT' | 'DELETE';
+    product: Product;
+  } | null>(null);
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [confirmDeleteProduct, setConfirmDeleteProduct] = useState<Product | null>(null);
+
+  useEffect(() => {
+    if (!authAction) return;
+    const timer = window.setTimeout(() => {
+      adminPasswordInputRef.current?.focus();
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [authAction]);
 
   const supplierMap = useMemo(() => {
     const map = new Map<string, Supplier>();
@@ -120,10 +138,42 @@ export const InventoryManager: React.FC = () => {
     setModalOpen(true);
   };
 
+  const requestAdminAuth = (type: 'EDIT' | 'DELETE', p: Product) => {
+    setAdminPasswordInput('');
+    setAuthError('');
+    setAuthAction({ type, product: p });
+  };
+
+  const closeAdminAuth = () => {
+    setAuthAction(null);
+    setAdminPasswordInput('');
+    setAuthError('');
+  };
+
+  const handleConfirmAdminAuth = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authAction) return;
+    if (!verifyAdminPin(adminPasswordInput)) {
+      setAuthError('Incorrect admin password');
+      adminPasswordInputRef.current?.focus();
+      return;
+    }
+    const pending = authAction;
+    // Clear immediately so authorization is never remembered for the session
+    setAuthAction(null);
+    setAdminPasswordInput('');
+    setAuthError('');
+    if (pending.type === 'EDIT') {
+      setNewProdInitialBarcode('');
+      setSelectedProduct(pending.product);
+      setModalOpen(true);
+    } else {
+      setConfirmDeleteProduct(pending.product);
+    }
+  };
+
   const handleOpenEdit = (p: Product) => {
-    setNewProdInitialBarcode('');
-    setSelectedProduct(p);
-    setModalOpen(true);
+    requestAdminAuth('EDIT', p);
   };
 
   const handleBarcodeScanned = (rawCode: string) => {
@@ -565,7 +615,7 @@ export const InventoryManager: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => deleteProduct(p.id)}
+                    onClick={() => requestAdminAuth('DELETE', p)}
                     className="h-8 w-8 bg-neutral-800 hover:bg-rose-950/70 text-neutral-400 hover:text-rose-400 rounded-lg flex items-center justify-center cursor-pointer"
                     title="Delete Product"
                   >
@@ -860,6 +910,125 @@ export const InventoryManager: React.FC = () => {
               >
                 <Save className="w-4 h-4" />
                 <span>Save All Names</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Password Modal for Product Edit / Delete */}
+      {authAction && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3"
+          onClick={closeAdminAuth}
+        >
+          <form
+            onSubmit={handleConfirmAdminAuth}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-xs bg-neutral-900 border rounded-2xl p-4 space-y-3 ${
+              authAction.type === 'DELETE' ? 'border-rose-700' : 'border-emerald-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-white font-bold text-[14px]">
+                <Lock
+                  className={`w-4 h-4 shrink-0 ${
+                    authAction.type === 'DELETE' ? 'text-rose-400' : 'text-emerald-400'
+                  }`}
+                />
+                <span>Admin Password</span>
+              </div>
+              <button
+                type="button"
+                aria-label="Close password modal"
+                onClick={closeAdminAuth}
+                className="text-neutral-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[12px] text-neutral-300">
+              Enter Admin Password to{' '}
+              <span className="font-bold text-white">
+                {authAction.type === 'EDIT' ? 'edit' : 'delete'}
+              </span>{' '}
+              <span className="font-semibold text-white">{authAction.product.name}</span>.
+            </p>
+            <input
+              ref={adminPasswordInputRef}
+              type="password"
+              autoComplete="off"
+              value={adminPasswordInput}
+              onChange={(e) => {
+                setAdminPasswordInput(e.target.value);
+                if (authError) setAuthError('');
+              }}
+              placeholder="Enter admin password"
+              className="w-full min-h-[42px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-center text-white font-mono text-[16px] tracking-widest focus:border-emerald-500 focus:outline-hidden"
+            />
+            {authError && (
+              <div className="text-[12px] text-rose-400 font-bold text-center">
+                {authError}
+              </div>
+            )}
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={closeAdminAuth}
+                className="flex-1 min-h-[40px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl font-semibold text-[13px] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className={`flex-1 min-h-[40px] text-white rounded-xl font-bold text-[13px] cursor-pointer ${
+                  authAction.type === 'DELETE'
+                    ? 'bg-rose-600 hover:bg-rose-500'
+                    : 'bg-emerald-600 hover:bg-emerald-500'
+                }`}
+              >
+                Confirm
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal (shown after correct Admin Password) */}
+      {confirmDeleteProduct && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3"
+          onClick={() => setConfirmDeleteProduct(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs bg-neutral-900 border border-rose-700 rounded-2xl p-4 space-y-3"
+          >
+            <div className="flex items-center gap-2 text-white font-bold text-[15px]">
+              <Trash2 className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>Delete Product</span>
+            </div>
+            <p className="text-[13px] text-neutral-200">
+              Delete <strong className="text-white">{confirmDeleteProduct.name}</strong>?
+            </p>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteProduct(null)}
+                className="flex-1 min-h-[40px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl font-semibold text-[13px] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = confirmDeleteProduct.id;
+                  setConfirmDeleteProduct(null);
+                  deleteProduct(id);
+                }}
+                className="flex-1 min-h-[40px] bg-rose-600 hover:bg-rose-500 text-white rounded-xl font-bold text-[13px] cursor-pointer"
+              >
+                Delete
               </button>
             </div>
           </div>
