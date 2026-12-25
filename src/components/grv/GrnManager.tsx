@@ -28,6 +28,7 @@ import { toLocalDateKey } from '../../utils/stockReport';
 import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
 import { FixedTotalsBar } from '../common/FixedTotalsBar';
 import { SearchableSupplierSelect } from '../common/SearchableSupplierSelect';
+import { SearchableProductSelect } from '../common/SearchableProductSelect';
 import {
   EMPTY_SEARCH_FILTERS,
   PaginationBar,
@@ -683,10 +684,10 @@ export const GrnManager: React.FC = () => {
                 <label className="text-[10px] text-neutral-400 font-semibold block mb-0.5">
                   Product
                 </label>
-                <select
+                <SearchableProductSelect
+                  products={products}
                   value={selectedProdId}
-                  onChange={(e) => {
-                    const pid = e.target.value;
+                  onChange={(pid) => {
                     const found = products.find((p) => p.id === pid);
                     if (found) {
                       selectProductForReceive(found);
@@ -696,15 +697,9 @@ export const GrnManager: React.FC = () => {
                       setPackCostInput('');
                     }
                   }}
-                  className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white"
-                >
-                  <option value="">Select product received...</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Select product received..."
+                  title="Select Product Received"
+                />
               </div>
 
               {selectedProduct && selectedProdUnits.length > 0 && (

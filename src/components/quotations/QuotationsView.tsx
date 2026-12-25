@@ -38,6 +38,7 @@ import {
   SearchFilterState,
   SearchPanel,
 } from '../common/SearchPanel';
+import { SearchableProductSelect } from '../common/SearchableProductSelect';
 import { MusoPosMark } from '../branding/MusoPosLogo';
 import { ReceiptModal } from '../pos/ReceiptModal';
 import { ReportExportBar } from '../reports/ReportExportBar';
@@ -89,7 +90,6 @@ export const QuotationsView: React.FC = () => {
   const [notes, setNotes] = useState('');
 
   // Line builder state
-  const [productQuery, setProductQuery] = useState('');
   const [selectedProdId, setSelectedProdId] = useState('');
   const [selectedUnitId, setSelectedUnitId] = useState('');
   const [lineQty, setLineQty] = useState('1');
@@ -126,17 +126,6 @@ export const QuotationsView: React.FC = () => {
         (c.phone || '').toLowerCase().includes(q)
     );
   }, [customers, customerQuery]);
-
-  const filteredProducts = useMemo(() => {
-    const q = productQuery.trim().toLowerCase();
-    if (!q) return products;
-    return products.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        (p.barcode || '').toLowerCase().includes(q)
-    );
-  }, [products, productQuery]);
 
   const selectedProduct = useMemo(
     () => products.find((p) => p.id === selectedProdId) || null,
@@ -498,26 +487,16 @@ export const QuotationsView: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-            <div className="sm:col-span-4 space-y-1">
-              <input
-                type="text"
-                value={productQuery}
-                onChange={(e) => setProductQuery(e.target.value)}
-                placeholder="Filter product name / SKU..."
-                className="w-full min-h-[34px] bg-neutral-900 border border-neutral-700 rounded-lg px-2.5 text-white text-[11px]"
-              />
-              <select
+            <div className="sm:col-span-4">
+              <label className="text-[11px] text-neutral-400 block mb-1">Product</label>
+              <SearchableProductSelect
+                products={products}
                 value={selectedProdId}
-                onChange={(e) => handleSelectProduct(e.target.value)}
-                className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2 text-white"
-              >
-                <option value="">-- Select Product --</option>
-                {filteredProducts.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.stockUnits} in stock)
-                  </option>
-                ))}
-              </select>
+                onChange={(pid) => handleSelectProduct(pid)}
+                placeholder="-- Select Product --"
+                title="Select Product"
+                priceMode="SELLING"
+              />
             </div>
 
             {selectedProduct && selectedUnitOptions.length > 0 && (

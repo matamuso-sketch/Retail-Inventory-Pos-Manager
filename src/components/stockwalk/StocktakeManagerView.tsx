@@ -25,6 +25,7 @@ import {
 } from '../../utils/excelExport';
 import { downloadStockwalkReportPdf } from '../../utils/pdfExport';
 import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
+import { SearchableProductSelect } from '../common/SearchableProductSelect';
 
 const ADJUSTMENT_REASONS = [
   'Stock In (Found / Extra)',
@@ -651,17 +652,14 @@ export const StocktakeManagerView: React.FC = () => {
                 <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
                   Product
                 </label>
-                <select
+                <SearchableProductSelect
+                  products={products}
                   value={adjProductId}
-                  onChange={(e) => setAdjProductId(e.target.value)}
-                  className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white"
-                >
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.category} · {p.stockUnits}u @ {formatUsd(p.unitCost)}/u)
-                    </option>
-                  ))}
-                </select>
+                  onChange={setAdjProductId}
+                  placeholder="Select product to adjust..."
+                  title="Select Product"
+                  className="min-h-[40px] bg-neutral-950 text-[13px]"
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-2">

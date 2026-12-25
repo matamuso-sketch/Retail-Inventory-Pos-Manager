@@ -33,6 +33,7 @@ import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
 import { FixedTotalsBar } from '../common/FixedTotalsBar';
 import { PaginationBar } from '../common/SearchPanel';
 import { SearchableSupplierSelect } from '../common/SearchableSupplierSelect';
+import { SearchableProductSelect } from '../common/SearchableProductSelect';
 import { ProductModal } from '../inventory/ProductModal';
 import { ReportExportBar } from '../reports/ReportExportBar';
 
@@ -725,10 +726,10 @@ export const PurchaseOrdersView: React.FC = () => {
                 <label className="text-[10px] text-neutral-400 font-semibold block mb-0.5">
                   Product
                 </label>
-                <select
+                <SearchableProductSelect
+                  products={products}
                   value={selectedProdId}
-                  onChange={(e) => {
-                    const pid = e.target.value;
+                  onChange={(pid) => {
                     setSelectedProdId(pid);
                     const found = products.find((p) => p.id === pid);
                     if (found) {
@@ -747,15 +748,9 @@ export const PurchaseOrdersView: React.FC = () => {
                       setSellingPriceInput('');
                     }
                   }}
-                  className="w-full min-h-[38px] bg-neutral-900 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white"
-                >
-                  <option value="">Select existing product...</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Select existing product..."
+                  title="Select Product"
+                />
               </div>
 
               {selectedProduct && selectedProdUnits.length > 0 && (

@@ -21,6 +21,7 @@ import {
 import { formatUsd, round2 } from '../../utils/packUtils';
 import { downloadProductionReportPdf } from '../../utils/pdfExport';
 import { getMonthStartLocalDateKey, getTodayLocalDateKey, toLocalDateKey } from '../../utils/stockReport';
+import { SearchableProductSelect } from '../common/SearchableProductSelect';
 import { ReportExportBar } from '../reports/ReportExportBar';
 
 type ProductionTab = 'RECIPES' | 'HISTORY' | 'VARIANCES';
@@ -333,6 +334,10 @@ export const ProductionView: React.FC = () => {
 
   const handleSaveManualVariance = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!varProdId) {
+      setVarError('Please select a product.');
+      return;
+    }
     const res = addManualVariance({
       productId: varProdId,
       qtyVariance: Number(varQty) || 0,
@@ -860,18 +865,16 @@ export const ProductionView: React.FC = () => {
                 Ingredients Needed per 1 Finished Item
               </div>
               <div className="flex gap-2">
-                <select
-                  value={ingPickId}
-                  onChange={(e) => setIngPickId(e.target.value)}
-                  className="flex-1 min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white"
-                >
-                  <option value="">Select ingredient from stock...</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.stockUnits} {p.baseUnit || 'Units'} @ {formatUsd(p.unitCost)})
-                    </option>
-                  ))}
-                </select>
+                <div className="flex-1 min-w-0">
+                  <SearchableProductSelect
+                    products={products}
+                    value={ingPickId}
+                    onChange={setIngPickId}
+                    placeholder="Select ingredient from stock..."
+                    title="Select Ingredient"
+                    className="bg-neutral-950"
+                  />
+                </div>
                 <input
                   type="number"
                   step="0.001"
@@ -1200,19 +1203,17 @@ export const ProductionView: React.FC = () => {
               <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
                 Product
               </label>
-              <select
-                required
+              <SearchableProductSelect
+                products={products}
                 value={varProdId}
-                onChange={(e) => setVarProdId(e.target.value)}
-                className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-[12px] text-white"
-              >
-                <option value="">Select product...</option>
-                {products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.stockUnits} {p.baseUnit || 'Units'} @ {formatUsd(p.unitCost)})
-                  </option>
-                ))}
-              </select>
+                onChange={(pid) => {
+                  setVarProdId(pid);
+                  if (varError) setVarError('');
+                }}
+                placeholder="Select product..."
+                title="Select Product"
+                className="min-h-[40px] bg-neutral-950"
+              />
             </div>
 
             <div>
