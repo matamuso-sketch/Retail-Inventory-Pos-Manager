@@ -160,11 +160,12 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
   const [saleNote, setSaleNote] = useState('');
   const [noteModalOpen, setNoteModalOpen] = useState(false);
   const [noteHighlightError, setNoteHighlightError] = useState(false);
-  const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const modalNoteRef = useRef<HTMLTextAreaElement>(null);
   const [customerId, setCustomerId] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
+  const [showCustomerPanel, setShowCustomerPanel] = useState(false);
+  const [showDiscountPanel, setShowDiscountPanel] = useState(false);
   const [showQuickCustModal, setShowQuickCustModal] = useState(false);
   const [qcName, setQcName] = useState('');
   const [qcPhone, setQcPhone] = useState('');
@@ -709,7 +710,8 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
       setErrorMsg(
         'Credit Sale needs a note. Who picked up the goods? Enter name and ID number.'
       );
-      noteInputRef.current?.focus();
+      setNoteModalOpen(true);
+      setTimeout(() => modalNoteRef.current?.focus(), 40);
       return;
     }
 
@@ -858,37 +860,43 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
     <>
       <div
         className={`flex flex-col ${
-          posOnlyMode ? 'h-full' : 'h-screen max-h-full'
-        } print:h-auto print:overflow-visible`}
+          posOnlyMode ? 'h-full' : 'h-[calc(100dvh-110px)] min-h-[500px] max-h-full'
+        } min-h-0 overflow-hidden print:h-auto print:overflow-visible`}
       >
-        <div className="shrink-0 flex items-center justify-between gap-2 pb-2">
-          <div>
-            <h1 className="text-[18px] font-bold text-white">POS Register</h1>
-            <p className="text-[12px] text-neutral-400">
-              Cashier: {activeUser?.displayName} · Next Receipt: {activeUser?.initials}-
-              {String(activeUser?.nextReceiptSeq || 1).padStart(4, '0')}
-            </p>
+        {/* Single-line compact POS bar: Receipt # / Help / Currency */}
+        <div className="shrink-0 flex items-center justify-between gap-1.5 pb-1.5 min-w-0">
+          <div className="min-w-0 flex items-center gap-1.5 overflow-hidden">
+            <span className="text-[12px] font-extrabold text-white whitespace-nowrap shrink-0">
+              POS
+            </span>
+            <span className="text-[10px] font-mono text-neutral-400 truncate whitespace-nowrap">
+              #{activeUser?.initials}-{String(activeUser?.nextReceiptSeq || 1).padStart(4, '0')}
+            </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 shrink-0">
             {heldCarts.length > 0 && (
               <button
                 type="button"
                 onClick={() => setHeldDrawerOpen((v) => !v)}
-                className="h-8 px-2.5 rounded-xl bg-amber-950/60 hover:bg-amber-900/70 border border-amber-700/80 text-amber-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                className="h-7 px-2 rounded-lg bg-amber-950/60 hover:bg-amber-900/70 border border-amber-700/80 text-amber-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
-                <PauseCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>Held ({heldCarts.length})</span>
+                <PauseCircle className="w-3 h-3 shrink-0" />
+                <span>{heldCarts.length}</span>
               </button>
             )}
-            <HelpManualButton sectionId="pos-sales" />
-            <div className="flex items-center gap-1 bg-neutral-900 p-1 rounded-xl border border-neutral-800">
+            <HelpManualButton
+              sectionId="pos-sales"
+              label=""
+              className="!h-7 !px-1.5 !rounded-lg !text-[10px]"
+            />
+            <div className="flex items-center gap-0.5 bg-neutral-900 p-0.5 rounded-lg border border-neutral-800 shrink-0">
               {(['USD', 'ZiG', 'ZAR', 'BWP'] as CurrencyCode[]).map((cur) => (
                 <button
                   key={cur}
                   type="button"
                   onClick={() => setCurrency(cur)}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold cursor-pointer whitespace-nowrap ${
                     currency === cur ? 'bg-emerald-600 text-white' : 'text-neutral-400 hover:text-white'
                   }`}
                 >
@@ -899,21 +907,21 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
           </div>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-0.5 pb-3">
+        <div className="flex-1 min-h-0 overflow-hidden flex flex-col gap-1.5 pb-1.5">
 
       {/* Waiting Discount Approval Queue */}
       {heldSales.length > 0 && (
-        <div className="bg-amber-950/35 border border-amber-700/70 rounded-2xl p-3 space-y-2 text-[12px]">
+        <div className="shrink-0 max-h-28 overflow-y-auto bg-amber-950/35 border border-amber-700/70 rounded-xl p-2 space-y-1.5 text-[11px]">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-bold text-amber-300">
-              <Lock className="w-4 h-4 shrink-0" />
+              <Lock className="w-3.5 h-3.5 shrink-0" />
               <span>Waiting Discount Approval ({heldSales.length})</span>
             </div>
-            <span className="text-[11px] text-amber-200/80">
+            <span className="text-[10px] text-amber-200/80 hidden sm:inline">
               Approver PIN required before completing sale
             </span>
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             {heldSales.map((h) => (
               <div
                 key={h.id}
@@ -958,10 +966,10 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
       )}
 
       {heldDrawerOpen && heldCarts.length > 0 && (
-        <div className="bg-neutral-900 border border-amber-700/70 rounded-2xl p-3 space-y-2 text-[12px]">
+        <div className="shrink-0 bg-neutral-900 border border-amber-700/70 rounded-xl p-2 space-y-1.5 text-[11px]">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-bold text-amber-300">
-              <PauseCircle className="w-4 h-4 shrink-0" />
+              <PauseCircle className="w-3.5 h-3.5 shrink-0" />
               <span>Held Bills ({heldCarts.length})</span>
             </div>
             <button
@@ -969,10 +977,10 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
               onClick={() => setHeldDrawerOpen(false)}
               className="text-neutral-400 hover:text-white cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div className="space-y-1.5 max-h-52 overflow-y-auto">
+          <div className="space-y-1 max-h-28 overflow-y-auto">
             {heldCarts.map((h) => (
               <div
                 key={h.id}
@@ -1011,24 +1019,24 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
       )}
 
       {posNotice && (
-        <div className="bg-emerald-950/60 border border-emerald-700 text-emerald-200 rounded-xl px-3 py-2 text-[12px] font-bold flex items-center justify-between gap-2">
-          <span>{posNotice}</span>
+        <div className="shrink-0 bg-emerald-950/60 border border-emerald-700 text-emerald-200 rounded-lg px-2.5 py-1 text-[11px] font-bold flex items-center justify-between gap-2">
+          <span className="truncate">{posNotice}</span>
           <button
             type="button"
             onClick={() => setPosNotice(null)}
-            className="text-emerald-300 hover:text-white cursor-pointer"
+            className="text-emerald-300 hover:text-white cursor-pointer shrink-0"
           >
             OK
           </button>
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
-        {/* Left: Product Search, Scan Barcode & Tap Grid */}
-        <div className="lg:col-span-7 space-y-2.5">
-          <div className="flex gap-2">
+      <div className="flex-1 min-h-0 overflow-hidden flex flex-col lg:grid lg:grid-cols-12 gap-1.5 lg:gap-3">
+        {/* Left / Top: Compact Product Search & 2-Col Scrollable Grid */}
+        <div className="shrink-0 lg:shrink lg:col-span-7 lg:min-h-0 lg:h-full flex flex-col gap-1.5 overflow-hidden">
+          <div className="flex gap-1.5 shrink-0">
             <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={query}
@@ -1036,7 +1044,7 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
                 onKeyDown={handleSearchKeyDown}
                 placeholder="Search product..."
                 autoComplete="off"
-                className="w-full min-h-[42px] bg-neutral-900 border border-neutral-800 rounded-xl pl-9 pr-9 py-2 text-[14px] text-white focus:border-emerald-500 focus:outline-hidden"
+                className="w-full h-9 bg-neutral-900 border border-neutral-800 rounded-lg pl-8 pr-8 py-1 text-[13px] text-white focus:border-emerald-500 focus:outline-hidden"
               />
               {query.length > 0 && (
                 <button
@@ -1044,125 +1052,117 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
                   aria-label="Clear search"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setQuery('')}
-                  className="w-7 h-7 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                  className="w-6 h-6 rounded text-neutral-400 hover:text-white hover:bg-neutral-800 flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
             <button
               type="button"
               onClick={() => setScannerOpen(true)}
-              className="min-h-[42px] px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
+              aria-label="Scan Barcode"
+              className="h-9 px-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
             >
-              <Camera className="w-4 h-4" />
-              <span>Scan Barcode</span>
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Scan</span>
             </button>
           </div>
 
           {products.length === 0 ? (
-            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 text-center text-[13px] text-neutral-400">
-              No products in inventory yet. Add products under Stock, Orders, or GRV.
+            <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-3 text-center text-[12px] text-neutral-400">
+              No products yet. Add under Stock, Orders, or GRV.
             </div>
           ) : filteredProducts.length === 0 ? (
-            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-6 text-center space-y-2">
-              <p className="text-[14px] font-bold text-white">No product found</p>
+            <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-3 text-center flex items-center justify-center gap-2">
+              <p className="text-[12px] font-bold text-white">No product found</p>
               <button
                 type="button"
                 onClick={() => setQuery('')}
-                className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-lg text-[12px] font-semibold cursor-pointer"
+                className="px-2 py-1 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded text-[11px] font-semibold cursor-pointer"
               >
-                Clear search
+                Clear
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {filteredProducts.map((p) => {
-                const cardPricing = computePromoLinePricing({
-                  product: p,
-                  unitSellingPrice: p.sellingPrice,
-                  qtyInSelectedUnit: 1,
-                  conversionFactor: 1,
-                  promotions,
-                  todayKey,
-                });
-                const baseLabel = normalizeUomDisplay(p.baseUnit);
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => addToCart(p)}
-                    className="bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 hover:border-emerald-600/60 rounded-xl p-2.5 text-left space-y-1 cursor-pointer transition-colors"
-                  >
-                    <div className="flex items-start justify-between gap-1">
-                      <div className="text-[13px] font-bold text-white line-clamp-2 leading-snug">
-                        {p.name} - {baseLabel}
-                      </div>
-                      {cardPricing.hasActivePromo && (
-                        <span className="text-[10px] font-extrabold bg-emerald-600 text-white px-1.5 py-0.5 rounded shrink-0">
-                          PROMO
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between gap-1 pt-0.5">
-                      <div className="min-w-0">
-                        {cardPricing.hasActivePromo && cardPricing.promo?.type !== 'BUY_X_GET_Y' ? (
-                          <div className="flex items-baseline gap-1 flex-wrap">
-                            <span className="text-[11px] font-mono line-through text-neutral-500">
-                              {formatMoney(p.sellingPrice, currency, rates)}
-                            </span>
-                            <span className="text-[14px] font-extrabold font-mono text-emerald-400">
-                              {formatMoney(cardPricing.effectiveUnitPrice, currency, rates)}
-                            </span>
-                          </div>
-                        ) : (
-                          <span className="text-[14px] font-extrabold font-mono text-emerald-400">
-                            {formatMoney(p.sellingPrice, currency, rates)}
+            <div className="max-h-[126px] sm:max-h-[180px] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto pr-0.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {filteredProducts.map((p) => {
+                  const cardPricing = computePromoLinePricing({
+                    product: p,
+                    unitSellingPrice: p.sellingPrice,
+                    qtyInSelectedUnit: 1,
+                    conversionFactor: 1,
+                    promotions,
+                    todayKey,
+                  });
+                  const baseLabel = normalizeUomDisplay(p.baseUnit);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => addToCart(p)}
+                      className="bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 hover:border-emerald-600/60 rounded-lg px-2 py-1.5 text-left flex flex-col justify-between gap-0.5 min-h-[52px] cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-start justify-between gap-1 min-w-0">
+                        <div className="text-[11px] font-bold text-white line-clamp-2 leading-tight min-w-0">
+                          {p.name}
+                        </div>
+                        {cardPricing.hasActivePromo && (
+                          <span className="text-[8px] font-extrabold bg-emerald-600 text-white px-1 py-0.5 rounded shrink-0">
+                            PROMO
                           </span>
                         )}
                       </div>
-                      <span
-                        className={`text-[11px] font-mono shrink-0 ${
-                          p.stockUnits <= p.reorderLevel ? 'text-amber-400' : 'text-neutral-400'
-                        }`}
-                      >
-                        {p.stockUnits} {baseLabel}
-                      </span>
-                    </div>
-                    {cardPricing.hasActivePromo && (
-                      <div className="text-[10px] text-emerald-300 font-semibold flex items-center gap-1 truncate">
-                        <Tag className="w-3 h-3 shrink-0" />
-                        <span>{cardPricing.promoLabel}</span>
+                      <div className="flex items-center justify-between gap-1">
+                        <div className="min-w-0 truncate">
+                          {cardPricing.hasActivePromo && cardPricing.promo?.type !== 'BUY_X_GET_Y' ? (
+                            <span className="text-[12px] font-extrabold font-mono text-emerald-400">
+                              {formatMoney(cardPricing.effectiveUnitPrice, currency, rates)}
+                            </span>
+                          ) : (
+                            <span className="text-[12px] font-extrabold font-mono text-emerald-400">
+                              {formatMoney(p.sellingPrice, currency, rates)}
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`text-[10px] font-mono shrink-0 ${
+                            p.stockUnits <= p.reorderLevel ? 'text-amber-400' : 'text-neutral-400'
+                          }`}
+                        >
+                          {p.stockUnits} {baseLabel}
+                        </span>
                       </div>
-                    )}
-                  </button>
-                );
-              })}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
 
-        {/* Right: Cart & Payment */}
-        <div className="lg:col-span-5 bg-neutral-900 border border-neutral-800 rounded-2xl p-3 flex flex-col gap-3">
+        {/* Right / Bottom: Cart (internal scroll) + Collapsible Customer/Discount + Payment */}
+        <div className="flex-1 min-h-0 lg:flex-none lg:col-span-5 lg:h-full bg-neutral-900 border border-neutral-800 rounded-xl p-2 flex flex-col gap-1.5 overflow-hidden">
           <div className="flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-1.5 text-[14px] font-bold text-white">
-              <ShoppingCart className="w-4 h-4 text-emerald-400" />
-              <span>Cart ({cart.length} lines)</span>
+            <div className="flex items-center gap-1.5 text-[12px] font-bold text-white">
+              <ShoppingCart className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>Cart ({cart.length})</span>
             </div>
             {cart.length > 0 && (
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
                   onClick={handleHoldCurrentCart}
-                  className="text-[12px] text-amber-300 hover:text-amber-200 font-semibold flex items-center gap-1 cursor-pointer"
+                  className="text-[11px] text-amber-300 hover:text-amber-200 font-semibold flex items-center gap-1 cursor-pointer"
                 >
-                  <PauseCircle className="w-3.5 h-3.5" />
+                  <PauseCircle className="w-3 h-3" />
                   <span>Hold</span>
                 </button>
                 <button
                   type="button"
                   onClick={resetCartState}
-                  className="text-[12px] text-rose-400 hover:text-rose-300 font-semibold cursor-pointer"
+                  className="text-[11px] text-rose-400 hover:text-rose-300 font-semibold cursor-pointer"
                 >
                   Clear
                 </button>
@@ -1171,11 +1171,11 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
           </div>
 
           {cart.length === 0 ? (
-            <p className="text-[12px] text-neutral-500 py-4 text-center">
-              Tap products or scan barcode to add to bill.
-            </p>
+            <div className="flex-1 min-h-[44px] flex items-center justify-center text-[11px] text-neutral-500 text-center">
+              Tap products or scan barcode to add items.
+            </div>
           ) : (
-            <div className="space-y-2">
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
               {computedCartRows.map((row) => {
                 const unitOptions = getProductSellingUnits(row.product);
                 const allowsDec = isDecimalUom(row.selectedUnit.unitName);
@@ -1183,180 +1183,131 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
                 return (
                   <div
                     key={row.lineKey}
-                    className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 space-y-2"
+                    className="bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1.5 space-y-1"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[13px] font-bold text-white truncate">
-                            {row.product.name}
+                    {/* Row 1: Product name, line total, delete */}
+                    <div className="flex items-center justify-between gap-1.5 min-w-0">
+                      <div className="min-w-0 flex-1 flex items-center gap-1">
+                        <span className="text-[11px] font-bold text-white truncate">
+                          {row.product.name}
+                        </span>
+                        {row.pricing.hasActivePromo && (
+                          <span className="text-[8px] font-extrabold bg-emerald-600 text-white px-1 rounded shrink-0">
+                            PROMO
                           </span>
-                          {row.pricing.hasActivePromo && (
-                            <span className="text-[10px] font-extrabold bg-emerald-600 text-white px-1.5 py-0.5 rounded">
-                              PROMO
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] font-mono text-neutral-400 flex items-center gap-1.5 flex-wrap">
-                          {row.pricing.hasActivePromo &&
-                          row.pricing.promo?.type !== 'BUY_X_GET_Y' ? (
-                            <>
-                              <span className="line-through text-neutral-500">
-                                {formatUsd(row.selectedUnit.sellingPrice)}
-                              </span>
-                              <span className="text-emerald-400 font-bold">
-                                {formatUsd(row.pricing.effectiveUnitPrice)}
-                              </span>
-                            </>
-                          ) : (
-                            <span>{formatUsd(row.selectedUnit.sellingPrice)}</span>
-                          )}
-                          <span>/ {normalizeUomDisplay(row.selectedUnit.unitName)}</span>
-                          {row.pricing.hasActivePromo && row.pricing.promo?.type === 'BUY_X_GET_Y' && (
-                            <span className="text-emerald-400">({row.pricing.promoLabel})</span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="text-right font-mono shrink-0">
-                        <div className="text-[13px] font-extrabold text-emerald-400">
-                          {formatUsd(row.lineTotal)}
-                        </div>
-                        {row.lineDiscountUsd > 0 && (
-                          <div className="text-[10px] font-bold text-amber-300">
-                            {formatDiscountTag(
-                              row.manualDiscountType,
-                              Number(row.manualDiscountInput || 0),
-                              row.lineDiscountUsd
-                            )}
-                          </div>
                         )}
-                        <div className="text-[10px] text-neutral-500">
-                          -{row.baseUnitsCount} {normalizeUomDisplay(row.product.baseUnit)}
-                        </div>
                       </div>
-                    </div>
-
-                    {/* Unit Selector + Qty Controls + %/$ Line Discount */}
-                    <div className="grid grid-cols-12 gap-1.5 items-end text-[11px]">
-                      <div className="col-span-4">
-                        <select
-                          aria-label={`Sell unit for ${row.product.name}`}
-                          value={row.selectedUnit.id}
-                          onChange={(e) => changeRowUnit(row.lineKey, e.target.value)}
-                          className="w-full h-8 bg-neutral-900 border border-neutral-700 rounded-lg px-1.5 text-white font-semibold"
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {row.lineDiscountUsd > 0 && (
+                          <span className="text-[9px] font-mono font-bold text-amber-300">
+                            -{formatUsd(row.lineDiscountUsd)}
+                          </span>
+                        )}
+                        <span className="text-[12px] font-extrabold font-mono text-emerald-400">
+                          {formatUsd(row.lineTotal)}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${row.product.name}`}
+                          onClick={() =>
+                            setCart((prev) => prev.filter((r) => r.lineKey !== row.lineKey))
+                          }
+                          className="w-6 h-6 rounded bg-neutral-900 hover:bg-rose-950 text-neutral-400 hover:text-rose-400 flex items-center justify-center cursor-pointer"
                         >
-                          {unitOptions.map((u) => (
-                            <option key={u.id} value={u.id}>
-                              {normalizeUomDisplay(u.unitName)} ({formatUsd(u.sellingPrice)})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div className="col-span-4">
-                        <div className="text-[9px] text-neutral-400 leading-none mb-0.5 truncate">
-                          Qty ({normalizeUomDisplay(row.selectedUnit.unitName)})
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => updateRowQty(row.lineKey, row.displayQty - stepSize)}
-                            className="w-7 h-8 rounded-lg bg-neutral-800 hover:bg-neutral-700 flex items-center justify-center shrink-0 cursor-pointer"
-                          >
-                            <Minus className="w-3 h-3" />
-                          </button>
-                          <input
-                            type="number"
-                            aria-label={`Quantity in ${normalizeUomDisplay(row.selectedUnit.unitName)} for ${row.product.name}`}
-                            step={allowsDec ? '0.01' : '1'}
-                            min={allowsDec ? '0.01' : '1'}
-                            value={row.qtyInput}
-                            onChange={(e) => handleCartQtyInput(row.lineKey, e.target.value)}
-                            onBlur={() => commitCartQtyBlur(row.lineKey)}
-                            className="w-full min-w-0 h-8 bg-neutral-900 border border-neutral-700 rounded-lg px-1 text-center font-mono font-bold text-[12px] text-white"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => updateRowQty(row.lineKey, row.displayQty + stepSize)}
-                            className="w-7 h-8 rounded-lg bg-neutral-800 hover:bg-neutral-700 flex items-center justify-center shrink-0 cursor-pointer"
-                          >
-                            <Plus className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="col-span-4">
-                        <div className="text-[9px] text-neutral-400 leading-none mb-0.5 flex items-center justify-between">
-                          <span>Discount</span>
-                          {row.lineDiscountUsd > 0 && (
-                            <span className="text-amber-300 font-mono">
-                              -{formatUsd(row.lineDiscountUsd)}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <div className="flex rounded-lg overflow-hidden border border-neutral-700 shrink-0 h-8">
-                            {(['AMOUNT', 'PERCENT'] as DiscountType[]).map((dt) => (
-                              <button
-                                key={dt}
-                                type="button"
-                                onClick={() => {
-                                  updatePreferredDiscountType(dt);
-                                  setCart((prev) =>
-                                    prev.map((x) =>
-                                      x.lineKey === row.lineKey
-                                        ? { ...x, manualDiscountType: dt }
-                                        : x
-                                    )
-                                  );
-                                }}
-                                className={`px-1.5 text-[10px] font-extrabold cursor-pointer ${
-                                  row.manualDiscountType === dt
-                                    ? 'bg-amber-500 text-neutral-950'
-                                    : 'bg-neutral-900 text-neutral-400 hover:text-white'
-                                }`}
-                              >
-                                {dt === 'AMOUNT' ? '$' : '%'}
-                              </button>
-                            ))}
-                          </div>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={row.manualDiscountInput}
-                            onChange={(e) =>
-                              setCart((prev) =>
-                                prev.map((x) =>
-                                  x.lineKey === row.lineKey
-                                    ? { ...x, manualDiscountInput: e.target.value }
-                                    : x
-                                )
-                              )
-                            }
-                            placeholder={row.manualDiscountType === 'PERCENT' ? '0%' : '$0'}
-                            title="Line discount ($ or %)"
-                            className={`w-full min-w-0 h-8 bg-neutral-900 border rounded-lg px-1.5 font-mono text-[11px] text-amber-300 ${
-                              row.discountResult.valid ? 'border-neutral-700' : 'border-rose-500'
-                            }`}
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCart((prev) => prev.filter((r) => r.lineKey !== row.lineKey))
-                            }
-                            className="w-7 h-8 rounded-lg bg-neutral-900 hover:bg-rose-950 text-neutral-400 hover:text-rose-400 flex items-center justify-center shrink-0 cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
+                          <Trash2 className="w-3 h-3" />
+                        </button>
                       </div>
                     </div>
+
+                    {/* Row 2: Qty +/-, Unit selector, compact Discount */}
+                    <div className="flex items-center gap-1 text-[10px]">
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => updateRowQty(row.lineKey, row.displayQty - stepSize)}
+                          className="w-6 h-6 rounded bg-neutral-800 hover:bg-neutral-700 flex items-center justify-center cursor-pointer"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <input
+                          type="number"
+                          aria-label={`Quantity for ${row.product.name}`}
+                          step={allowsDec ? '0.01' : '1'}
+                          min={allowsDec ? '0.01' : '1'}
+                          value={row.qtyInput}
+                          onChange={(e) => handleCartQtyInput(row.lineKey, e.target.value)}
+                          onBlur={() => commitCartQtyBlur(row.lineKey)}
+                          className="w-10 h-6 bg-neutral-900 border border-neutral-700 rounded px-0.5 text-center font-mono font-bold text-[11px] text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => updateRowQty(row.lineKey, row.displayQty + stepSize)}
+                          className="w-6 h-6 rounded bg-neutral-800 hover:bg-neutral-700 flex items-center justify-center cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      <select
+                        aria-label={`Sell unit for ${row.product.name}`}
+                        value={row.selectedUnit.id}
+                        onChange={(e) => changeRowUnit(row.lineKey, e.target.value)}
+                        className="flex-1 min-w-0 h-6 bg-neutral-900 border border-neutral-700 rounded px-1 text-white font-semibold text-[10px]"
+                      >
+                        {unitOptions.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {normalizeUomDisplay(u.unitName)} ({formatUsd(u.sellingPrice)})
+                          </option>
+                        ))}
+                      </select>
+
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          title="Toggle $ or % discount"
+                          onClick={() => {
+                            const nextDt: DiscountType =
+                              row.manualDiscountType === 'AMOUNT' ? 'PERCENT' : 'AMOUNT';
+                            updatePreferredDiscountType(nextDt);
+                            setCart((prev) =>
+                              prev.map((x) =>
+                                x.lineKey === row.lineKey
+                                  ? { ...x, manualDiscountType: nextDt }
+                                  : x
+                              )
+                            );
+                          }}
+                          className="w-5 h-6 rounded bg-amber-500 text-neutral-950 font-extrabold text-[10px] cursor-pointer"
+                        >
+                          {row.manualDiscountType === 'AMOUNT' ? '$' : '%'}
+                        </button>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={row.manualDiscountInput}
+                          onChange={(e) =>
+                            setCart((prev) =>
+                              prev.map((x) =>
+                                x.lineKey === row.lineKey
+                                  ? { ...x, manualDiscountInput: e.target.value }
+                                  : x
+                              )
+                            )
+                          }
+                          placeholder="0"
+                          title="Line discount ($ or %)"
+                          className={`w-11 h-6 bg-neutral-900 border rounded px-1 font-mono text-[10px] text-amber-300 ${
+                            row.discountResult.valid ? 'border-neutral-700' : 'border-rose-500'
+                          }`}
+                        />
+                      </div>
+                    </div>
+
                     {!row.discountResult.valid && (
-                      <div className="text-[11px] font-semibold text-rose-400 flex items-center gap-1">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        <span>{row.discountResult.error}</span>
+                      <div className="text-[10px] font-semibold text-rose-400 flex items-center gap-1">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{row.discountResult.error}</span>
                       </div>
                     )}
                   </div>
@@ -1365,353 +1316,403 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
             </div>
           )}
 
-          {/* Customer (Live Searchable) + Extra Cart Discount */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px] shrink-0">
-            <div className="relative">
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-neutral-400">Customer</label>
-                <button
-                  type="button"
-                  onClick={() => setShowQuickCustModal(true)}
-                  className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 flex items-center gap-0.5 cursor-pointer"
-                >
-                  <UserPlus className="w-3 h-3" />
-                  <span>+ Add</span>
-                </button>
-              </div>
-              <input
-                type="text"
-                value={
-                  selectedCustomer && !customerDropdownOpen
-                    ? selectedCustomer.name
-                    : customerSearch
-                }
-                onFocus={() => {
-                  setCustomerDropdownOpen(true);
-                  if (selectedCustomer) setCustomerSearch('');
-                }}
-                onChange={(e) => {
-                  setCustomerSearch(e.target.value);
-                  setCustomerDropdownOpen(true);
-                  if (!e.target.value) setCustomerId('');
-                }}
-                placeholder="Search customer or Walk-in..."
-                className="w-full min-h-[38px] bg-neutral-950 border border-neutral-800 rounded-xl px-2.5 text-white focus:border-emerald-500 focus:outline-hidden"
-              />
-              {customerDropdownOpen && (
-                <div className="absolute left-0 right-0 bottom-full mb-1 max-h-56 overflow-y-auto bg-neutral-950 border border-neutral-700 rounded-xl shadow-2xl z-30 divide-y divide-neutral-800">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCustomerId('');
-                      setCustomerSearch('');
-                      setCreditCustomerPhone('');
-                      setCustomerDropdownOpen(false);
-                    }}
-                    className="w-full px-3 py-2 text-left text-[12px] text-neutral-300 hover:bg-neutral-800 cursor-pointer"
-                  >
-                    Walk-in Customer
-                  </button>
-                  {filteredCustomers.length === 0 ? (
-                    <div className="px-3 py-2 text-[11px] text-neutral-500">
-                      No matching customer in shop list
-                    </div>
-                  ) : (
-                    filteredCustomers.slice(0, 20).map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          setCustomerId(c.id);
-                          setCustomerSearch(c.name);
-                          setCreditCustomerPhone(c.phone || '');
-                          setCustomerDropdownOpen(false);
-                        }}
-                        className="w-full px-3 py-2 text-left text-[12px] hover:bg-neutral-800 flex items-center justify-between gap-2 cursor-pointer"
-                      >
-                        <span className="font-semibold text-white truncate">{c.name}</span>
-                        {c.phone && (
-                          <span className="text-[11px] font-mono text-neutral-400 shrink-0">
-                            {c.phone}
-                          </span>
-                        )}
-                      </button>
-                    ))
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCustomerDropdownOpen(false);
-                      void dropdownContactPicker.triggerPick();
-                    }}
-                    className="w-full px-3 py-2 text-left text-[12px] font-semibold text-emerald-300 hover:bg-emerald-950/50 flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>Pick from Phone Contacts</span>
-                  </button>
-                  {customerSearch.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const typed = customerSearch.trim();
-                        setQcName((prev) => (prev.trim() ? prev : typed));
-                        setCustomerDropdownOpen(false);
-                        setShowQuickCustModal(true);
-                      }}
-                      className="w-full px-3 py-2 text-left text-[12px] font-semibold text-neutral-200 hover:bg-neutral-800 flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <UserPlus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      <span className="truncate">+ Add &ldquo;{customerSearch.trim()}&rdquo;</span>
-                    </button>
-                  )}
-                </div>
-              )}
-              {dropdownContactPicker.notice && (
-                <p className="text-[11px] text-amber-300 font-medium mt-1">
-                  {dropdownContactPicker.notice}
-                </p>
-              )}
-            </div>
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-neutral-400">Total Discount</label>
-                <div className="flex rounded-lg overflow-hidden border border-neutral-700 h-6">
-                  {(['AMOUNT', 'PERCENT'] as DiscountType[]).map((dt) => (
-                    <button
-                      key={dt}
-                      type="button"
-                      onClick={() => {
-                        setCartDiscountType(dt);
-                        updatePreferredDiscountType(dt);
-                      }}
-                      className={`px-2 text-[11px] font-extrabold cursor-pointer ${
-                        cartDiscountType === dt
-                          ? 'bg-amber-500 text-neutral-950'
-                          : 'bg-neutral-900 text-neutral-400 hover:text-white'
-                      }`}
-                    >
-                      {dt === 'AMOUNT' ? '$' : '%'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={discountUsd}
-                onChange={(e) => setDiscountUsd(e.target.value)}
-                placeholder={cartDiscountType === 'PERCENT' ? '0%' : '0.00'}
-                className={`w-full min-h-[38px] bg-neutral-950 border rounded-xl px-2.5 text-white font-mono ${
-                  totalDiscResult.valid ? 'border-neutral-800' : 'border-rose-500'
-                }`}
-              />
-              {!totalDiscResult.valid && (
-                <p className="text-[11px] text-rose-400 font-semibold mt-1">
-                  {totalDiscResult.error}
-                </p>
-              )}
-            </div>
+          {/* Collapsible Customer / Total Discount / Note Toggle Bar */}
+          <div className="shrink-0 flex items-center gap-1 text-[10px]">
+            <button
+              type="button"
+              onClick={() => {
+                setShowCustomerPanel((v) => !v);
+                setShowDiscountPanel(false);
+              }}
+              className={`flex-1 min-w-0 h-7 px-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer truncate ${
+                selectedCustomer || showCustomerPanel
+                  ? 'bg-emerald-950/60 border-emerald-600/80 text-emerald-300'
+                  : 'bg-neutral-950 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+              }`}
+            >
+              <UserPlus className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                {selectedCustomer ? selectedCustomer.name : 'Customer'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowDiscountPanel((v) => !v);
+                setShowCustomerPanel(false);
+              }}
+              className={`flex-1 min-w-0 h-7 px-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer truncate ${
+                cartDiscountVal > 0 || showDiscountPanel
+                  ? 'bg-amber-950/60 border-amber-600/80 text-amber-300'
+                  : 'bg-neutral-950 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+              }`}
+            >
+              <Tag className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                {cartDiscountVal > 0 ? `Disc -${formatUsd(cartDiscountVal)}` : 'Discount'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNoteModalOpen(true)}
+              className={`h-7 px-2.5 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
+                saleNote.trim() || method === 'Credit'
+                  ? 'bg-amber-950/60 border-amber-600/80 text-amber-300'
+                  : 'bg-neutral-950 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+              }`}
+            >
+              <StickyNote className="w-3 h-3 shrink-0" />
+              <span>Note</span>
+            </button>
           </div>
 
-          {totalManualDiscountUsd > 0 && (
-            <div className="bg-amber-950/40 border border-amber-700/70 rounded-xl px-3 py-2 text-[11px] text-amber-200 flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>
-                Manual Discount of{' '}
-                <strong className="font-mono">{formatUsd(totalManualDiscountUsd)}</strong> places
-                sale as <strong>Waiting Discount Approval</strong> until an Approver enters PIN.
-              </span>
-            </div>
-          )}
-
-          {selectedCustomer && selectedCustomer.advanceDepositUsd > 0 && (
-            <label className="flex items-center justify-between bg-emerald-950/40 border border-emerald-800/60 rounded-xl px-3 py-2 text-[12px] cursor-pointer">
-              <span className="text-emerald-200 font-semibold">
-                Apply Advance Deposit ({formatUsd(selectedCustomer.advanceDepositUsd)})
-              </span>
-              <input
-                type="checkbox"
-                checked={useCustomerDeposit}
-                onChange={(e) => setUseCustomerDeposit(e.target.checked)}
-                className="accent-emerald-500 w-4 h-4"
-              />
-            </label>
-          )}
-
-          {/* Payment Method + Amount */}
-          <div className="pt-2 border-t border-neutral-800 space-y-2 text-[12px]">
-            {splitTenders.length > 0 && (
-              <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 space-y-0.5 text-[11px]">
-                {splitTenders.map((t, i) => (
-                  <div key={i} className="flex justify-between text-neutral-300">
-                    <span>
-                      {t.method} ({t.currency} {t.amount.toFixed(2)})
-                    </span>
-                    <span className="font-mono">{formatUsd(t.amountUsd)}</span>
-                  </div>
-                ))}
-                <div className="flex justify-between font-bold text-amber-400">
-                  <span>Remaining Due</span>
-                  <span className="font-mono">{formatUsd(remainingDueUsd)}</span>
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-5 gap-1">
-              {(['Cash', 'EcoCash', 'Card', 'Bank Transfer', 'Credit'] as PaymentMethod[]).map(
-                (m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setMethod(m)}
-                    className={`py-1.5 px-1 rounded-lg border text-[11px] font-bold truncate cursor-pointer ${
-                      method === m
-                        ? 'bg-emerald-600 border-emerald-500 text-white'
-                        : 'bg-neutral-950 border-neutral-800 text-neutral-300'
-                    }`}
-                  >
-                    {m === 'Bank Transfer' ? 'Bank' : m}
-                  </button>
-                )
-              )}
-            </div>
-
-            {method !== 'Credit' && (
-              <div className="space-y-2">
-                <div className="flex gap-1.5">
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={tenderInput}
+          {/* Expandable Customer Search Box */}
+          {showCustomerPanel && (
+            <div className="shrink-0 relative text-[11px] bg-neutral-950 border border-neutral-800 rounded-lg p-1.5 space-y-1">
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={
+                    selectedCustomer && !customerDropdownOpen
+                      ? selectedCustomer.name
+                      : customerSearch
+                  }
+                  onFocus={() => {
+                    setCustomerDropdownOpen(true);
+                    if (selectedCustomer) setCustomerSearch('');
+                  }}
                     onChange={(e) => {
-                      setTenderInput(e.target.value);
-                      if (errorMsg) setErrorMsg(null);
+                      setCustomerSearch(e.target.value);
+                      setCustomerDropdownOpen(true);
+                      if (!e.target.value) setCustomerId('');
                     }}
-                    placeholder={`Amount in ${currency} (blank = exact)`}
-                    className="flex-1 min-w-0 min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-[13px] text-white font-mono focus:border-emerald-500 focus:outline-hidden"
+                    placeholder="Search customer or Walk-in..."
+                    className="flex-1 min-w-0 h-8 bg-neutral-900 border border-neutral-700 rounded-lg px-2 text-[12px] text-white focus:border-emerald-500 focus:outline-hidden"
                   />
                   <button
                     type="button"
-                    onClick={handleAddSplitTender}
-                    className="px-3 min-h-[40px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl text-[12px] font-bold cursor-pointer shrink-0"
+                    onClick={() => setShowQuickCustModal(true)}
+                    className="h-8 px-2 bg-neutral-800 hover:bg-neutral-700 text-emerald-300 rounded-lg font-bold text-[10px] shrink-0 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
-                    + Split
+                    <UserPlus className="w-3 h-3" />
+                    <span>Add</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Close customer panel"
+                    onClick={() => {
+                      setCustomerDropdownOpen(false);
+                      setShowCustomerPanel(false);
+                    }}
+                    className="h-8 w-8 rounded-lg bg-neutral-900 border border-neutral-800 text-neutral-400 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
-
-                {method === 'Cash' && remainingDueUsd > 0 && (
-                  <>
-                    {/* Quick tender buttons */}
-                    <div className="flex flex-wrap gap-1.5">
+                {customerDropdownOpen && (
+                  <div className="absolute left-0 right-0 bottom-full mb-1 max-h-48 overflow-y-auto bg-neutral-950 border border-neutral-700 rounded-xl shadow-2xl z-30 divide-y divide-neutral-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomerId('');
+                        setCustomerSearch('');
+                        setCreditCustomerPhone('');
+                        setCustomerDropdownOpen(false);
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-[11px] text-neutral-300 hover:bg-neutral-800 cursor-pointer"
+                    >
+                      Walk-in Customer
+                    </button>
+                    {filteredCustomers.length === 0 ? (
+                      <div className="px-3 py-1.5 text-[11px] text-neutral-500">
+                        No matching customer in shop list
+                      </div>
+                    ) : (
+                      filteredCustomers.slice(0, 20).map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setCustomerId(c.id);
+                            setCustomerSearch(c.name);
+                            setCreditCustomerPhone(c.phone || '');
+                            setCustomerDropdownOpen(false);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-[11px] hover:bg-neutral-800 flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <span className="font-semibold text-white truncate">{c.name}</span>
+                          {c.phone && (
+                            <span className="text-[10px] font-mono text-neutral-400 shrink-0">
+                              {c.phone}
+                            </span>
+                          )}
+                        </button>
+                      ))
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomerDropdownOpen(false);
+                        void dropdownContactPicker.triggerPick();
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-[11px] font-semibold text-emerald-300 hover:bg-emerald-950/50 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Phone className="w-3 h-3 text-emerald-400 shrink-0" />
+                      <span>Pick from Phone Contacts</span>
+                    </button>
+                    {customerSearch.trim() && (
                       <button
                         type="button"
                         onClick={() => {
-                          setTenderInput(cashTenderSummary.dueInCurrency.toFixed(2));
-                          if (errorMsg) setErrorMsg(null);
+                          const typed = customerSearch.trim();
+                          setQcName((prev) => (prev.trim() ? prev : typed));
+                          setCustomerDropdownOpen(false);
+                          setShowQuickCustModal(true);
                         }}
-                        className="px-2.5 min-h-[34px] bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 rounded-lg text-[11px] font-bold text-emerald-300 cursor-pointer shrink-0"
+                        className="w-full px-3 py-1.5 text-left text-[11px] font-semibold text-neutral-200 hover:bg-neutral-800 flex items-center gap-1.5 cursor-pointer"
                       >
-                        Exact
+                        <UserPlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                        <span className="truncate">+ Add &ldquo;{customerSearch.trim()}&rdquo;</span>
                       </button>
-                      {[1, 2, 5, 10, 20, 50].map((amt) => (
-                        <button
-                          key={amt}
-                          type="button"
-                          onClick={() => {
-                            setTenderInput(String(amt));
-                            if (errorMsg) setErrorMsg(null);
-                          }}
-                          className="px-2.5 min-h-[34px] bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 rounded-lg text-[11px] font-bold font-mono text-white cursor-pointer shrink-0"
-                        >
-                          {currency === 'USD' ? `$${amt}` : `${currency} ${amt}`}
-                        </button>
-                      ))}
-                    </div>
-
-                    {/* Live Cash Tender & Change Breakdown */}
-                    {(cashTenderSummary.status === 'CHANGE' ||
-                      cashTenderSummary.status === 'EXACT' ||
-                      cashTenderSummary.status === 'SHORT') && (
-                      <div
-                        className={`rounded-xl border p-3 space-y-1.5 ${
-                          cashTenderSummary.status === 'SHORT'
-                            ? 'bg-rose-950/60 border-rose-600'
-                            : 'bg-emerald-950/50 border-emerald-600/80'
-                        }`}
-                      >
-                        <div className="flex justify-between items-center text-[12px] text-neutral-200 font-mono">
-                          <span>Tendered:</span>
-                          <span className="font-bold text-white">
-                            {formatAmountInCurrency(
-                              cashTenderSummary.tenderedInCurrency,
-                              currency
-                            )}
-                          </span>
-                        </div>
-                        <div className="flex justify-between items-center text-[12px] text-neutral-200 font-mono">
-                          <span>
-                            {splitTenders.length > 0 || depositAppliedUsd > 0
-                              ? 'Remaining Cash Due:'
-                              : 'Total:'}
-                          </span>
-                          <span className="font-bold text-white">
-                            {formatAmountInCurrency(
-                              cashTenderSummary.dueInCurrency,
-                              currency
-                            )}
-                          </span>
-                        </div>
-
-                        {cashTenderSummary.status === 'CHANGE' && (
-                          <div className="pt-1.5 border-t border-emerald-700/60 flex items-center justify-between gap-2">
-                            <span className="text-[13px] font-extrabold text-emerald-300 uppercase tracking-wide">
-                              CHANGE TO GIVE:
-                            </span>
-                            <span className="text-[20px] font-extrabold font-mono text-emerald-400">
-                              {formatAmountInCurrency(
-                                cashTenderSummary.changeInCurrency,
-                                currency
-                              )}
-                            </span>
-                          </div>
-                        )}
-
-                        {cashTenderSummary.status === 'EXACT' && (
-                          <div className="pt-1.5 border-t border-emerald-700/60 text-[14px] font-extrabold font-mono text-emerald-300">
-                            Change: {formatAmountInCurrency(0, currency)} - Exact cash
-                          </div>
-                        )}
-
-                        {cashTenderSummary.status === 'SHORT' && (
-                          <div className="pt-1.5 border-t border-rose-700/70 text-[15px] font-extrabold font-mono text-rose-400">
-                            Short by{' '}
-                            {formatAmountInCurrency(
-                              cashTenderSummary.shortByInCurrency,
-                              currency
-                            )}
-                          </div>
-                        )}
-                      </div>
                     )}
-                  </>
+                  </div>
+                )}
+                {dropdownContactPicker.notice && (
+                  <p className="text-[10px] text-amber-300 font-medium">
+                    {dropdownContactPicker.notice}
+                  </p>
                 )}
               </div>
             )}
 
-            {(method === 'Credit' || splitTenders.some((t) => t.method === 'Credit')) && (
-              <div className="pt-1 space-y-1">
-                <label className="text-[12px] text-neutral-300 font-semibold block">
-                  Customer Phone (Credit Sale)
-                </label>
-                <div className="flex flex-wrap items-center gap-1.5">
+            {/* Expandable Total Discount Box */}
+            {showDiscountPanel && (
+              <div className="shrink-0 text-[11px] bg-neutral-950 border border-neutral-800 rounded-lg p-1.5 space-y-1">
+                <div className="flex items-center gap-1.5">
+                  <div className="flex rounded-md overflow-hidden border border-neutral-700 h-8 shrink-0">
+                    {(['AMOUNT', 'PERCENT'] as DiscountType[]).map((dt) => (
+                      <button
+                        key={dt}
+                        type="button"
+                        onClick={() => {
+                          setCartDiscountType(dt);
+                          updatePreferredDiscountType(dt);
+                        }}
+                        className={`px-2.5 text-[11px] font-extrabold cursor-pointer ${
+                          cartDiscountType === dt
+                            ? 'bg-amber-500 text-neutral-950'
+                            : 'bg-neutral-900 text-neutral-400 hover:text-white'
+                        }`}
+                      >
+                        {dt === 'AMOUNT' ? '$' : '%'}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={discountUsd}
+                    onChange={(e) => setDiscountUsd(e.target.value)}
+                    placeholder={cartDiscountType === 'PERCENT' ? 'Total % discount' : 'Total $ discount'}
+                    className={`flex-1 min-w-0 h-8 bg-neutral-900 border rounded-lg px-2 text-[12px] text-white font-mono focus:outline-hidden ${
+                      totalDiscResult.valid ? 'border-neutral-700 focus:border-amber-500' : 'border-rose-500'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    aria-label="Close discount panel"
+                    onClick={() => setShowDiscountPanel(false)}
+                    className="h-8 w-8 rounded-lg bg-neutral-900 border border-neutral-800 text-neutral-400 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {!totalDiscResult.valid && (
+                  <p className="text-[10px] text-rose-400 font-semibold">
+                    {totalDiscResult.error}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {totalManualDiscountUsd > 0 && (
+              <div className="shrink-0 bg-amber-950/40 border border-amber-700/70 rounded-lg px-2 py-1 text-[10px] text-amber-200 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="truncate">
+                  Discount <strong className="font-mono">{formatUsd(totalManualDiscountUsd)}</strong> needs Approver PIN.
+                </span>
+              </div>
+            )}
+
+            {selectedCustomer && selectedCustomer.advanceDepositUsd > 0 && (
+              <label className="shrink-0 flex items-center justify-between bg-emerald-950/40 border border-emerald-800/60 rounded-lg px-2 py-1 text-[10px] cursor-pointer">
+                <span className="text-emerald-200 font-semibold truncate">
+                  Apply Deposit ({formatUsd(selectedCustomer.advanceDepositUsd)})
+                </span>
+                <input
+                  type="checkbox"
+                  checked={useCustomerDeposit}
+                  onChange={(e) => setUseCustomerDeposit(e.target.checked)}
+                  className="accent-emerald-500 w-3.5 h-3.5 shrink-0"
+                />
+              </label>
+            )}
+
+            {/* Payment Method + Amount (Compact) */}
+            <div className="shrink-0 pt-1.5 border-t border-neutral-800 space-y-1.5 text-[11px]">
+              {splitTenders.length > 0 && (
+                <div className="max-h-14 overflow-y-auto bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1 space-y-0.5 text-[10px]">
+                  {splitTenders.map((t, i) => (
+                    <div key={i} className="flex justify-between text-neutral-300">
+                      <span className="truncate">
+                        {t.method} ({t.currency} {t.amount.toFixed(2)})
+                      </span>
+                      <span className="font-mono shrink-0">{formatUsd(t.amountUsd)}</span>
+                    </div>
+                  ))}
+                  <div className="flex justify-between font-bold text-amber-400">
+                    <span>Remaining</span>
+                    <span className="font-mono">{formatUsd(remainingDueUsd)}</span>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-5 gap-1">
+                {(['Cash', 'EcoCash', 'Card', 'Bank Transfer', 'Credit'] as PaymentMethod[]).map(
+                  (m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => {
+                        setMethod(m);
+                        if (m === 'Credit' && !selectedCustomer) {
+                          setShowCustomerPanel(true);
+                          setShowDiscountPanel(false);
+                        }
+                      }}
+                      className={`h-7 px-0.5 rounded-lg border text-[10px] font-bold truncate whitespace-nowrap cursor-pointer ${
+                        method === m
+                          ? 'bg-emerald-600 border-emerald-500 text-white'
+                          : 'bg-neutral-950 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                      }`}
+                    >
+                      {m === 'Bank Transfer' ? 'Bank' : m}
+                    </button>
+                  )
+                )}
+              </div>
+
+              {method !== 'Credit' && (
+                <div className="space-y-1">
+                  <div className="flex gap-1">
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={tenderInput}
+                      onChange={(e) => {
+                        setTenderInput(e.target.value);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                      placeholder={`Tendered ${currency} (blank = exact)`}
+                      className="flex-1 min-w-0 h-8 bg-neutral-950 border border-neutral-700 rounded-lg px-2 text-[12px] text-white font-mono focus:border-emerald-500 focus:outline-hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddSplitTender}
+                      className="px-2.5 h-8 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-lg text-[10px] font-bold cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      + Split
+                    </button>
+                  </div>
+
+                  {method === 'Cash' && remainingDueUsd > 0 && (
+                    <>
+                      {/* Single-row scrollable quick tender chips */}
+                      <div className="flex flex-nowrap overflow-x-auto gap-1 pb-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTenderInput(cashTenderSummary.dueInCurrency.toFixed(2));
+                            if (errorMsg) setErrorMsg(null);
+                          }}
+                          className="px-2 h-6 bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 rounded-md text-[10px] font-bold text-emerald-300 cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          Exact
+                        </button>
+                        {[1, 2, 5, 10, 20, 50].map((amt) => (
+                          <button
+                            key={amt}
+                            type="button"
+                            onClick={() => {
+                              setTenderInput(String(amt));
+                              if (errorMsg) setErrorMsg(null);
+                            }}
+                            className="px-2 h-6 bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 rounded-md text-[10px] font-bold font-mono text-white cursor-pointer shrink-0 whitespace-nowrap"
+                          >
+                            {currency === 'USD' ? `$${amt}` : `${currency} ${amt}`}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Compact Live Cash Tender & Change Breakdown */}
+                      {(cashTenderSummary.status === 'CHANGE' ||
+                        cashTenderSummary.status === 'EXACT' ||
+                        cashTenderSummary.status === 'SHORT') && (
+                        <div
+                          className={`rounded-lg border px-2 py-1.5 ${
+                            cashTenderSummary.status === 'SHORT'
+                              ? 'bg-rose-950/60 border-rose-600'
+                              : 'bg-emerald-950/50 border-emerald-600/80'
+                          }`}
+                        >
+                          {cashTenderSummary.status === 'CHANGE' && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-extrabold text-emerald-300 uppercase tracking-wide whitespace-nowrap">
+                                CHANGE TO GIVE
+                              </span>
+                              <span className="text-[15px] font-extrabold font-mono text-emerald-400 tabular-nums whitespace-nowrap">
+                                {formatAmountInCurrency(
+                                  cashTenderSummary.changeInCurrency,
+                                  currency
+                                )}
+                              </span>
+                            </div>
+                          )}
+
+                          {cashTenderSummary.status === 'EXACT' && (
+                            <div className="text-[11px] font-extrabold font-mono text-emerald-300 whitespace-nowrap">
+                              Change: {formatAmountInCurrency(0, currency)} - Exact cash
+                            </div>
+                          )}
+
+                          {cashTenderSummary.status === 'SHORT' && (
+                            <div className="text-[12px] font-extrabold font-mono text-rose-400 whitespace-nowrap">
+                              Short by{' '}
+                              {formatAmountInCurrency(
+                                cashTenderSummary.shortByInCurrency,
+                                currency
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {(method === 'Credit' || splitTenders.some((t) => t.method === 'Credit')) && (
+                <div className="flex items-center gap-1">
                   <input
                     type="tel"
                     value={creditCustomerPhone}
                     onChange={(e) => setCreditCustomerPhone(e.target.value)}
-                    placeholder="Customer phone (0772...)"
-                    className="flex-1 min-w-[130px] min-h-[38px] bg-neutral-950 border border-neutral-700 rounded-xl px-2.5 text-white font-mono focus:border-emerald-500 focus:outline-hidden"
+                    placeholder="Credit phone (0772...)"
+                    className="flex-1 min-w-0 h-8 bg-neutral-950 border border-neutral-700 rounded-lg px-2 text-[11px] text-white font-mono focus:border-emerald-500 focus:outline-hidden"
                   />
                   <PickFromContactsButton
                     compact
@@ -1741,113 +1742,79 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
                     }}
                   />
                 </div>
-              </div>
-            )}
-
-            {/* Sale Note / Remark */}
-            <div className="pt-1 space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-[12px] text-neutral-300 font-semibold flex items-center gap-1.5">
-                  <StickyNote className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span>Sale Note / Remark</span>
-                  {method === 'Credit' && (
-                    <span className="text-[10px] font-bold text-amber-300 bg-amber-950/60 border border-amber-700/70 px-1.5 py-0.5 rounded">
-                      Required for Credit
-                    </span>
-                  )}
-                </label>
-                {saleNote.trim() && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSaleNote('');
-                      setNoteHighlightError(false);
-                    }}
-                    className="text-[11px] text-neutral-400 hover:text-white cursor-pointer"
-                  >
-                    Clear Note
-                  </button>
-                )}
-              </div>
-              <textarea
-                ref={noteInputRef}
-                rows={2}
-                value={saleNote}
-                onChange={(e) => {
-                  setSaleNote(e.target.value);
-                  if (noteHighlightError && e.target.value.trim()) {
-                    setNoteHighlightError(false);
-                    setErrorMsg(null);
-                  }
-                }}
-                placeholder="e.g. Picked up by Tendai, ID 63-..., To pay Friday"
-                className={`w-full bg-neutral-950 border rounded-xl px-2.5 py-2 text-[12px] text-white focus:border-emerald-500 focus:outline-hidden resize-none ${
-                  noteHighlightError
-                    ? 'border-rose-500 ring-1 ring-rose-500'
-                    : method === 'Credit'
-                    ? 'border-amber-600/70'
-                    : 'border-neutral-800'
-                }`}
-              />
+              )}
             </div>
           </div>
         </div>
       </div>
-        </div>
 
-        <FixedTotalsBar
-          errorMessage={errorMsg || discountValidationError}
-          metrics={[
-            { label: 'Subtotal', value: formatUsd(subtotalAfterLineDiscountsUsd) },
-            {
-              label: 'Discount',
-              value:
-                cartDiscountType === 'PERCENT' && Number(discountUsd || 0) > 0
-                  ? `-${formatDiscountNumber(Number(discountUsd))}% (-${formatUsd(cartDiscountVal)})`
-                  : `-${formatUsd(cartDiscountVal)}`,
-              tone: cartDiscountVal > 0 ? 'negative' : 'default',
-            },
-            { label: 'VAT', value: formatUsd(vatUsd) },
-            {
-              label: 'Total',
-              value:
-                currency !== 'USD'
-                  ? `${formatUsd(totalUsd)} (${formatMoney(totalUsd, currency, rates)})`
-                  : formatUsd(totalUsd),
-              tone: 'total',
-            },
-          ]}
-          secondaryAction={
-            <button
-              type="button"
-              onClick={() => setNoteModalOpen(true)}
-              title="Add quick Sale Note / Remark"
-              className={`min-h-[44px] px-3 rounded-xl text-[12px] font-bold flex items-center gap-1 border cursor-pointer transition-colors ${
-                saleNote.trim()
-                  ? 'bg-amber-50 border-amber-400 text-amber-800'
-                  : 'bg-neutral-100 hover:bg-neutral-200 border-neutral-300 text-neutral-800'
-              }`}
-            >
-              <StickyNote className="w-4 h-4 shrink-0" />
-              <span>Note</span>
-            </button>
-          }
-          actionLabel={totalManualDiscountUsd > 0 ? 'PAY (APPROVAL)' : 'PAY'}
-          actionVariant={totalManualDiscountUsd > 0 ? 'amber' : 'emerald'}
-          actionIcon={
-            totalManualDiscountUsd > 0 ? (
-              <Lock className="w-4 h-4" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4" />
-            )
-          }
-          actionDisabled={
-            Boolean(discountValidationError) ||
-            (method === 'Cash' && cashTenderSummary.isShortForCash)
-          }
-          onAction={handleCheckout}
-        />
-      </div>
+      <FixedTotalsBar
+        compact
+        errorMessage={errorMsg || discountValidationError}
+        metrics={[
+          { label: 'Sub', value: formatUsd(subtotalAfterLineDiscountsUsd) },
+          ...(cartDiscountVal > 0
+            ? [
+                {
+                  label: 'Disc',
+                  value: `-${formatUsd(cartDiscountVal)}`,
+                  tone: 'negative' as const,
+                },
+              ]
+            : []),
+          {
+            label: 'Total',
+            value:
+              currency !== 'USD'
+                ? formatMoney(totalUsd, currency, rates)
+                : formatUsd(totalUsd),
+            tone: 'total',
+          },
+          ...(method === 'Cash' && cashTenderSummary.hasInput && remainingDueUsd > 0
+            ? [
+                {
+                  label: 'Tend',
+                  value: formatAmountInCurrency(
+                    cashTenderSummary.tenderedInCurrency,
+                    currency
+                  ),
+                },
+                cashTenderSummary.status === 'SHORT'
+                  ? {
+                      label: 'Short',
+                      value: formatAmountInCurrency(
+                        cashTenderSummary.shortByInCurrency,
+                        currency
+                      ),
+                      tone: 'negative' as const,
+                    }
+                  : {
+                      label: 'Change',
+                      value: formatAmountInCurrency(
+                        cashTenderSummary.changeInCurrency,
+                        currency
+                      ),
+                      tone: 'positive' as const,
+                    },
+              ]
+            : []),
+        ]}
+        actionLabel={totalManualDiscountUsd > 0 ? 'APPROVE' : 'PAY'}
+        actionVariant={totalManualDiscountUsd > 0 ? 'amber' : 'emerald'}
+        actionIcon={
+          totalManualDiscountUsd > 0 ? (
+            <Lock className="w-3.5 h-3.5" />
+          ) : (
+            <CheckCircle2 className="w-3.5 h-3.5" />
+          )
+        }
+        actionDisabled={
+          Boolean(discountValidationError) ||
+          (method === 'Cash' && cashTenderSummary.isShortForCash)
+        }
+        onAction={handleCheckout}
+      />
+    </div>
 
       {/* Discount Approval PIN Modal */}
       {activeApprovalHeld && (

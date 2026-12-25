@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -67,6 +67,25 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
 
   const canSwitchToBackOffice =
     activeUser?.role === 'ADMIN' || activeUser?.role === 'MANAGER';
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const vv = window.visualViewport;
+    const updateHeight = () => {
+      const nextHeight = vv ? Math.round(vv.height) : window.innerHeight;
+      document.documentElement.style.setProperty('--pos-vvh', `${nextHeight}px`);
+    };
+    updateHeight();
+    vv?.addEventListener('resize', updateHeight);
+    vv?.addEventListener('scroll', updateHeight);
+    window.addEventListener('resize', updateHeight);
+    return () => {
+      vv?.removeEventListener('resize', updateHeight);
+      vv?.removeEventListener('scroll', updateHeight);
+      window.removeEventListener('resize', updateHeight);
+      document.documentElement.style.removeProperty('--pos-vvh');
+    };
+  }, []);
 
   const pendingCount = pendingSync.length;
   const syncStatus = !isOnline
@@ -238,117 +257,122 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
   const needsTillSetup = !deviceTill?.tillName?.trim();
 
   return (
-    <div className="h-screen overflow-hidden print:h-auto print:overflow-visible bg-neutral-950 print:bg-white text-neutral-100 print:text-black flex flex-col">
-      {/* Slim Dedicated POS Till Header */}
-      <header className="print:hidden shrink-0 bg-neutral-950/95 backdrop-blur-xs border-b border-neutral-800 px-3 py-2 space-y-2">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <MusoPosMark size={28} customLogoUrl={shopProfile.logoDataUrl || undefined} />
-            <div className="min-w-0 leading-tight">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-[14px] sm:text-[15px] font-extrabold text-white truncate max-w-[160px] sm:max-w-[240px]">
-                  {shopProfile.shopName || 'Muso Pos'}
-                </span>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-950/70 border border-emerald-700/70 text-[11px] font-bold text-emerald-300">
-                  <Monitor className="w-3 h-3 shrink-0" />
-                  <span>{deviceTill?.tillName || 'Till 1'}</span>
-                </span>
-              </div>
-              <div className="text-[11px] text-neutral-400 truncate">
-                Cashier: <span className="text-neutral-200 font-semibold">{activeUser?.displayName}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <div
-              className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap ${syncStatus.badgeClass}`}
-            >
-              <span className={`w-2 h-2 rounded-full shrink-0 ${syncStatus.dotClass}`} />
-              <span>{syncStatus.label}</span>
-            </div>
-
+    <div className="h-[var(--pos-vvh,100dvh)] overflow-hidden print:h-auto print:overflow-visible bg-neutral-950 print:bg-white text-neutral-100 print:text-black flex flex-col">
+      {/* Ultra-compact Single-Row POS Header */}
+      <header className="print:hidden shrink-0 bg-neutral-950/95 backdrop-blur-xs border-b border-neutral-800 px-2 sm:px-3 py-1.5 space-y-1.5">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
             {canSwitchToBackOffice && (
               <button
                 type="button"
                 onClick={handleBackToBackOffice}
-                className="h-8 px-2.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-[11px] font-bold text-emerald-300 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                aria-label="Back to Back Office"
+                title="Back to Back Office"
+                className="w-7 h-7 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-emerald-300 flex items-center justify-center shrink-0 cursor-pointer"
               >
-                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-                <span>Back to Back Office</span>
+                <ArrowLeft className="w-3.5 h-3.5" />
               </button>
             )}
+            <MusoPosMark size={22} customLogoUrl={shopProfile.logoDataUrl || undefined} />
+            <div className="min-w-0 flex items-center gap-1.5 overflow-hidden">
+              <span className="text-[12px] sm:text-[13px] font-extrabold text-white truncate max-w-[115px] sm:max-w-[220px]">
+                {shopProfile.shopName || 'Muso Pos'}
+              </span>
+              <span className="text-[10px] text-neutral-500 shrink-0">·</span>
+              <span className="text-[10px] sm:text-[11px] text-neutral-300 font-semibold truncate max-w-[88px] sm:max-w-[160px]">
+                {activeUser?.displayName}
+              </span>
+              <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-700/70 text-[10px] font-bold text-emerald-300 shrink-0">
+                <Monitor className="w-2.5 h-2.5 shrink-0" />
+                <span>{deviceTill?.tillName || 'Till 1'}</span>
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <div
+              title={syncStatus.label}
+              className={`h-7 px-2 rounded-lg border text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap ${syncStatus.badgeClass}`}
+            >
+              <span className={`w-2 h-2 rounded-full shrink-0 ${syncStatus.dotClass}`} />
+              <span className="hidden sm:inline">{syncStatus.label}</span>
+              <span className="sm:hidden">
+                {!isOnline ? 'Off' : isSyncing || pendingCount > 0 ? `${pendingCount || ''}` : 'On'}
+              </span>
+            </div>
 
             <button
               type="button"
               onClick={handleLogout}
-              className="h-8 px-2.5 rounded-lg bg-neutral-900 hover:bg-rose-950/60 border border-neutral-700 hover:border-rose-700 text-[11px] font-bold text-neutral-200 hover:text-rose-200 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              aria-label="Logout"
+              title="Logout"
+              className="w-7 h-7 sm:w-auto sm:px-2 rounded-lg bg-neutral-900 hover:bg-rose-950/60 border border-neutral-700 hover:border-rose-700 text-[11px] font-bold text-neutral-200 hover:text-rose-200 flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer shrink-0"
             >
               <LogOut className="w-3.5 h-3.5 shrink-0" />
-              <span>Logout</span>
+              <span className="hidden sm:inline">Logout</span>
             </button>
           </div>
         </div>
 
-        {/* Strictly POS-only Navigation Tabs */}
-        <div className="max-w-6xl mx-auto grid grid-cols-3 gap-1.5">
+        {/* Single-Row Non-Wrapping Tabs */}
+        <div className="max-w-6xl mx-auto grid grid-cols-3 gap-1">
           <button
             type="button"
             onClick={() => setTab('SELL')}
-            className={`h-9 rounded-xl text-[12px] font-bold flex items-center justify-center gap-1.5 border cursor-pointer transition-colors ${
+            className={`h-8 px-1 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap overflow-hidden ${
               tab === 'SELL'
                 ? 'bg-emerald-600 border-emerald-500 text-white'
                 : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:text-white'
             }`}
           >
-            <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
-            <span>Sell</span>
+            <ShoppingCart className="w-3 h-3 shrink-0" />
+            <span className="truncate">Sell</span>
           </button>
 
           <button
             type="button"
             onClick={() => setTab('MY_RECEIPTS')}
-            className={`h-9 rounded-xl text-[12px] font-bold flex items-center justify-center gap-1.5 border cursor-pointer transition-colors ${
+            className={`h-8 px-1 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap overflow-hidden ${
               tab === 'MY_RECEIPTS'
                 ? 'bg-emerald-600 border-emerald-500 text-white'
                 : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:text-white'
             }`}
           >
-            <Receipt className="w-3.5 h-3.5 shrink-0" />
-            <span>My Receipts ({myReceipts.length})</span>
+            <Receipt className="w-3 h-3 shrink-0" />
+            <span className="truncate">My Receipts ({myReceipts.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setTab('MY_SHIFT')}
-            className={`h-9 rounded-xl text-[12px] font-bold flex items-center justify-center gap-1.5 border cursor-pointer transition-colors ${
+            className={`h-8 px-1 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap overflow-hidden ${
               tab === 'MY_SHIFT'
                 ? 'bg-emerald-600 border-emerald-500 text-white'
                 : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:text-white'
             }`}
           >
-            <Clock className="w-3.5 h-3.5 shrink-0" />
-            <span>My Shift / Cash-Up</span>
+            <Clock className="w-3 h-3 shrink-0" />
+            <span className="truncate">My Shift</span>
           </button>
         </div>
       </header>
 
       {/* Access Denied Notice Banner (e.g. if Cashier tried /backoffice) */}
       {deniedNotice && (
-        <div className="print:hidden shrink-0 bg-rose-950/75 border-b border-rose-700 px-3 py-2">
-          <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 text-[12px] font-bold text-rose-200">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-              <span>{deniedNotice}</span>
+        <div className="print:hidden shrink-0 bg-rose-950/75 border-b border-rose-700 px-3 py-1.5">
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 text-[11px] font-bold text-rose-200">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              <span className="truncate">{deniedNotice}</span>
             </div>
             {onDismissDenied && (
               <button
                 type="button"
                 onClick={onDismissDenied}
-                className="p-1 text-rose-300 hover:text-white cursor-pointer"
+                className="p-0.5 text-rose-300 hover:text-white cursor-pointer shrink-0"
                 aria-label="Dismiss notice"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
@@ -356,7 +380,7 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
       )}
 
       {/* Workspace Body */}
-      <main className="flex-1 min-h-0 overflow-hidden flex flex-col w-full max-w-6xl mx-auto px-2.5 sm:px-4 pt-2 sm:pt-3 print:overflow-visible">
+      <main className="flex-1 min-h-0 overflow-hidden flex flex-col w-full max-w-6xl mx-auto px-2 sm:px-3 pt-1.5 print:overflow-visible">
         {tab === 'SELL' && <PosRegister posOnlyMode />}
 
         {tab === 'MY_RECEIPTS' && (
