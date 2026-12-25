@@ -13,6 +13,7 @@ import {
   buildSaleReceiptEscPos,
   loadPrinterSettings,
 } from '../../utils/bluetoothPrinter';
+import { getSalePaymentMeta } from '../../utils/cashTender';
 import { formatUsd } from '../../utils/packUtils';
 import { downloadSaleReceiptPdf } from '../../utils/receiptPdf';
 import { MusoPosMark } from '../branding/MusoPosLogo';
@@ -104,6 +105,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     liveSale.cartDiscountType === 'PERCENT' && Number(liveSale.cartDiscountValue) > 0
       ? `Discount (${formatDiscountNumber(Number(liveSale.cartDiscountValue))}%)`
       : 'Discount';
+  const paymentMeta = getSalePaymentMeta(liveSale);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3">
@@ -200,19 +202,52 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 <span>TOTAL</span>
                 <span className="font-mono">{formatUsd(liveSale.totalUsd)}</span>
               </div>
-              {liveSale.tenders.map((t, i) => (
-                <div key={i} className="flex justify-between text-[11px] text-neutral-600">
-                  <span>
-                    {t.method} ({t.currency}
-                    {t.currency !== 'USD' ? ` ${t.amount.toFixed(2)}` : ''})
+              {paymentMeta.isSingleCashSale ? (
+                <div className="pt-1 border-t border-dashed border-neutral-300 flex justify-between text-[11px] text-neutral-700">
+                  <span>Payment</span>
+                  <span className="font-bold text-neutral-900">
+                    Cash ({paymentMeta.currencyLabel})
                   </span>
-                  <span className="font-mono">{formatUsd(t.amountUsd)}</span>
                 </div>
-              ))}
-              {liveSale.changeUsd > 0 && (
-                <div className="flex justify-between text-[11px] font-bold text-emerald-700">
-                  <span>Change</span>
-                  <span className="font-mono">{formatUsd(liveSale.changeUsd)}</span>
+              ) : (
+                <>
+                  <div className="pt-1 border-t border-dashed border-neutral-300 space-y-0.5 text-[11px] text-neutral-700">
+                    <div className="flex justify-between">
+                      <span>Payment Method</span>
+                      <span className="font-bold text-neutral-900">{paymentMeta.methodsLabel}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Currency</span>
+                      <span className="font-mono font-bold text-neutral-900">
+                        {paymentMeta.currencyLabel}
+                      </span>
+                    </div>
+                  </div>
+                  {liveSale.tenders.map((t, i) => (
+                    <div key={i} className="flex justify-between text-[11px] text-neutral-600">
+                      <span>
+                        {t.method} ({t.currency}
+                        {t.currency !== 'USD' ? ` ${t.amount.toFixed(2)}` : ''})
+                      </span>
+                      <span className="font-mono">{formatUsd(t.amountUsd)}</span>
+                    </div>
+                  ))}
+                </>
+              )}
+              {liveSale.tenders.length > 0 && (
+                <div className="flex justify-between text-[11px] font-semibold text-neutral-800">
+                  <span>Tendered</span>
+                  <span className="font-mono">{paymentMeta.tenderedDisplay}</span>
+                </div>
+              )}
+              {(liveSale.changeUsd > 0 || paymentMeta.hasCashTender) && (
+                <div
+                  className={`flex justify-between text-[12px] font-bold ${
+                    liveSale.changeUsd > 0 ? 'text-emerald-700' : 'text-neutral-700'
+                  }`}
+                >
+                  <span>Change Given</span>
+                  <span className="font-mono">{paymentMeta.changeDisplay}</span>
                 </div>
               )}
               {liveSale.creditChargedUsd > 0 && (

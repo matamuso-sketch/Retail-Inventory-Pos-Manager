@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import { Sale, ShopProfile } from '../types/retail';
 import { formatDiscountNumber, formatDiscountTag } from './discountUtils';
 import { deliverExportFile, ExportResult } from './exportDelivery';
+import { getSalePaymentMeta } from './cashTender';
 import { formatUsd } from './packUtils';
 
 function drawDefaultMusoLogoOnPdf(doc: jsPDF, x: number, y: number, size: number): void {
@@ -142,21 +143,45 @@ export function buildSaleReceiptPdf(sale: Sale, shopProfile: ShopProfile): jsPDF
   doc.text(formatUsd(sale.totalUsd), 75, y, { align: 'right' });
   y += 5;
 
+  const paymentMeta = getSalePaymentMeta(sale);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
-  sale.tenders.forEach((t) => {
-    doc.text(
-      `${t.method} (${t.currency}${t.currency !== 'USD' ? ` ${t.amount.toFixed(2)}` : ''})`,
-      5,
-      y
-    );
-    doc.text(formatUsd(t.amountUsd), 75, y, { align: 'right' });
+  if (paymentMeta.isSingleCashSale) {
+    doc.text('Payment:', 5, y);
+    doc.text(`Cash (${paymentMeta.currencyLabel})`, 75, y, { align: 'right' });
     y += 3.6;
-  });
+  } else {
+    doc.text('Payment Method:', 5, y);
+    doc.text(paymentMeta.methodsLabel, 75, y, { align: 'right' });
+    y += 3.6;
+    doc.text('Currency:', 5, y);
+    doc.text(paymentMeta.currencyLabel, 75, y, { align: 'right' });
+    y += 3.6;
 
-  if (sale.changeUsd > 0) {
-    doc.text('Change:', 5, y);
-    doc.text(formatUsd(sale.changeUsd), 75, y, { align: 'right' });
+    sale.tenders.forEach((t) => {
+      doc.text(
+        `${t.method} (${t.currency}${t.currency !== 'USD' ? ` ${t.amount.toFixed(2)}` : ''})`,
+        5,
+        y
+      );
+      doc.text(formatUsd(t.amountUsd), 75, y, { align: 'right' });
+      y += 3.6;
+    });
+  }
+
+  if (sale.tenders.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.text('Tendered:', 5, y);
+    doc.text(paymentMeta.tenderedDisplay, 75, y, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+    y += 3.6;
+  }
+
+  if (sale.changeUsd > 0 || paymentMeta.hasCashTender) {
+    doc.setFont('helvetica', 'bold');
+    doc.text('Change Given:', 5, y);
+    doc.text(paymentMeta.changeDisplay, 75, y, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
     y += 4;
   }
   if (sale.creditChargedUsd > 0) {

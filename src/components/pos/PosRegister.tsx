@@ -49,6 +49,10 @@ import {
   round2,
   roundQtyForUom,
 } from '../../utils/packUtils';
+import {
+  computeCashTenderSummary,
+  formatAmountInCurrency,
+} from '../../utils/cashTender';
 import { computePromoLinePricing } from '../../utils/promotions';
 import { toLocalDateKey } from '../../utils/stockReport';
 import { cleanPhoneNumber } from '../../utils/contactPicker';
@@ -541,6 +545,17 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
 
   const splitSumUsd = round2(splitTenders.reduce((s, t) => s + t.amountUsd, 0));
   const remainingDueUsd = round2(Math.max(0, totalUsd - depositAppliedUsd - splitSumUsd));
+  const cashTenderSummary = useMemo(
+    () =>
+      computeCashTenderSummary({
+        remainingDueUsd,
+        method,
+        currency,
+        tenderInput,
+        rates,
+      }),
+    [remainingDueUsd, method, currency, tenderInput, rates]
+  );
 
   const handleAddSplitTender = () => {
     const raw = Number(tenderInput);
@@ -695,6 +710,13 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
         'Credit Sale needs a note. Who picked up the goods? Enter name and ID number.'
       );
       noteInputRef.current?.focus();
+      return;
+    }
+
+    if (method === 'Cash' && cashTenderSummary.isShortForCash) {
+      setErrorMsg(
+        `Short by ${formatAmountInCurrency(cashTenderSummary.shortByInCurrency, currency)}`
+      );
       return;
     }
 
@@ -1556,23 +1578,125 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
             </div>
 
             {method !== 'Credit' && (
-              <div className="flex gap-1.5">
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={tenderInput}
-                  onChange={(e) => setTenderInput(e.target.value)}
-                  placeholder={`Amount in ${currency} (blank = exact)`}
-                  className="flex-1 min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-[13px] text-white font-mono focus:border-emerald-500 focus:outline-hidden"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddSplitTender}
-                  className="px-3 min-h-[40px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl text-[12px] font-bold cursor-pointer"
-                >
-                  + Split
-                </button>
+              <div className="space-y-2">
+                <div className="flex gap-1.5">
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={tenderInput}
+                    onChange={(e) => {
+                      setTenderInput(e.target.value);
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    placeholder={`Amount in ${currency} (blank = exact)`}
+                    className="flex-1 min-w-0 min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl px-3 text-[13px] text-white font-mono focus:border-emerald-500 focus:outline-hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddSplitTender}
+                    className="px-3 min-h-[40px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl text-[12px] font-bold cursor-pointer shrink-0"
+                  >
+                    + Split
+                  </button>
+                </div>
+
+                {method === 'Cash' && remainingDueUsd > 0 && (
+                  <>
+                    {/* Quick tender buttons */}
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTenderInput(cashTenderSummary.dueInCurrency.toFixed(2));
+                          if (errorMsg) setErrorMsg(null);
+                        }}
+                        className="px-2.5 min-h-[34px] bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 rounded-lg text-[11px] font-bold text-emerald-300 cursor-pointer shrink-0"
+                      >
+                        Exact
+                      </button>
+                      {[1, 2, 5, 10, 20, 50].map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          onClick={() => {
+                            setTenderInput(String(amt));
+                            if (errorMsg) setErrorMsg(null);
+                          }}
+                          className="px-2.5 min-h-[34px] bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 rounded-lg text-[11px] font-bold font-mono text-white cursor-pointer shrink-0"
+                        >
+                          {currency === 'USD' ? `$${amt}` : `${currency} ${amt}`}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Live Cash Tender & Change Breakdown */}
+                    {(cashTenderSummary.status === 'CHANGE' ||
+                      cashTenderSummary.status === 'EXACT' ||
+                      cashTenderSummary.status === 'SHORT') && (
+                      <div
+                        className={`rounded-xl border p-3 space-y-1.5 ${
+                          cashTenderSummary.status === 'SHORT'
+                            ? 'bg-rose-950/60 border-rose-600'
+                            : 'bg-emerald-950/50 border-emerald-600/80'
+                        }`}
+                      >
+                        <div className="flex justify-between items-center text-[12px] text-neutral-200 font-mono">
+                          <span>Tendered:</span>
+                          <span className="font-bold text-white">
+                            {formatAmountInCurrency(
+                              cashTenderSummary.tenderedInCurrency,
+                              currency
+                            )}
+                          </span>
+                        </div>
+                        <div className="flex justify-between items-center text-[12px] text-neutral-200 font-mono">
+                          <span>
+                            {splitTenders.length > 0 || depositAppliedUsd > 0
+                              ? 'Remaining Cash Due:'
+                              : 'Total:'}
+                          </span>
+                          <span className="font-bold text-white">
+                            {formatAmountInCurrency(
+                              cashTenderSummary.dueInCurrency,
+                              currency
+                            )}
+                          </span>
+                        </div>
+
+                        {cashTenderSummary.status === 'CHANGE' && (
+                          <div className="pt-1.5 border-t border-emerald-700/60 flex items-center justify-between gap-2">
+                            <span className="text-[13px] font-extrabold text-emerald-300 uppercase tracking-wide">
+                              CHANGE TO GIVE:
+                            </span>
+                            <span className="text-[20px] font-extrabold font-mono text-emerald-400">
+                              {formatAmountInCurrency(
+                                cashTenderSummary.changeInCurrency,
+                                currency
+                              )}
+                            </span>
+                          </div>
+                        )}
+
+                        {cashTenderSummary.status === 'EXACT' && (
+                          <div className="pt-1.5 border-t border-emerald-700/60 text-[14px] font-extrabold font-mono text-emerald-300">
+                            Change: {formatAmountInCurrency(0, currency)} - Exact cash
+                          </div>
+                        )}
+
+                        {cashTenderSummary.status === 'SHORT' && (
+                          <div className="pt-1.5 border-t border-rose-700/70 text-[15px] font-extrabold font-mono text-rose-400">
+                            Short by{' '}
+                            {formatAmountInCurrency(
+                              cashTenderSummary.shortByInCurrency,
+                              currency
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             )}
 
@@ -1717,7 +1841,10 @@ export const PosRegister: React.FC<PosRegisterProps> = ({ posOnlyMode = false })
               <CheckCircle2 className="w-4 h-4" />
             )
           }
-          actionDisabled={Boolean(discountValidationError)}
+          actionDisabled={
+            Boolean(discountValidationError) ||
+            (method === 'Cash' && cashTenderSummary.isShortForCash)
+          }
           onAction={handleCheckout}
         />
       </div>

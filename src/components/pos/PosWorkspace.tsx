@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
 import { Sale } from '../../types/retail';
+import { getSalePaymentMeta } from '../../utils/cashTender';
 import { formatUsd, round2 } from '../../utils/packUtils';
 import { navigateToAppRoute } from '../../utils/publicRoutes';
 import { getTodayLocalDateKey, toLocalDateKey } from '../../utils/stockReport';
@@ -130,6 +131,8 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
     let bankSalesUsd = 0;
     let creditSalesUsd = 0;
     let totalSalesUsd = 0;
+    let cashTenderedUsd = 0;
+    let cashChangeGivenUsd = 0;
 
     myShiftSales.forEach((s) => {
       totalSalesUsd = round2(totalSalesUsd + s.totalUsd);
@@ -146,7 +149,10 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
           bankSalesUsd = round2(bankSalesUsd + t.amountUsd);
         }
       });
-      const netCashForSale = round2(Math.max(0, cashTenders - (s.changeUsd || 0)));
+      const saleChangeUsd = round2(Math.max(0, s.changeUsd || 0));
+      const netCashForSale = round2(Math.max(0, cashTenders - saleChangeUsd));
+      cashTenderedUsd = round2(cashTenderedUsd + cashTenders);
+      cashChangeGivenUsd = round2(cashChangeGivenUsd + saleChangeUsd);
       cashSalesUsd = round2(cashSalesUsd + netCashForSale);
     });
 
@@ -155,6 +161,8 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
 
     return {
       cashSalesUsd,
+      cashTenderedUsd,
+      cashChangeGivenUsd,
       ecoCashSalesUsd,
       cardSalesUsd,
       bankSalesUsd,
@@ -381,12 +389,7 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
             ) : (
               <div className="space-y-2">
                 {myReceipts.slice(0, 100).map((s) => {
-                  const methods =
-                    s.tenders && s.tenders.length > 0
-                      ? Array.from(new Set(s.tenders.map((t) => t.method))).join(' + ')
-                      : s.creditChargedUsd > 0
-                      ? 'Credit'
-                      : 'Cash';
+                  const meta = getSalePaymentMeta(s);
                   return (
                     <button
                       key={s.id}
@@ -415,8 +418,24 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
                         </div>
                         <div className="text-[12px] text-neutral-300 truncate">
                           {s.customerName || 'Walk-in Customer'} · {s.items.length}{' '}
-                          {s.items.length === 1 ? 'item' : 'items'} · {methods}
+                          {s.items.length === 1 ? 'item' : 'items'} · {meta.methodsLabel} ·{' '}
+                          {meta.currencyLabel}
                         </div>
+                        {(s.tenders?.length || 0) > 0 && (
+                          <div className="text-[11px] font-mono text-neutral-400 truncate">
+                            Tendered: {meta.tenderedDisplay}
+                            {(s.changeUsd > 0 || meta.hasCashTender) && (
+                              <span
+                                className={
+                                  s.changeUsd > 0 ? 'text-emerald-400 font-semibold' : ''
+                                }
+                              >
+                                {' '}
+                                · Change: {meta.changeDisplay}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       <div className="text-right shrink-0">
@@ -532,9 +551,16 @@ export const PosWorkspace: React.FC<PosWorkspaceProps> = ({
                       </span>
                     </div>
                     <div className="flex justify-between text-neutral-300">
-                      <span>My Cash Sales</span>
+                      <span>My Cash Sales (Net Drawer +)</span>
                       <span className="text-white font-bold">
                         {formatUsd(myShiftSummary.cashSalesUsd)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-neutral-400 text-[11px]">
+                      <span>Cash Tendered / Change Given</span>
+                      <span>
+                        {formatUsd(myShiftSummary.cashTenderedUsd)} /{' '}
+                        {formatUsd(myShiftSummary.cashChangeGivenUsd)}
                       </span>
                     </div>
                     <div className="flex justify-between text-neutral-300">

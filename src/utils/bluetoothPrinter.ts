@@ -6,6 +6,7 @@ import {
 } from '../types/retail';
 import { formatDiscountNumber, formatDiscountTag } from './discountUtils';
 import { safePrintWithFallback } from './exportDelivery';
+import { getSalePaymentMeta } from './cashTender';
 import { formatUsd, normalizeUomDisplay } from './packUtils';
 
 // Local Web Bluetooth API declarations so TypeScript compiles cleanly without extra @types packages
@@ -719,20 +720,30 @@ export function buildSaleReceiptEscPos(
   b.textLine(formatLeftRightColumns('TOTAL', formatUsd(sale.totalUsd), cols));
   b.bold(false);
 
-  if (sale.tenders.length > 0) {
-    for (const t of sale.tenders) {
-      const mLabel =
-        t.currency !== 'USD'
-          ? `Paid (${t.method} ${t.currency} ${t.amount.toFixed(2)})`
-          : `Paid (${t.method})`;
-      b.textLine(formatLeftRightColumns(mLabel, formatUsd(t.amountUsd), cols));
+  const paymentMeta = getSalePaymentMeta(sale);
+  if (paymentMeta.isSingleCashSale) {
+    b.textLine(formatLeftRightColumns('Payment', `Cash (${paymentMeta.currencyLabel})`, cols));
+    b.textLine(formatLeftRightColumns('Tendered', paymentMeta.tenderedDisplay, cols));
+  } else {
+    b.textLine(formatLeftRightColumns('Payment Method', paymentMeta.methodsLabel, cols));
+    b.textLine(formatLeftRightColumns('Currency', paymentMeta.currencyLabel, cols));
+
+    if (sale.tenders.length > 0) {
+      for (const t of sale.tenders) {
+        const mLabel =
+          t.currency !== 'USD'
+            ? `Paid (${t.method} ${t.currency} ${t.amount.toFixed(2)})`
+            : `Paid (${t.method})`;
+        b.textLine(formatLeftRightColumns(mLabel, formatUsd(t.amountUsd), cols));
+      }
+      b.textLine(formatLeftRightColumns('Tendered', paymentMeta.tenderedDisplay, cols));
+    } else if (sale.creditChargedUsd > 0) {
+      b.textLine(formatLeftRightColumns('Payment (Credit)', formatUsd(sale.creditChargedUsd), cols));
     }
-  } else if (sale.creditChargedUsd > 0) {
-    b.textLine(formatLeftRightColumns('Payment (Credit)', formatUsd(sale.creditChargedUsd), cols));
   }
 
-  if (sale.changeUsd > 0) {
-    b.textLine(formatLeftRightColumns('Change', formatUsd(sale.changeUsd), cols));
+  if (sale.changeUsd > 0 || paymentMeta.hasCashTender) {
+    b.textLine(formatLeftRightColumns('Change Given', paymentMeta.changeDisplay, cols));
   }
   if (sale.creditChargedUsd > 0 && sale.tenders.length > 0) {
     b.textLine(formatLeftRightColumns('On Account (Credit)', formatUsd(sale.creditChargedUsd), cols));

@@ -2601,7 +2601,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const nextShifts = prev.shifts.map((sh) => {
           if (sh.id !== activeShift?.id) return sh;
           const cashAdded = tenders
-            .filter((t) => t.method === 'Cash' && t.currency === 'USD')
+            .filter((t) => t.method === 'Cash')
             .reduce((s, t) => s + t.amountUsd, 0);
           return {
             ...sh,
