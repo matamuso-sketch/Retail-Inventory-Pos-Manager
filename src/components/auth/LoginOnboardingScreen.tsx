@@ -17,9 +17,10 @@ import { useRetail } from '../../context/RetailContext';
 import { LoginMode, SHOP_TYPES, ShopType } from '../../types/retail';
 import { navigateToPublicPage } from '../../utils/publicRoutes';
 import { MusoPosMark } from '../branding/MusoPosLogo';
+import { CloudAccountPanel } from '../cloud/CloudAccountPanel';
 
-type AuthSubview = 'LOGIN' | 'NEW_SHOP' | 'JOIN_SHOP' | 'RESTORE' | 'FORGOT_PIN';
-export type AuthEntryTab = 'NEW_SHOP' | 'JOIN_SHOP' | 'PIN_LOGIN' | 'RESTORE';
+type AuthSubview = 'LOGIN' | 'CLOUD' | 'NEW_SHOP' | 'JOIN_SHOP' | 'RESTORE' | 'FORGOT_PIN';
+export type AuthEntryTab = 'NEW_SHOP' | 'JOIN_SHOP' | 'PIN_LOGIN' | 'RESTORE' | 'CLOUD';
 
 interface LoginOnboardingScreenProps {
   initialTab?: AuthEntryTab;
@@ -65,7 +66,6 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
     verifySecurityAnswerForPinReset,
     resetPinWithRecovery,
     restoreFromBackupJson,
-    signInWithGoogleCloud,
     pullCloudWorkspace,
     cloudUser,
     isOnline,
@@ -73,6 +73,7 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
   } = useRetail();
 
   const mapInitialSubview = (tab?: AuthEntryTab): AuthSubview => {
+    if (tab === 'CLOUD') return 'CLOUD';
     if (tab === 'NEW_SHOP') return 'NEW_SHOP';
     if (tab === 'JOIN_SHOP') return 'JOIN_SHOP';
     if (tab === 'RESTORE') return 'RESTORE';
@@ -325,16 +326,48 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
         )}
 
         {/* Muso Pos Branding Header */}
-        <div className="flex flex-col items-center text-center space-y-1.5 pt-1">
-          <MusoPosMark size={56} customLogoUrl={shopProfile.logoDataUrl || undefined} />
+        <div className="flex flex-col items-center text-center space-y-1 pt-0.5">
+          <MusoPosMark size={48} customLogoUrl={shopProfile.logoDataUrl || undefined} />
           <div>
-            <h1 className="text-[20px] font-extrabold text-white tracking-tight">
+            <h1 className="text-[19px] font-extrabold text-white tracking-tight">
               Muso Pos
             </h1>
-            <p className="text-[12px] text-emerald-400 font-semibold tracking-wide">
+            <p className="text-[11px] text-emerald-400 font-semibold tracking-wide">
               Sell Faster, Even Without Network
             </p>
           </div>
+        </div>
+
+        {/* Compact Top Tab Strip (visible without scrolling on small phones) */}
+        <div
+          className="grid grid-cols-5 gap-1 bg-neutral-900 border border-neutral-800 rounded-xl p-1"
+          role="tablist"
+          aria-label="Account screens"
+        >
+          {(
+            [
+              { id: 'LOGIN', label: 'Login' },
+              { id: 'CLOUD', label: 'Cloud' },
+              { id: 'NEW_SHOP', label: 'New Shop' },
+              { id: 'JOIN_SHOP', label: 'Join' },
+              { id: 'RESTORE', label: 'Restore' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={subview === tab.id}
+              onClick={() => openSubview(tab.id)}
+              className={`min-h-[36px] px-1 rounded-lg text-[11px] font-bold whitespace-nowrap truncate transition-colors cursor-pointer ${
+                subview === tab.id
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-neutral-300 hover:bg-neutral-800 hover:text-white'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
 
         {activeNotice && (
@@ -354,12 +387,76 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
           </div>
         )}
 
+        {/* CLOUD TAB */}
+        {subview === 'CLOUD' && (
+          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3 shadow-xl">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Cloud className="w-4 h-4 text-emerald-400 shrink-0" />
+                <h2 className="text-[15px] font-bold text-white">Google Cloud Account</h2>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                  cloudUser
+                    ? 'bg-emerald-950/70 border-emerald-700 text-emerald-300'
+                    : 'bg-neutral-950 border-neutral-700 text-neutral-400'
+                }`}
+              >
+                {cloudUser ? 'Connected' : 'Not connected'}
+              </span>
+            </div>
+
+            <CloudAccountPanel
+              connectLabel="Connect Google Account"
+              onSignedIn={() =>
+                setBanner({
+                  ok: true,
+                  text: 'Google Cloud connected! You can now Join a Shop, Restore, or Sync.',
+                })
+              }
+              onError={(text) => setBanner({ ok: false, text })}
+              onSignedOut={() => setSubview('CLOUD')}
+            />
+
+            <p className="text-[11px] text-neutral-400 leading-relaxed">
+              Changing email or signing out will never delete local products, sales, or shop data stored on this phone.
+            </p>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => openSubview('JOIN_SHOP')}
+                className="min-h-[40px] rounded-xl bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 text-[12px] font-bold cursor-pointer"
+              >
+                Join Shop
+              </button>
+              <button
+                type="button"
+                onClick={() => openSubview('RESTORE')}
+                className="min-h-[40px] rounded-xl bg-neutral-950 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 text-[12px] font-bold cursor-pointer"
+              >
+                Restore Backup
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* MAIN LOGIN VIEW */}
         {subview === 'LOGIN' && (
           <form
             onSubmit={handlePinLogin}
-            className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3.5 shadow-xl"
+            className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3 shadow-xl"
           >
+            {cloudUser && (
+              <CloudAccountPanel
+                compact
+                onSignedIn={() =>
+                  setBanner({ ok: true, text: 'Google Cloud account updated.' })
+                }
+                onError={(text) => setBanner({ ok: false, text })}
+                onSignedOut={() => setSubview('CLOUD')}
+              />
+            )}
             {/* 2 Large Selectable Mode Cards: POS Till (Default) | Back Office */}
             <div className="grid grid-cols-2 gap-2.5" role="radiogroup" aria-label="Login Mode">
               <button
@@ -665,6 +762,21 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
               />
             </div>
 
+            <div className="space-y-1.5 pt-1">
+              <div className="text-[11px] font-semibold text-neutral-400">
+                Google Cloud Backup (Optional)
+              </div>
+              <CloudAccountPanel
+                compact
+                connectLabel="Connect Google Account"
+                onSignedIn={() =>
+                  setBanner({ ok: true, text: 'Google Cloud connected for this new shop.' })
+                }
+                onError={(text) => setBanner({ ok: false, text })}
+                onSignedOut={() => setSubview('CLOUD')}
+              />
+            </div>
+
             <button
               type="submit"
               className="w-full min-h-[44px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[14px] font-bold cursor-pointer transition-colors"
@@ -709,30 +821,15 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
               Enter your Shop Code (from Settings &gt; Shop Profile) and Admin PIN to sync live with your main shop.
             </p>
 
-            {!cloudUser ? (
-              <button
-                type="button"
-                disabled={!isOnline}
-                onClick={async () => {
-                  try {
-                    await signInWithGoogleCloud();
-                    setBanner({ ok: true, text: 'Google Cloud connected! Enter Shop Code & Admin PIN.' });
-                  } catch (err) {
-                    setBanner({
-                      ok: false,
-                      text: err instanceof Error ? err.message : 'Google sign-in failed.',
-                    });
-                  }
-                }}
-                className="w-full min-h-[40px] bg-white hover:bg-neutral-200 disabled:opacity-50 text-neutral-950 rounded-xl text-[13px] font-bold cursor-pointer"
-              >
-                Step 1: Sign in with Google Cloud
-              </button>
-            ) : (
-              <div className="px-3 py-1.5 rounded-lg bg-emerald-950/50 border border-emerald-800 text-[11px] text-emerald-300 font-semibold truncate">
-                Connected: {cloudUser.email}
-              </div>
-            )}
+            <CloudAccountPanel
+              compact
+              connectLabel="Step 1: Connect Google Account"
+              onSignedIn={() =>
+                setBanner({ ok: true, text: 'Google Cloud connected! Enter Shop Code & Admin PIN.' })
+              }
+              onError={(text) => setBanner({ ok: false, text })}
+              onSignedOut={() => setSubview('CLOUD')}
+            />
 
             <div>
               <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
@@ -822,26 +919,17 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
                 <span>Or Restore From Google Cloud</span>
               </div>
 
-              {!cloudUser ? (
-                <button
-                  type="button"
-                  disabled={!isOnline}
-                  onClick={async () => {
-                    try {
-                      await signInWithGoogleCloud();
-                      setBanner({ ok: true, text: 'Signed in! Enter Shop Code & tap Pull Cloud Backup below.' });
-                    } catch (err) {
-                      setBanner({
-                        ok: false,
-                        text: err instanceof Error ? err.message : 'Google sign-in failed.',
-                      });
-                    }
-                  }}
-                  className="w-full min-h-[42px] bg-white hover:bg-neutral-200 disabled:opacity-50 text-neutral-950 rounded-xl text-[14px] font-bold cursor-pointer"
-                >
-                  Sign in with Google
-                </button>
-              ) : (
+              <CloudAccountPanel
+                compact
+                connectLabel="Connect Google Account"
+                onSignedIn={() =>
+                  setBanner({ ok: true, text: 'Signed in! Enter Shop Code & tap Pull Cloud Backup below.' })
+                }
+                onError={(text) => setBanner({ ok: false, text })}
+                onSignedOut={() => setSubview('CLOUD')}
+              />
+
+              {cloudUser && (
                 <div className="space-y-2.5">
                   <div>
                     <label className="text-[11px] text-neutral-400 font-semibold block mb-1">
@@ -1098,6 +1186,16 @@ export const LoginOnboardingScreen: React.FC<LoginOnboardingScreenProps> = ({
       {/* Bottom Text Links: New Shop | Join Shop | Restore | Forgot PIN + Legal Footer */}
       <footer className="text-center pt-5 space-y-2.5 max-w-md mx-auto w-full">
         <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[12px] font-semibold text-neutral-400">
+          <button
+            type="button"
+            onClick={() => openSubview('CLOUD')}
+            className={`hover:text-emerald-400 hover:underline cursor-pointer ${
+              subview === 'CLOUD' ? 'text-emerald-400 underline' : ''
+            }`}
+          >
+            Cloud
+          </button>
+          <span className="text-neutral-700" aria-hidden="true">|</span>
           <button
             type="button"
             onClick={() => openSubview('NEW_SHOP')}

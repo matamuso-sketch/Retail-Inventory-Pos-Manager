@@ -4,7 +4,7 @@ import { AppTab } from './types/retail';
 import { toLocalDateKey } from './utils/stockReport';
 import { SplashScreen } from './components/branding/SplashScreen';
 import { LandingPage } from './components/landing/LandingPage';
-import { LoginOnboardingScreen } from './components/auth/LoginOnboardingScreen';
+import { AuthEntryTab, LoginOnboardingScreen } from './components/auth/LoginOnboardingScreen';
 import { AppShell } from './components/layout/AppShell';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { PosWorkspace } from './components/pos/PosWorkspace';
@@ -52,6 +52,8 @@ const MusoPosContent: React.FC = () => {
     isPaywallOpen,
     openPaywall,
     clearStatusToast,
+    cloudTabRedirectRequested,
+    clearCloudTabRedirect,
   } = useRetail();
   const todayKey = toLocalDateKey(new Date().toISOString());
   const hasUnclosedPriorDay = shifts.some((sh) => {
@@ -65,7 +67,7 @@ const MusoPosContent: React.FC = () => {
   const [focusedExpenseId, setFocusedExpenseId] = useState<string | null>(null);
   const [showSplash, setShowSplash] = useState(false);
   const [showAuthPortal, setShowAuthPortal] = useState(false);
-  const [authInitialTab, setAuthInitialTab] = useState<'NEW_SHOP' | 'JOIN_SHOP' | 'PIN_LOGIN'>('PIN_LOGIN');
+  const [authInitialTab, setAuthInitialTab] = useState<AuthEntryTab>('PIN_LOGIN');
   const [routeDeniedMsg, setRouteDeniedMsg] = useState<string | null>(null);
   const [publicRoute, setPublicRoute] = useState<PublicRouteState>(() =>
     parsePublicRouteFromLocation()
@@ -95,6 +97,17 @@ const MusoPosContent: React.FC = () => {
     if (publicRoute.route) return;
     const curId = activeUser?.id || '';
     const prevId = prevActiveUserIdRef.current;
+
+    if (cloudTabRedirectRequested) {
+      setAuthInitialTab('CLOUD');
+      setShowAuthPortal(true);
+      if (appRoute !== 'LOGIN') {
+        navigateToAppRoute('LOGIN', true);
+      }
+      clearCloudTabRedirect();
+      prevActiveUserIdRef.current = curId;
+      return;
+    }
 
     if (prevId && !curId) {
       // User just logged out -> land cleanly on Login page
@@ -134,6 +147,8 @@ const MusoPosContent: React.FC = () => {
     routeGuard.deniedMessage,
     routeGuard.targetWorkspace,
     switchLoginMode,
+    cloudTabRedirectRequested,
+    clearCloudTabRedirect,
   ]);
 
   const navigateTo = (tab: AppTab) => {
@@ -184,7 +199,7 @@ const MusoPosContent: React.FC = () => {
     }
   }, [activeUser?.id, isTrialExpired, openPaywall]);
 
-  const handleLaunchApp = (initialTab: 'NEW_SHOP' | 'JOIN_SHOP' | 'PIN_LOGIN' = 'PIN_LOGIN') => {
+  const handleLaunchApp = (initialTab: AuthEntryTab = 'PIN_LOGIN') => {
     setAuthInitialTab(initialTab);
     setShowAuthPortal(true);
     setShowSplash(false);

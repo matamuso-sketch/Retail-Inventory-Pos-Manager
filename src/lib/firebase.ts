@@ -76,6 +76,66 @@ export const db = isNewApp
 
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export function createGoogleAccountPickerProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  return provider;
+}
+
+const EXPLICIT_CLOUD_STORAGE_KEYS = [
+  'cloudSession',
+  'cloud_session',
+  'cloudEmail',
+  'cloud_email',
+  'savedShopId',
+  'saved_shop_id',
+  'shopId',
+  'muso_pos_cloud_session',
+  'muso_pos_cloud_email',
+  'muso_pos_saved_shop_id',
+  'muso_pos_cloud_shop_id',
+];
+
+function isCloudAuthStorageKey(key: string): boolean {
+  if (EXPLICIT_CLOUD_STORAGE_KEYS.includes(key)) return true;
+  if (key.startsWith('firebase:')) return true;
+  if (key.startsWith('sb-') && key.endsWith('-auth-token')) return true;
+  return false;
+}
+
+export function clearStoredCloudAuthSession(): void {
+  if (typeof window === 'undefined') return;
+  const stores: Storage[] = [];
+  try {
+    stores.push(window.localStorage);
+  } catch {
+    // ignore storage access errors
+  }
+  try {
+    stores.push(window.sessionStorage);
+  } catch {
+    // ignore storage access errors
+  }
+
+  for (const store of stores) {
+    try {
+      EXPLICIT_CLOUD_STORAGE_KEYS.forEach((k) => store.removeItem(k));
+      const toRemove: string[] = [];
+      for (let i = 0; i < store.length; i += 1) {
+        const key = store.key(i);
+        if (key && isCloudAuthStorageKey(key)) {
+          toRemove.push(key);
+        }
+      }
+      toRemove.forEach((k) => store.removeItem(k));
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
+
 export { signInWithPopup, fbSignOut, onAuthStateChanged };
 export type { User };
 

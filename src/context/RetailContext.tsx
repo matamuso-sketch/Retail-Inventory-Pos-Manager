@@ -119,15 +119,16 @@ import {
 import {
   auth,
   clearShopOperationalDataInCloud,
+  clearStoredCloudAuthSession,
   CloudDeletion,
   CloudShopSummary,
+  createGoogleAccountPickerProvider,
   deleteShopCompletelyFromCloud,
   fbSignOut,
   findUserCloudShopId,
   findUserCloudShops,
   generateShopCode,
   generateShopId,
-  googleProvider,
   isFirestoreQuotaError,
   joinShopByCodeAndPin,
   mergeWithConflictResolution,
@@ -145,6 +146,7 @@ import {
   activateSpecialCodeWithSupabase,
   loadSpecialCodeExpiryFromLocalStorage,
   SpecialCodeActivationResult,
+  supabase,
 } from '../lib/supabase';
 
 const STORAGE_KEY = 'muso_pos_workspace_v1';
@@ -487,6 +489,8 @@ interface RetailContextValue {
   isSyncing: boolean;
   lastSyncedAt: string;
   cloudUser: User | null;
+  cloudTabRedirectRequested: boolean;
+  clearCloudTabRedirect: () => void;
   hasDailyAutoBackup: boolean;
   isInMiddleOfSale: boolean;
   shouldShowAutoRatePopup: boolean;
@@ -1005,6 +1009,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
   const [isSyncing, setIsSyncing] = useState(false);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudTabRedirectRequested, setCloudTabRedirectRequested] = useState(false);
+  const clearCloudTabRedirect = useCallback(() => setCloudTabRedirectRequested(false), []);
   const [hasDailyAutoBackup, setHasDailyAutoBackup] = useState<boolean>(() => {
     try {
       return Boolean(localStorage.getItem(AUTO_BACKUP_KEY));
@@ -7209,12 +7215,48 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   ]);
 
   const signInWithGoogleCloud = useCallback(async () => {
-    await signInWithPopup(auth, googleProvider);
+    const provider = createGoogleAccountPickerProvider();
+    await signInWithPopup(auth, provider);
   }, []);
 
   const signOutCloud = useCallback(async () => {
-    await fbSignOut(auth);
-  }, []);
+    const previousEmail = auth.currentUser?.email || cloudUser?.email || '';
+    try {
+      await fbSignOut(auth);
+    } catch {
+      // Continue clearing local cloud session even if offline
+    }
+    try {
+      await supabase.auth.signOut({ scope: 'local' });
+    } catch {
+      // Ignore if Supabase Auth is not active
+    }
+    clearStoredCloudAuthSession();
+    setCloudUser(null);
+
+    // Clear saved shopId only if no local shop is initialized so local shop data stays intact
+    if (!stateRef.current.isShopInitialized && stateRef.current.shopProfile.shopId) {
+      setState((prev) => ({
+        ...prev,
+        shopProfile: {
+          ...prev.shopProfile,
+          shopId: '',
+        },
+      }));
+    }
+
+    // Return user to Login screen -> Cloud tab showing "Not connected"
+    setActiveUserId('');
+    setLoginMode(null);
+    saveStoredSession(null);
+    setAuthNotice({
+      ok: true,
+      text: previousEmail
+        ? `Signed out of ${previousEmail}. Your local shop data was not deleted.`
+        : 'Signed out of cloud account. Your local shop data was not deleted.',
+    });
+    setCloudTabRedirectRequested(true);
+  }, [cloudUser?.email]);
 
   const pullCloudWorkspace = useCallback(
     async (
@@ -7778,6 +7820,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     isSyncing,
     lastSyncedAt: state.lastSyncedAt,
     cloudUser,
+    cloudTabRedirectRequested,
+    clearCloudTabRedirect,
     hasDailyAutoBackup,
     isInMiddleOfSale,
     shouldShowAutoRatePopup,

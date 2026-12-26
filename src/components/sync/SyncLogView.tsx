@@ -7,6 +7,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
+import { CloudAccountPanel } from '../cloud/CloudAccountPanel';
 
 export const SyncLogView: React.FC = () => {
   const {
@@ -18,7 +19,6 @@ export const SyncLogView: React.FC = () => {
     lastSyncedAt,
     cloudUser,
     syncNow,
-    signInWithGoogleCloud,
   } = useRetail();
   const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -101,23 +101,19 @@ export const SyncLogView: React.FC = () => {
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-2 pt-1 border-t border-neutral-800">
-          <div className="flex items-center gap-1.5 text-neutral-300 min-w-0">
+        <div className="pt-2 border-t border-neutral-800 space-y-2">
+          <div className="flex items-center gap-1.5 text-neutral-300 min-w-0 font-semibold">
             <Cloud className="w-4 h-4 text-sky-400 shrink-0" />
             <span className="truncate">
-              {cloudUser ? `Google Backup: ${cloudUser.email}` : 'Cloud Backup Not Connected'}
+              {cloudUser ? 'Google Cloud Backup' : 'Cloud Backup Not Connected'}
             </span>
           </div>
-          {!cloudUser && (
-            <button
-              type="button"
-              disabled={!isOnline}
-              onClick={() => signInWithGoogleCloud()}
-              className="px-2.5 py-1 bg-white text-neutral-950 rounded-lg font-bold cursor-pointer disabled:opacity-50 shrink-0"
-            >
-              Connect Google
-            </button>
-          )}
+          <CloudAccountPanel
+            compact
+            connectLabel="Connect Google Account"
+            onSignedIn={() => setBanner({ ok: true, text: 'Google Cloud connected.' })}
+            onError={(text) => setBanner({ ok: false, text })}
+          />
         </div>
       </div>
 

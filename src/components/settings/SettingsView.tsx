@@ -35,6 +35,7 @@ import {
   X,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
+import { CloudAccountPanel } from '../cloud/CloudAccountPanel';
 import { canManageTargetUser } from '../../utils/authAccess';
 import {
   AppTab,
@@ -120,7 +121,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     cloudUser,
     isOnline,
     isSyncing,
-    signInWithGoogleCloud,
     syncNow,
     clearAllShopData,
     deactivateAccount,
@@ -684,31 +684,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <span>{copiedCode ? 'Copied!' : 'Copy Shop Code'}</span>
                 </button>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-neutral-800 text-[11px]">
-                <span className="text-neutral-400">
-                  Use this code + your Admin PIN to link another phone
-                </span>
-                {!cloudUser ? (
-                  <button
-                    type="button"
-                    disabled={!isOnline}
-                    onClick={() => signInWithGoogleCloud()}
-                    className="px-2.5 py-1 bg-white text-neutral-950 rounded-lg font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                  >
-                    <Cloud className="w-3 h-3" />
-                    <span>Connect Cloud Sync</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={!isOnline || isSyncing}
-                    onClick={() => syncNow()}
-                    className="px-2.5 py-1 bg-emerald-950/70 border border-emerald-700 text-emerald-300 rounded-lg font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
-                    <span>{isSyncing ? 'Syncing...' : `Synced (${cloudUser.email})`}</span>
-                  </button>
-                )}
+              <div className="space-y-2 pt-1.5 border-t border-neutral-800 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-neutral-400">
+                    Use this code + your Admin PIN to link another phone
+                  </span>
+                  {cloudUser && (
+                    <button
+                      type="button"
+                      disabled={!isOnline || isSyncing}
+                      onClick={() => syncNow()}
+                      className="px-2.5 py-1 bg-emerald-950/70 border border-emerald-700 text-emerald-300 rounded-lg font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
+                      <span>{isSyncing ? 'Syncing...' : 'Sync Now'}</span>
+                    </button>
+                  )}
+                </div>
+                <CloudAccountPanel
+                  compact
+                  connectLabel="Connect Google Account"
+                  onSignedIn={() => notify('Google Cloud connected.')}
+                  onError={(text) => notify(text)}
+                />
               </div>
             </div>
             <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 flex items-center gap-3">
@@ -1605,6 +1603,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span className="px-2.5 py-1 rounded-lg bg-emerald-950/70 border border-emerald-700 text-emerald-300 font-bold shrink-0">
               Active
             </span>
+          </div>
+
+          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-2.5 text-[12px]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-bold text-white">
+                <Cloud className="w-4 h-4 text-sky-400 shrink-0" />
+                <span>Google Cloud Account</span>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                  cloudUser
+                    ? 'bg-emerald-950/70 border-emerald-700 text-emerald-300'
+                    : 'bg-neutral-950 border-neutral-700 text-neutral-400'
+                }`}
+              >
+                {cloudUser ? 'Connected' : 'Not connected'}
+              </span>
+            </div>
+            <CloudAccountPanel
+              compact
+              connectLabel="Connect Google Account"
+              onSignedIn={() => notify('Google Cloud connected.')}
+              onError={(text) => notify(text)}
+            />
           </div>
 
           {renderChangePinCard()}
