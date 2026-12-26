@@ -6,12 +6,16 @@ import {
   CreditCard,
   Eye,
   FileText,
+  Link2,
   MapPin,
+  Package,
   Phone,
   Plus,
   Receipt,
+  Star,
   Trash2,
   Truck,
+  Unlink,
   UserPlus,
   Users,
   Wallet,
@@ -19,7 +23,12 @@ import {
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
 import { Customer, Supplier } from '../../types/retail';
-import { formatUsd } from '../../utils/packUtils';
+import { formatUsd, normalizeUomDisplay } from '../../utils/packUtils';
+import {
+  getLinkedProductsForSupplier,
+  getSupplierLinkForProduct,
+  isProductLinkedToSupplier,
+} from '../../utils/productSuppliers';
 import { toLocalDateKey } from '../../utils/stockReport';
 import { computeSupplierDebtSummaries } from '../../utils/supplierDebt';
 import {
@@ -28,6 +37,7 @@ import {
   SearchFilterState,
   SearchPanel,
 } from '../common/SearchPanel';
+import { LinkProductToSupplierModal } from '../common/LinkProductToSupplierModal';
 import { PickFromContactsButton } from '../common/PickFromContactsControl';
 import { StatementModal } from './StatementModal';
 
@@ -51,6 +61,9 @@ export const PartnersWorkspace: React.FC = () => {
     updateSupplier,
     deleteSupplier,
     recordSupplierPayment,
+    linkProductToSupplier,
+    unlinkProductFromSupplier,
+    setProductSupplierLinks,
   } = useRetail();
 
   const [subTab, setSubTab] = useState<'CUSTOMERS' | 'SUPPLIERS' | 'NEW_SUPPLIER'>(
@@ -98,6 +111,7 @@ export const PartnersWorkspace: React.FC = () => {
     supplier: Supplier;
     linkedCount: number;
   } | null>(null);
+  const [linkProductModalOpen, setLinkProductModalOpen] = useState(false);
 
   // Customers Live Search state
   const [custDraftFilters, setCustDraftFilters] = useState<SearchFilterState>(EMPTY_SEARCH_FILTERS);
@@ -234,7 +248,7 @@ export const PartnersWorkspace: React.FC = () => {
           (!g.supplierId && g.supplierName.trim().toLowerCase() === s.name.trim().toLowerCase())
       );
       const suppTxs = supplierTransactions.filter((t) => t.supplierId === s.id);
-      const suppProds = products.filter((p) => p.supplierId === s.id);
+      const suppProds = products.filter((p) => isProductLinkedToSupplier(p, s.id));
 
       if (suppDraftFilters.dateFrom || suppDraftFilters.dateTo) {
         const fromKey = suppDraftFilters.dateFrom || '0000-01-01';
@@ -357,6 +371,13 @@ export const PartnersWorkspace: React.FC = () => {
       .filter((t) => t.supplierId === detailSupplierRow.supplier.id)
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }, [supplierTransactions, detailSupplierRow]);
+
+  const detailSupplierLinkedProducts = useMemo(() => {
+    if (!detailSupplierRow) return [];
+    return getLinkedProductsForSupplier(products, detailSupplierRow.supplier.id).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+  }, [products, detailSupplierRow]);
 
   const openCustomerDetail = (c: Customer, focusEdit = false) => {
     setDetailCustomerId(c.id);
@@ -1004,7 +1025,7 @@ export const PartnersWorkspace: React.FC = () => {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-neutral-400 text-[11px]">
                         {row.grnCount} GRV deliveries ·{' '}
-                        {products.filter((p) => p.supplierId === row.supplier.id).length} products
+                        {products.filter((p) => isProductLinkedToSupplier(p, row.supplier.id)).length} products
                       </span>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
@@ -1041,8 +1062,8 @@ export const PartnersWorkspace: React.FC = () => {
                           onClick={() =>
                             setConfirmDeleteSupp({
                               supplier: row.supplier,
-                              linkedCount: products.filter(
-                                (p) => p.supplierId === row.supplier.id
+                              linkedCount: products.filter((p) =>
+                                isProductLinkedToSupplier(p, row.supplier.id)
                               ).length,
                             })
                           }
@@ -1720,6 +1741,75 @@ export const PartnersWorkspace: React.FC = () => {
               </form>
             )}
 
+            {/* Linked Products (Multi-Supplier Ring-Fence) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-bold text-neutral-200 flex items-center gap-1.5">
+                  <Package className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Linked Products ({detailSupplierLinkedProducts.length})</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLinkProductModalOpen(true)}
+                  className="min-h-[32px] px-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>Link Product</span>
+                </button>
+              </div>
+              {detailSupplierLinkedProducts.length === 0 ? (
+                <p className="text-neutral-500 text-[11px] bg-neutral-950 border border-neutral-800 rounded-xl p-2.5">
+                  No products linked to this supplier yet. Tap &ldquo;Link Product&rdquo; to add.
+                </p>
+              ) : (
+                <div className="max-h-48 overflow-y-auto space-y-1">
+                  {detailSupplierLinkedProducts.map((p) => {
+                    const link = getSupplierLinkForProduct(p, detailSupplierRow.supplier.id);
+                    return (
+                      <div
+                        key={p.id}
+                        className="bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-bold text-white truncate">{p.name}</span>
+                            {link?.isPrimary && (
+                              <span className="inline-flex items-center gap-0.5 text-[9px] font-extrabold text-emerald-300 bg-emerald-950/70 border border-emerald-700/70 px-1 py-0.5 rounded shrink-0">
+                                <Star className="w-2.5 h-2.5 fill-emerald-300" />
+                                <span>Primary</span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-neutral-400 font-mono truncate">
+                            {p.barcode || p.sku || 'No code'} · Stock: {p.stockUnits}{' '}
+                            {normalizeUomDisplay(p.baseUnit)}
+                            {link?.costPrice !== undefined
+                              ? ` · Supplier cost: ${formatUsd(link.costPrice)}`
+                              : ''}
+                            {link?.supplierProductCode ? ` · Code: ${link.supplierProductCode}` : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            unlinkProductFromSupplier(p.id, detailSupplierRow.supplier.id);
+                            setBanner({
+                              ok: true,
+                              text: `Unlinked "${p.name}" from ${detailSupplierRow.supplier.name}.`,
+                            });
+                          }}
+                          className="min-h-[30px] px-2 bg-neutral-900 hover:bg-rose-950/70 border border-neutral-700 hover:border-rose-700 text-neutral-300 hover:text-rose-300 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <Unlink className="w-3 h-3" />
+                          <span>Unlink</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {/* GRV History */}
             <div className="space-y-1.5">
               <div className="font-bold text-neutral-200 flex items-center gap-1.5">
@@ -1881,6 +1971,16 @@ export const PartnersWorkspace: React.FC = () => {
         entityType={statementTarget?.type || 'CUSTOMER'}
         initialEntityId={statementTarget?.id || ''}
         onClose={() => setStatementTarget(null)}
+      />
+
+      <LinkProductToSupplierModal
+        isOpen={linkProductModalOpen && Boolean(detailSupplierRow)}
+        supplier={detailSupplierRow?.supplier || null}
+        products={products}
+        suppliers={suppliers}
+        onLinkProduct={linkProductToSupplier}
+        onUpdateProductLinks={setProductSupplierLinks}
+        onClose={() => setLinkProductModalOpen(false)}
       />
     </>
   );

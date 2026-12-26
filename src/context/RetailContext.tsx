@@ -31,6 +31,7 @@ import {
   PlanTier,
   Product,
   ProductSellingUnit,
+  ProductSupplierLink,
   ProductionBatch,
   ProductionIngredient,
   ProductionRecipe,
@@ -77,6 +78,14 @@ import {
   isBannedSupplierName,
   normalizeWorkspaceData,
 } from '../utils/dataCleanup';
+import {
+  addSupplierToLinks,
+  getPrimarySupplierId,
+  getProductSupplierLinks,
+  isProductLinkedToSupplier,
+  normalizeSupplierLinks,
+  removeSupplierFromLinks,
+} from '../utils/productSuppliers';
 import {
   computeCommissionBalanceSummary,
   generateNextDispatchNumber,
@@ -437,6 +446,7 @@ interface NewProductInput {
   stockUnits: number;
   reorderLevel?: number;
   supplierId?: string;
+  supplierLinks?: ProductSupplierLink[];
   baseUnit?: UomUnitType;
   sellingUnits?: ProductSellingUnit[];
 }
@@ -593,6 +603,12 @@ interface RetailContextValue {
   bulkRenameProducts: (updates: Array<{ id: string; name: string }>) => number;
   deleteProduct: (id: string) => void;
   importProductsBatch: (rows: NewProductInput[]) => number;
+  linkProductToSupplier: (
+    productId: string,
+    supplierId: string
+  ) => { ok: boolean; reason?: 'DUPLICATE' | 'MAX_REACHED' };
+  unlinkProductFromSupplier: (productId: string, supplierId: string) => void;
+  setProductSupplierLinks: (productId: string, links: ProductSupplierLink[]) => void;
 
   // Sales / POS & Discount Approval
   recordSale: (params: {
@@ -2223,6 +2239,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const packSize = Math.max(1, Math.floor(Number(input.packSize) || 1));
       const packCost = Math.max(0, Number(input.packCost) || 0);
       const unitCost = computeUnitCost(packCost, packSize);
+      const supplierLinks = normalizeSupplierLinks(input.supplierLinks, input.supplierId);
+      const primarySupplierId = getPrimarySupplierId(supplierLinks);
       const prod: Product = {
         id: makeId('prd'),
         name: cleanProductName(input.name),
@@ -2240,7 +2258,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         sellingPrice: round2(Math.max(0, Number(input.sellingPrice) || 0)),
         stockUnits: roundQtyForUom(Number(input.stockUnits) || 0, baseUnit),
         reorderLevel: Math.max(0, Number(input.reorderLevel ?? 5) || 0),
-        supplierId: input.supplierId || '',
+        supplierId: primarySupplierId,
+        supplierLinks,
         baseUnit,
         sellingUnits: Array.isArray(input.sellingUnits) ? input.sellingUnits : [],
         createdAt: now,
@@ -2310,9 +2329,31 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...prev,
           products: prev.products.map((p) => {
             if (p.id !== id) return p;
+            const nextSupplierLinks =
+              patch.supplierLinks !== undefined
+                ? normalizeSupplierLinks(patch.supplierLinks, patch.supplierId)
+                : patch.supplierId !== undefined
+                  ? normalizeSupplierLinks(
+                      patch.supplierId
+                        ? (() => {
+                            const existingLinks = getProductSupplierLinks(p);
+                            if (existingLinks.some((l) => l.supplierId === patch.supplierId)) {
+                              return existingLinks.map((l) => ({
+                                ...l,
+                                isPrimary: l.supplierId === patch.supplierId,
+                              }));
+                            }
+                            return [{ supplierId: patch.supplierId, isPrimary: true }, ...existingLinks];
+                          })()
+                        : [],
+                      patch.supplierId
+                    )
+                  : getProductSupplierLinks(p);
             return {
               ...p,
               ...patch,
+              supplierLinks: nextSupplierLinks,
+              supplierId: getPrimarySupplierId(nextSupplierLinks),
               name: cleanedName,
               baseUnit,
               packSize,
@@ -2391,6 +2432,7 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const baseUnit: UomUnitType = r.baseUnit || 'Units';
           const packSize = Math.max(1, Math.floor(Number(r.packSize) || 1));
           const packCost = Math.max(0, Number(r.packCost) || 0);
+          const supplierLinks = normalizeSupplierLinks(r.supplierLinks, r.supplierId);
           return {
             id: `${makeId('prd')}-${idx}`,
             name: r.cleanName,
@@ -2406,7 +2448,8 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             sellingPrice: round2(Math.max(0, Number(r.sellingPrice) || 0)),
             stockUnits: roundQtyForUom(Number(r.stockUnits) || 0, baseUnit),
             reorderLevel: Math.max(0, Number(r.reorderLevel ?? 5) || 0),
-            supplierId: r.supplierId || '',
+            supplierId: getPrimarySupplierId(supplierLinks),
+            supplierLinks,
             baseUnit,
             sellingUnits: Array.isArray(r.sellingUnits) ? r.sellingUnits : [],
             createdAt: now,
@@ -2426,6 +2469,101 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ),
       }));
       return created.length;
+    },
+    [activeUser]
+  );
+
+  const linkProductToSupplier = useCallback(
+    (
+      productId: string,
+      supplierId: string
+    ): { ok: boolean; reason?: 'DUPLICATE' | 'MAX_REACHED' } => {
+      const target = stateRef.current.products.find((p) => p.id === productId);
+      if (!target) return { ok: false };
+      const currentLinks = getProductSupplierLinks(target);
+      const res = addSupplierToLinks(currentLinks, { supplierId });
+      if (!res.ok) return { ok: false, reason: res.reason };
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        products: prev.products.map((p) =>
+          p.id === productId
+            ? {
+                ...p,
+                supplierLinks: res.links,
+                supplierId: getPrimarySupplierId(res.links),
+                updatedAt: now,
+                updatedBy: activeUser?.displayName || 'Admin',
+              }
+            : p
+        ),
+        pendingSync: enqueueSync(prev, 'PRODUCT', productId, `Linked supplier to ${target.name}`),
+      }));
+      return { ok: true };
+    },
+    [activeUser]
+  );
+
+  const unlinkProductFromSupplier = useCallback(
+    (productId: string, supplierId: string) => {
+      const now = new Date().toISOString();
+      setState((prev) => {
+        const target = prev.products.find((p) => p.id === productId);
+        if (!target) return prev;
+        const nextLinks = removeSupplierFromLinks(getProductSupplierLinks(target), supplierId);
+        return {
+          ...prev,
+          products: prev.products.map((p) =>
+            p.id === productId
+              ? {
+                  ...p,
+                  supplierLinks: nextLinks,
+                  supplierId: getPrimarySupplierId(nextLinks),
+                  updatedAt: now,
+                  updatedBy: activeUser?.displayName || 'Admin',
+                }
+              : p
+          ),
+          pendingSync: enqueueSync(
+            prev,
+            'PRODUCT',
+            productId,
+            `Unlinked supplier from ${target.name}`
+          ),
+        };
+      });
+    },
+    [activeUser]
+  );
+
+  const setProductSupplierLinks = useCallback(
+    (productId: string, links: ProductSupplierLink[]) => {
+      const now = new Date().toISOString();
+      const normalized = normalizeSupplierLinks(links);
+      setState((prev) => {
+        const target = prev.products.find((p) => p.id === productId);
+        if (!target) return prev;
+        return {
+          ...prev,
+          products: prev.products.map((p) =>
+            p.id === productId
+              ? {
+                  ...p,
+                  supplierLinks: normalized,
+                  supplierId: getPrimarySupplierId(normalized),
+                  updatedAt: now,
+                  updatedBy: activeUser?.displayName || 'Admin',
+                }
+              : p
+          ),
+          pendingSync: enqueueSync(
+            prev,
+            'PRODUCT',
+            productId,
+            `Updated suppliers for ${target.name}`
+          ),
+        };
+      });
     },
     [activeUser]
   );
@@ -3312,7 +3450,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const target = cur.suppliers.find((s) => s.id === supplierId);
       if (!target) return { ok: false, unlinkedCount: 0 };
 
-      const linkedProducts = cur.products.filter((p) => p.supplierId === supplierId);
+      const linkedProducts = cur.products.filter((p) =>
+        isProductLinkedToSupplier(p, supplierId)
+      );
       const unlinkedCount = linkedProducts.length;
 
       setState((prev) => {
@@ -3324,16 +3464,21 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           'DELETE'
         );
         const nextProducts = prev.products.map((p) => {
-          if (p.supplierId !== supplierId) return p;
+          if (!isProductLinkedToSupplier(p, supplierId)) return p;
+          const nextLinks = removeSupplierFromLinks(getProductSupplierLinks(p), supplierId);
+          const nextPrimaryId = getPrimarySupplierId(nextLinks);
           nextSync = enqueueSync(
             { ...prev, pendingSync: nextSync },
             'PRODUCT',
             p.id,
-            `Set ${p.name} supplier to No Supplier`
+            nextPrimaryId
+              ? `Removed deleted supplier from ${p.name}`
+              : `Set ${p.name} supplier to No Supplier`
           );
           return {
             ...p,
-            supplierId: '',
+            supplierLinks: nextLinks,
+            supplierId: nextPrimaryId,
             updatedAt: now,
             updatedBy: activeUser?.displayName || 'Admin',
           };
@@ -7865,6 +8010,9 @@ export const RetailProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     bulkRenameProducts,
     deleteProduct,
     importProductsBatch,
+    linkProductToSupplier,
+    unlinkProductFromSupplier,
+    setProductSupplierLinks,
     recordSale,
     updateSaleNote,
     verifyApproverPin,

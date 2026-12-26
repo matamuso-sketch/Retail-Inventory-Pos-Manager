@@ -253,6 +253,13 @@ export interface Department {
   updatedAt: string;
 }
 
+export interface ProductSupplierLink {
+  supplierId: string;
+  isPrimary?: boolean;
+  costPrice?: number;
+  supplierProductCode?: string;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -269,6 +276,7 @@ export interface Product {
   stockUnits: number;
   reorderLevel: number;
   supplierId: string;
+  supplierLinks?: ProductSupplierLink[];
   baseUnit?: UomUnitType;
   sellingUnits?: ProductSellingUnit[];
   photoDataUrl?: string;

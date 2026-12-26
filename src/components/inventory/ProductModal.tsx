@@ -10,12 +10,19 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Search,
   Sparkles,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
 import { useRetail } from '../../context/RetailContext';
-import { Product, ProductSellingUnit, UomUnitType } from '../../types/retail';
+import {
+  Product,
+  ProductSellingUnit,
+  ProductSupplierLink,
+  UomUnitType,
+} from '../../types/retail';
 import { cleanProductName } from '../../utils/dataCleanup';
 import {
   computeGrossProfitStats,
@@ -28,9 +35,22 @@ import {
   roundQtyForUom,
   UOM_OPTIONS,
 } from '../../utils/packUtils';
+import {
+  addSupplierToLinks,
+  getPrimarySupplierId,
+  getProductSupplierLinks,
+  MAX_SUPPLIERS_PER_PRODUCT,
+  normalizeSupplierLinks,
+  removeSupplierFromLinks,
+  setPrimaryInSupplierLinks,
+} from '../../utils/productSuppliers';
+import {
+  computeSupplierDebtSummaries,
+  formatSupplierBalanceLabel,
+} from '../../utils/supplierDebt';
 import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
+import { MaxSuppliersModal } from '../common/MaxSuppliersModal';
 import { PickFromContactsButton } from '../common/PickFromContactsControl';
-import { SearchableSupplierSelect } from '../common/SearchableSupplierSelect';
 
 interface ProductModalProps {
   isOpen: boolean;
@@ -48,6 +68,7 @@ interface ProductModalProps {
     subCategory: string;
     subDepartmentId: string;
     supplierId: string;
+    supplierLinks?: ProductSupplierLink[];
     baseUnit: UomUnitType;
     sellingUnits: ProductSellingUnit[];
     packSize: number;
@@ -107,19 +128,21 @@ const ProductModalInner: React.FC<ProductModalProps> = ({
         )
       : undefined;
 
-    const validSupplierId = editingProduct
-      ? editingProduct.supplierId && suppliers.some((s) => s.id === editingProduct.supplierId)
-        ? editingProduct.supplierId
-        : ''
+    const existingSupplierLinks: ProductSupplierLink[] = editingProduct
+      ? normalizeSupplierLinks(
+          getProductSupplierLinks(editingProduct).filter((l) =>
+            suppliers.some((s) => s.id === l.supplierId)
+          )
+        )
       : defaultSupplierId && suppliers.some((s) => s.id === defaultSupplierId)
-      ? defaultSupplierId
-      : '';
+      ? [{ supplierId: defaultSupplierId, isPrimary: true }]
+      : [];
 
     const resolvedBaseUnit = normalizeUomDisplay(editingProduct?.baseUnit) as UomUnitType;
 
     return {
       name: editingProduct ? editingProduct.name : initialName,
-      supplierId: validSupplierId,
+      supplierLinks: existingSupplierLinks,
       departmentId: matchedDept?.id || '',
       subDepartmentId: matchedSub?.id || '',
       baseUnit: resolvedBaseUnit,
@@ -171,7 +194,16 @@ const ProductModalInner: React.FC<ProductModalProps> = ({
   const unitInputRefs = useRef<Record<string, SellingUnitDomRefs>>({});
 
   const [activeTab, setActiveTab] = useState<ModalTab>('DETAILS');
-  const [supplierId, setSupplierId] = useState<string>(initialValues.supplierId);
+  const [supplierLinks, setSupplierLinks] = useState<ProductSupplierLink[]>(
+    initialValues.supplierLinks
+  );
+  const [supplierPickerOpen, setSupplierPickerOpen] = useState(false);
+  const [supplierPickerSearch, setSupplierPickerSearch] = useState('');
+  const [maxSuppliersModalOpen, setMaxSuppliersModalOpen] = useState(false);
+  const [pendingSupplierToAdd, setPendingSupplierToAdd] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
   const [departmentId, setDepartmentId] = useState<string>(initialValues.departmentId);
   const [subDepartmentId, setSubDepartmentId] = useState<string>(initialValues.subDepartmentId);
   const [baseUnit, setBaseUnit] = useState<UomUnitType>(initialValues.baseUnit);
@@ -189,6 +221,21 @@ const ProductModalInner: React.FC<ProductModalProps> = ({
   const lastScanImageRef = useRef<string | null>(null);
   const [showQuickSupplier, setShowQuickSupplier] = useState(false);
   const [previewTick, setPreviewTick] = useState(0);
+
+  const supplierSummaries = useMemo(
+    () => computeSupplierDebtSummaries(suppliers, grns, supplierTransactions),
+    [suppliers, grns, supplierTransactions]
+  );
+
+  const filteredSupplierSummaries = useMemo(() => {
+    const q = supplierPickerSearch.trim().toLowerCase();
+    if (!q) return supplierSummaries;
+    return supplierSummaries.filter(
+      (row) =>
+        row.supplier.name.toLowerCase().includes(q) ||
+        (row.supplier.phone || '').toLowerCase().includes(q)
+    );
+  }, [supplierSummaries, supplierPickerSearch]);
 
   const selectedDept = useMemo(
     () => departments.find((d) => d.id === departmentId) || departments[0] || null,
@@ -244,6 +291,71 @@ const ProductModalInner: React.FC<ProductModalProps> = ({
     setFormError(null);
   };
 
+  const handleAddExistingSupplier = (targetSupplierId: string, targetName: string) => {
+    const res = addSupplierToLinks(supplierLinks, { supplierId: targetSupplierId });
+    if (!res.ok) {
+      if (res.reason === 'DUPLICATE') {
+        setFormError(`${targetName} is already linked to this product.`);
+        setSupplierPickerOpen(false);
+        return;
+      }
+      if (res.reason === 'MAX_REACHED') {
+        setSupplierPickerOpen(false);
+        setPendingSupplierToAdd({ id: targetSupplierId, name: targetName });
+        setMaxSuppliersModalOpen(true);
+        return;
+      }
+      return;
+    }
+    setSupplierLinks(res.links);
+    setSupplierPickerOpen(false);
+    setSupplierPickerSearch('');
+    setPendingSupplierToAdd(null);
+    setFormError(null);
+  };
+
+  const handleOpenAddSupplierPicker = () => {
+    if (supplierLinks.length >= MAX_SUPPLIERS_PER_PRODUCT) {
+      setPendingSupplierToAdd(null);
+      setMaxSuppliersModalOpen(true);
+      return;
+    }
+    setSupplierPickerSearch('');
+    setSupplierPickerOpen(true);
+  };
+
+  const handleRemoveSupplierLink = (removeId: string) => {
+    setSupplierLinks((prev) => removeSupplierFromLinks(prev, removeId));
+    setFormError(null);
+  };
+
+  const handleSetPrimarySupplier = (primaryId: string) => {
+    setSupplierLinks((prev) => setPrimaryInSupplierLinks(prev, primaryId));
+    setFormError(null);
+  };
+
+  const handleUpdateSupplierLinkField = (
+    targetSupplierId: string,
+    patch: { costPrice?: number | undefined; supplierProductCode?: string }
+  ) => {
+    setSupplierLinks((prev) =>
+      prev.map((l) =>
+        l.supplierId === targetSupplierId
+          ? {
+              ...l,
+              ...(patch.costPrice !== undefined ? { costPrice: patch.costPrice } : {}),
+              ...('costPrice' in patch && patch.costPrice === undefined
+                ? { costPrice: undefined }
+                : {}),
+              ...(patch.supplierProductCode !== undefined
+                ? { supplierProductCode: patch.supplierProductCode }
+                : {}),
+            }
+          : l
+      )
+    );
+  };
+
   const handleSaveQuickSupplier = () => {
     const qsName = (qsNameRef.current?.value || '').trim();
     const qsPhone = (qsPhoneRef.current?.value || '').trim();
@@ -257,8 +369,16 @@ const ProductModalInner: React.FC<ProductModalProps> = ({
       phone: qsPhone,
       address: qsAddress,
     });
-    setSupplierId(created.id);
     setShowQuickSupplier(false);
+    const res = addSupplierToLinks(supplierLinks, { supplierId: created.id });
+    if (!res.ok && res.reason === 'MAX_REACHED') {
+      setPendingSupplierToAdd({ id: created.id, name: created.name });
+      setMaxSuppliersModalOpen(true);
+      return;
+    }
+    if (res.ok) {
+      setSupplierLinks(res.links);
+    }
     setFormError(null);
   };
 
@@ -486,10 +606,12 @@ const ProductModalInner: React.FC<ProductModalProps> = ({
       customBaseUnitRef.current?.focus();
       return;
     }
-    const chosenSupplier = suppliers.find((s) => s.id === supplierId);
-    if (!chosenSupplier) {
+    const normalizedLinks = normalizeSupplierLinks(
+      supplierLinks.filter((l) => suppliers.some((s) => s.id === l.supplierId))
+    );
+    if (normalizedLinks.length === 0) {
       setActiveTab('DETAILS');
-      setFormError('Please select a Supplier (or tap "+ Add New Supplier") before saving.');
+      setFormError('Add at least 1 Supplier (or tap "+ Add New Supplier") before saving.');
       return;
     }
     if (!selectedDept) {
@@ -549,7 +671,8 @@ const ProductModalInner: React.FC<ProductModalProps> = ({
       departmentId: selectedDept.id,
       subCategory: selectedSubDept ? selectedSubDept.name : '',
       subDepartmentId: selectedSubDept ? selectedSubDept.id : '',
-      supplierId: chosenSupplier.id,
+      supplierId: getPrimarySupplierId(normalizedLinks),
+      supplierLinks: normalizedLinks,
       baseUnit: resolvedBaseUnit,
       sellingUnits: cleanSellingUnits,
       packSize: numPackSize,
@@ -706,26 +829,39 @@ const ProductModalInner: React.FC<ProductModalProps> = ({
               />
             </div>
 
-            {/* Required Supplier Field + Quick Add New Supplier */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
+            {/* Multi-Supplier Linking (min 1, max 5) + Quick Add New Supplier */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-[12px] text-neutral-300 font-semibold">
-                  Supplier <span className="text-rose-400">*</span>
+                  Suppliers ({supplierLinks.length}/{MAX_SUPPLIERS_PER_PRODUCT}){' '}
+                  <span className="text-rose-400">*</span>
                 </label>
-                <button
-                  type="button"
-                  onClick={() => setShowQuickSupplier((v) => !v)}
-                  className="text-[12px] font-bold text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add New Supplier</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  {suppliers.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleOpenAddSupplierPicker}
+                      className="text-[12px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Supplier</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickSupplier((v) => !v)}
+                    className="text-[12px] font-bold text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>New Supplier</span>
+                  </button>
+                </div>
               </div>
 
               {suppliers.length === 0 ? (
                 <div className="bg-amber-950/40 border border-amber-700/70 rounded-xl p-2.5 space-y-2 text-[12px]">
                   <p className="text-amber-200 font-semibold">
-                    No Suppliers exist yet. Every product must be linked to a Supplier.
+                    No Suppliers exist yet. Every product must be linked to at least 1 Supplier.
                   </p>
                   {!showQuickSupplier && (
                     <button
@@ -734,22 +870,106 @@ const ProductModalInner: React.FC<ProductModalProps> = ({
                       className="w-full min-h-[38px] bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
-                      <span>+ Add New Supplier</span>
+                      <span>Add New Supplier</span>
                     </button>
                   )}
                 </div>
+              ) : supplierLinks.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={handleOpenAddSupplierPicker}
+                  className="w-full min-h-[42px] bg-neutral-950 border border-dashed border-neutral-600 hover:border-emerald-500 rounded-xl px-3 text-[12px] font-bold text-neutral-300 hover:text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 text-emerald-400" />
+                  <span>Add Supplier (Required)</span>
+                </button>
               ) : (
-                <SearchableSupplierSelect
-                  suppliers={suppliers}
-                  grns={grns}
-                  supplierTransactions={supplierTransactions}
-                  value={supplierId}
-                  onChange={(nextId) => {
-                    setSupplierId(nextId);
-                    setFormError(null);
-                  }}
-                  placeholder="-- Select Supplier (Required) --"
-                />
+                <div className="space-y-1.5">
+                  {supplierLinks.map((link) => {
+                    const sup = suppliers.find((s) => s.id === link.supplierId);
+                    const supName = sup?.name || 'Unknown Supplier';
+                    return (
+                      <div
+                        key={link.supplierId}
+                        className={`bg-neutral-950 border rounded-xl p-2.5 space-y-2 ${
+                          link.isPrimary ? 'border-emerald-600/80' : 'border-neutral-800'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-[13px] font-bold text-white truncate">
+                              {supName}
+                            </span>
+                            {link.isPrimary ? (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-emerald-300 bg-emerald-950/70 border border-emerald-700/70 px-1.5 py-0.5 rounded shrink-0">
+                                <Star className="w-2.5 h-2.5 fill-emerald-300" />
+                                <span>Primary</span>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleSetPrimarySupplier(link.supplierId)}
+                                className="text-[10px] font-bold text-neutral-400 hover:text-emerald-300 border border-neutral-700 hover:border-emerald-700 px-1.5 py-0.5 rounded cursor-pointer shrink-0"
+                              >
+                                Make Primary
+                              </button>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSupplierLink(link.supplierId)}
+                            aria-label={`Remove ${supName}`}
+                            className="p-1 text-neutral-400 hover:text-rose-400 hover:bg-rose-950/40 rounded-lg cursor-pointer shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={link.costPrice !== undefined ? String(link.costPrice) : ''}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              handleUpdateSupplierLinkField(link.supplierId, {
+                                costPrice:
+                                  raw.trim() === ''
+                                    ? undefined
+                                    : Math.max(0, Number(raw) || 0),
+                              });
+                            }}
+                            placeholder="Supplier cost $ (opt.)"
+                            aria-label={`${supName} cost price`}
+                            className="w-full min-h-[34px] bg-neutral-900 border border-neutral-700 rounded-lg px-2 text-[11px] text-white font-mono placeholder:text-neutral-500 focus:border-emerald-500 focus:outline-hidden"
+                          />
+                          <input
+                            type="text"
+                            value={link.supplierProductCode || ''}
+                            onChange={(e) =>
+                              handleUpdateSupplierLinkField(link.supplierId, {
+                                supplierProductCode: e.target.value,
+                              })
+                            }
+                            placeholder="Supplier code (opt.)"
+                            aria-label={`${supName} product code`}
+                            className="w-full min-h-[34px] bg-neutral-900 border border-neutral-700 rounded-lg px-2 text-[11px] text-white font-mono placeholder:text-neutral-500 focus:border-emerald-500 focus:outline-hidden"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={handleOpenAddSupplierPicker}
+                    className="w-full min-h-[36px] bg-neutral-950 border border-neutral-700 hover:border-sky-500 rounded-xl px-3 text-[12px] font-bold text-sky-300 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>
+                      Add Supplier ({supplierLinks.length}/{MAX_SUPPLIERS_PER_PRODUCT})
+                    </span>
+                  </button>
+                </div>
               )}
 
               {showQuickSupplier && (
@@ -1400,6 +1620,138 @@ const ProductModalInner: React.FC<ProductModalProps> = ({
           setUnitScannerTargetId(null);
         }}
         onClose={() => setUnitScannerTargetId(null)}
+      />
+
+      {supplierPickerOpen && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/80 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setSupplierPickerOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md bg-neutral-900 border-t sm:border border-neutral-700 rounded-t-2xl sm:rounded-2xl max-h-[82vh] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-neutral-950 border-b border-neutral-800 flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-[14px] font-extrabold text-white">Add Supplier</h4>
+                <p className="text-[11px] text-neutral-400">
+                  {supplierLinks.length}/{MAX_SUPPLIERS_PER_PRODUCT} linked to this product
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSupplierPickerOpen(false)}
+                aria-label="Close supplier picker"
+                className="p-1.5 text-neutral-400 hover:text-white rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 border-b border-neutral-800">
+              <div className="relative">
+                <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={supplierPickerSearch}
+                  onChange={(e) => setSupplierPickerSearch(e.target.value)}
+                  placeholder="Search supplier name or phone..."
+                  className="w-full min-h-[40px] bg-neutral-950 border border-neutral-700 rounded-xl pl-9 pr-9 text-[13px] text-white focus:border-emerald-500 focus:outline-hidden"
+                />
+                {supplierPickerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setSupplierPickerSearch('')}
+                    aria-label="Clear search"
+                    className="p-1 text-neutral-400 hover:text-white absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-neutral-800">
+              {filteredSupplierSummaries.length === 0 ? (
+                <div className="p-6 text-center text-[13px] text-neutral-400">
+                  No suppliers found.
+                </div>
+              ) : (
+                filteredSupplierSummaries.map((row) => {
+                  const alreadyLinked = supplierLinks.some(
+                    (l) => l.supplierId === row.supplier.id
+                  );
+                  return (
+                    <button
+                      key={row.supplier.id}
+                      type="button"
+                      disabled={alreadyLinked}
+                      onClick={() =>
+                        handleAddExistingSupplier(row.supplier.id, row.supplier.name)
+                      }
+                      className={`w-full px-4 py-3 text-left flex items-center justify-between gap-2 ${
+                        alreadyLinked
+                          ? 'opacity-50 cursor-not-allowed bg-neutral-950/50'
+                          : 'hover:bg-neutral-800/80 cursor-pointer'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-bold text-white truncate">
+                          {formatSupplierBalanceLabel(
+                            row.supplier.name,
+                            row.outstandingDebtUsd
+                          )}
+                        </div>
+                        {row.supplier.phone && (
+                          <div className="text-[11px] text-neutral-400 font-mono truncate">
+                            {row.supplier.phone}
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        className={`text-[10px] font-extrabold px-2 py-1 rounded-lg border shrink-0 ${
+                          alreadyLinked
+                            ? 'bg-emerald-950/50 border-emerald-700/70 text-emerald-300'
+                            : 'bg-sky-950/60 border-sky-700 text-sky-300'
+                        }`}
+                      >
+                        {alreadyLinked ? 'Linked' : '+ Link'}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <MaxSuppliersModal
+        isOpen={maxSuppliersModalOpen}
+        productName={nameRef.current?.value || editingProduct?.name}
+        pendingSupplierName={pendingSupplierToAdd?.name}
+        currentLinks={supplierLinks}
+        suppliers={suppliers}
+        onRemoveSupplier={(removeId) => {
+          const next = removeSupplierFromLinks(supplierLinks, removeId);
+          setSupplierLinks(next);
+          if (pendingSupplierToAdd && next.length < MAX_SUPPLIERS_PER_PRODUCT) {
+            const added = addSupplierToLinks(next, {
+              supplierId: pendingSupplierToAdd.id,
+            });
+            if (added.ok) {
+              setSupplierLinks(added.links);
+            }
+            setPendingSupplierToAdd(null);
+            setMaxSuppliersModalOpen(false);
+          } else if (!pendingSupplierToAdd && next.length < MAX_SUPPLIERS_PER_PRODUCT) {
+            setMaxSuppliersModalOpen(false);
+            setSupplierPickerOpen(true);
+          }
+        }}
+        onClose={() => {
+          setPendingSupplierToAdd(null);
+          setMaxSuppliersModalOpen(false);
+        }}
       />
     </div>
   );

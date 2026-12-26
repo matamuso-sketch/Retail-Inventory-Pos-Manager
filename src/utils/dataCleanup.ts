@@ -13,6 +13,7 @@ import type {
   StockwalkReport,
   Supplier,
 } from '../types/retail';
+import { migrateProductSuppliers } from './productSuppliers';
 
 export interface NormalizableWorkspaceData {
   suppliers?: Supplier[];
@@ -81,12 +82,19 @@ export function normalizeWorkspaceData<T extends NormalizableWorkspaceData>(data
     : data.suppliers;
 
   const products = Array.isArray(data.products)
-    ? data.products.map((p) => ({
-        ...p,
-        name: cleanProductName(p.name),
-        supplierId:
-          p.supplierId && bannedSupplierIds.has(p.supplierId) ? '' : p.supplierId,
-      }))
+    ? data.products.map((p) => {
+        const filteredLinks = Array.isArray(p.supplierLinks)
+          ? p.supplierLinks.filter((l) => l && l.supplierId && !bannedSupplierIds.has(l.supplierId))
+          : p.supplierLinks;
+        const nextSupplierId =
+          p.supplierId && bannedSupplierIds.has(p.supplierId) ? '' : p.supplierId;
+        return migrateProductSuppliers({
+          ...p,
+          name: cleanProductName(p.name),
+          supplierId: nextSupplierId,
+          supplierLinks: filteredLinks,
+        });
+      })
     : data.products;
 
   const purchaseOrders = Array.isArray(data.purchaseOrders)

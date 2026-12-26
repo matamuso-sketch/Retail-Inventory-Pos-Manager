@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Barcode,
   CheckCircle2,
+  Link2,
   Search,
   Trash2,
   Truck,
@@ -28,9 +29,15 @@ import {
   DiscountType,
   formatDiscountTag,
 } from '../../utils/discountUtils';
+import {
+  getLinkedProductsForSupplier,
+  getSupplierLinkForProduct,
+  isProductLinkedToSupplier,
+} from '../../utils/productSuppliers';
 import { downloadOrderPdf, getPoStatusLabel } from '../../utils/pdfExport';
 import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
 import { FixedTotalsBar } from '../common/FixedTotalsBar';
+import { LinkProductToSupplierModal } from '../common/LinkProductToSupplierModal';
 import { PaginationBar } from '../common/SearchPanel';
 import { SearchableSupplierSelect } from '../common/SearchableSupplierSelect';
 import { SearchableProductSelect } from '../common/SearchableProductSelect';
@@ -77,6 +84,8 @@ export const PurchaseOrdersView: React.FC = () => {
     purchaseOrders,
     shopProfile,
     addProduct,
+    linkProductToSupplier,
+    setProductSupplierLinks,
     createPurchaseOrder,
     updatePurchaseOrderStatus,
     checkProductLimit,
@@ -100,6 +109,8 @@ export const PurchaseOrdersView: React.FC = () => {
   const [banner, setBanner] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [limitUpgradePrompt, setLimitUpgradePrompt] = useState<string | null>(null);
+  const [pendingSupplierChangeId, setPendingSupplierChangeId] = useState<string | null>(null);
+  const [linkProductsModalOpen, setLinkProductsModalOpen] = useState(false);
   const [lastDiscountType, setLastDiscountType] = useState<DiscountType>(
     readRememberedOrderDiscountType
   );
@@ -130,6 +141,82 @@ export const PurchaseOrdersView: React.FC = () => {
     products.forEach((p) => map.set(p.id, p));
     return map;
   }, [products]);
+
+  const selectedSupplier = useMemo(
+    () => (supplierId ? suppliers.find((s) => s.id === supplierId) || null : null),
+    [suppliers, supplierId]
+  );
+
+  const supplierLinkedProducts = useMemo(
+    () => (supplierId ? getLinkedProductsForSupplier(products, supplierId) : []),
+    [products, supplierId]
+  );
+
+  const pendingSupplierChange = useMemo(
+    () =>
+      pendingSupplierChangeId !== null
+        ? suppliers.find((s) => s.id === pendingSupplierChangeId) || null
+        : null,
+    [pendingSupplierChangeId, suppliers]
+  );
+
+  const getDefaultSupplierCost = (
+    prod: Product,
+    unitFactor: number,
+    activeSupplierId: string
+  ): number => {
+    const supLink = activeSupplierId
+      ? getSupplierLinkForProduct(prod, activeSupplierId)
+      : undefined;
+    if (
+      supLink?.costPrice !== undefined &&
+      Number.isFinite(supLink.costPrice) &&
+      supLink.costPrice >= 0
+    ) {
+      return round2(supLink.costPrice);
+    }
+    return unitFactor === prod.packSize && prod.packCost > 0
+      ? prod.packCost
+      : round2(prod.unitCost * unitFactor);
+  };
+
+  const handleRequestSupplierChange = (nextSupplierId: string) => {
+    if (nextSupplierId === supplierId) return;
+    if (lines.length > 0) {
+      const hasUnlinked = lines.some((l) => {
+        const prod = productMap.get(l.productId);
+        return !prod || !isProductLinkedToSupplier(prod, nextSupplierId);
+      });
+      if (hasUnlinked) {
+        setPendingSupplierChangeId(nextSupplierId);
+        return;
+      }
+    }
+    setSupplierId(nextSupplierId);
+    setSelectedProdId('');
+    setSelectedUnitId('');
+    setPackCostInput('');
+    setSellingPriceInput('');
+    setFormError(null);
+  };
+
+  const handleConfirmSupplierChange = () => {
+    if (pendingSupplierChangeId === null) return;
+    const nextId = pendingSupplierChangeId;
+    setLines((prev) =>
+      prev.filter((l) => {
+        const prod = productMap.get(l.productId);
+        return prod ? isProductLinkedToSupplier(prod, nextId) : false;
+      })
+    );
+    setSupplierId(nextId);
+    setSelectedProdId('');
+    setSelectedUnitId('');
+    setPackCostInput('');
+    setSellingPriceInput('');
+    setPendingSupplierChangeId(null);
+    setFormError(null);
+  };
 
   const filteredOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -193,10 +280,7 @@ export const PurchaseOrdersView: React.FC = () => {
       : Math.max(1, Math.floor(rawQty));
     const factor = Math.max(0.001, Number(chosenUnit.conversionFactor) || 1);
     const qtyUnits = roundQtyForUom(safeDisplayQty * factor, prod.baseUnit);
-    const defaultCostForUnit =
-      chosenUnit.unitName === 'Packs' && factor === prod.packSize
-        ? prod.packCost
-        : round2(prod.unitCost * factor);
+    const defaultCostForUnit = getDefaultSupplierCost(prod, factor, supplierId);
     const unitOrderCost = round2(
       customUnitCost !== undefined && customUnitCost >= 0 ? customUnitCost : defaultCostForUnit
     );
@@ -232,7 +316,11 @@ export const PurchaseOrdersView: React.FC = () => {
   };
 
   const handleAddSelected = () => {
-    const prod = products.find((p) => p.id === selectedProdId);
+    if (!supplierId) {
+      setFormError('Select a Supplier first before adding products.');
+      return;
+    }
+    const prod = supplierLinkedProducts.find((p) => p.id === selectedProdId);
     if (!prod) return;
     const customCost = packCostInput !== '' ? Number(packCostInput) : undefined;
     const customSelling = sellingPriceInput !== '' ? Number(sellingPriceInput) : undefined;
@@ -247,6 +335,10 @@ export const PurchaseOrdersView: React.FC = () => {
   const handleBarcodeDetected = (code: string) => {
     const clean = code.trim();
     if (!clean) return;
+    if (!supplierId) {
+      setFormError('Select a Supplier first before scanning products.');
+      return;
+    }
     const found = products.find(
       (p) =>
         (p.barcode && p.barcode.toLowerCase() === clean.toLowerCase()) ||
@@ -256,12 +348,19 @@ export const PurchaseOrdersView: React.FC = () => {
       setNotFoundBarcode(clean);
       return;
     }
+    if (!isProductLinkedToSupplier(found, supplierId)) {
+      setFormError(
+        `"${found.name}" is not linked to ${selectedSupplier?.name || 'the selected supplier'}.`
+      );
+      return;
+    }
     const opts = getOrderGrvUnitOptions(found);
     const defUnit = opts.find((u) => u.unitName === 'Packs') || opts[0];
-    const defCost =
-      defUnit && defUnit.conversionFactor === found.packSize && found.packCost > 0
-        ? found.packCost
-        : round2(found.unitCost * (defUnit?.conversionFactor || 1));
+    const defCost = getDefaultSupplierCost(
+      found,
+      defUnit?.conversionFactor || 1,
+      supplierId
+    );
     addProductLine(found, 1, defCost, defUnit?.id, found.sellingPrice);
     setBanner(`Scanned & added "${found.name}" to order.`);
   };
@@ -398,6 +497,10 @@ export const PurchaseOrdersView: React.FC = () => {
   const handleSubmitPo = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setFormError(null);
+    if (!supplierId) {
+      setFormError('Select a Supplier first to create a Purchase Order.');
+      return;
+    }
     if (lines.length === 0) {
       setFormError('Add 1 product to save');
       return;
@@ -643,17 +746,15 @@ export const PurchaseOrdersView: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div>
               <label className="text-[12px] text-neutral-300 font-semibold block mb-1">
-                Supplier
+                Supplier <span className="text-rose-400">*</span>
               </label>
               <SearchableSupplierSelect
                 suppliers={suppliers}
                 grns={grns}
                 supplierTransactions={supplierTransactions}
                 value={supplierId}
-                onChange={setSupplierId}
-                allowEmpty
-                emptyOptionLabel="General / Direct Supplier"
-                placeholder="General / Direct Supplier"
+                onChange={handleRequestSupplierChange}
+                placeholder="-- Select Supplier First --"
               />
             </div>
 
@@ -698,28 +799,86 @@ export const PurchaseOrdersView: React.FC = () => {
             />
           </div>
 
-          {/* Add Product Line (ONLY + New Product button lives here, plus Scan Barcode) */}
+          {/* Add Product Line (Ring-fenced to selected Supplier) */}
           <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-2.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[12px] font-bold text-neutral-300">Add Product to Order</span>
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[12px] font-bold text-neutral-300">
+                  Add Product to Order
+                </span>
+                {supplierId && (
+                  <span className="text-[10px] font-bold text-emerald-300 bg-emerald-950/60 border border-emerald-700/60 rounded px-1.5 py-0.5 truncate">
+                    {supplierLinkedProducts.length} linked
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={!supplierId}
                   onClick={() => setIsScannerOpen(true)}
-                  className="px-2.5 py-1 bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-100 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1 bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 border border-neutral-700 text-neutral-100 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
                 >
                   <Barcode className="w-3.5 h-3.5 text-emerald-400" />
                   <span>Scan Barcode</span>
                 </button>
+                {supplierId && (
+                  <button
+                    type="button"
+                    onClick={() => setLinkProductsModalOpen(true)}
+                    className="text-[12px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>Link Product</span>
+                  </button>
+                )}
                 <button
                   type="button"
+                  disabled={!supplierId}
                   onClick={() => handleOpenNewProduct('')}
-                  className="text-[12px] font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                  className="text-[12px] font-bold text-emerald-400 hover:text-emerald-300 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                 >
                   + New Product
                 </button>
               </div>
             </div>
+
+            {!supplierId ? (
+              <div className="bg-amber-950/40 border border-amber-700/70 rounded-xl px-3 py-2.5 text-[12px] text-amber-200 font-semibold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>Select a Supplier first to add linked products.</span>
+              </div>
+            ) : supplierLinkedProducts.length === 0 ? (
+              <div className="bg-neutral-900 border border-dashed border-neutral-700 rounded-xl p-3 text-center space-y-2">
+                <div className="text-[13px] font-bold text-neutral-200">
+                  No products linked to this supplier
+                </div>
+                <p className="text-[11px] text-neutral-400">
+                  Link existing products or create a new product for{' '}
+                  <strong className="text-white">
+                    {selectedSupplier?.name || 'this supplier'}
+                  </strong>
+                  .
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setLinkProductsModalOpen(true)}
+                    className="min-h-[38px] px-3.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-[12px] font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>Link Products</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenNewProduct('')}
+                    className="min-h-[38px] px-3.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[12px] font-bold cursor-pointer"
+                  >
+                    + New Product
+                  </button>
+                </div>
+              </div>
+            ) : null}
 
             <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-end">
               <div className="col-span-2 sm:col-span-4">
@@ -727,19 +886,21 @@ export const PurchaseOrdersView: React.FC = () => {
                   Product
                 </label>
                 <SearchableProductSelect
-                  products={products}
+                  products={supplierLinkedProducts}
                   value={selectedProdId}
+                  disabled={!supplierId || supplierLinkedProducts.length === 0}
                   onChange={(pid) => {
                     setSelectedProdId(pid);
-                    const found = products.find((p) => p.id === pid);
+                    const found = supplierLinkedProducts.find((p) => p.id === pid);
                     if (found) {
                       const opts = getOrderGrvUnitOptions(found);
                       const defUnit = opts.find((u) => u.unitName === 'Packs') || opts[0];
                       setSelectedUnitId(defUnit?.id || '');
-                      const defCost =
-                        defUnit && defUnit.conversionFactor === found.packSize && found.packCost > 0
-                          ? found.packCost
-                          : round2(found.unitCost * (defUnit?.conversionFactor || 1));
+                      const defCost = getDefaultSupplierCost(
+                        found,
+                        defUnit?.conversionFactor || 1,
+                        supplierId
+                      );
                       setPackCostInput(String(defCost));
                       setSellingPriceInput(String(round2(found.sellingPrice || 0)));
                     } else {
@@ -748,8 +909,18 @@ export const PurchaseOrdersView: React.FC = () => {
                       setSellingPriceInput('');
                     }
                   }}
-                  placeholder="Select existing product..."
-                  title="Select Product"
+                  placeholder={
+                    !supplierId
+                      ? 'Select supplier first...'
+                      : supplierLinkedProducts.length === 0
+                        ? 'No products linked'
+                        : 'Select linked product...'
+                  }
+                  title={
+                    selectedSupplier
+                      ? `${selectedSupplier.name} Products`
+                      : 'Select Product'
+                  }
                 />
               </div>
 
@@ -765,11 +936,11 @@ export const PurchaseOrdersView: React.FC = () => {
                       setSelectedUnitId(nextId);
                       const chosen = selectedProdUnits.find((u) => u.id === nextId);
                       if (selectedProduct && chosen) {
-                        const defCost =
-                          chosen.conversionFactor === selectedProduct.packSize &&
-                          selectedProduct.packCost > 0
-                            ? selectedProduct.packCost
-                            : round2(selectedProduct.unitCost * chosen.conversionFactor);
+                        const defCost = getDefaultSupplierCost(
+                          selectedProduct,
+                          chosen.conversionFactor,
+                          supplierId
+                        );
                         setPackCostInput(String(defCost));
                       }
                     }}
@@ -850,6 +1021,17 @@ export const PurchaseOrdersView: React.FC = () => {
                     Gross Profit: {previewGp.grossProfitPct.toFixed(1)}% (
                     {formatUsd(previewGp.grossProfitDollar)}/{normalizeUomDisplay(selectedProduct.baseUnit)})
                   </span>
+                  {(() => {
+                    const sl = getSupplierLinkForProduct(selectedProduct, supplierId);
+                    if (!sl || (sl.costPrice === undefined && !sl.supplierProductCode)) return null;
+                    return (
+                      <span className="text-sky-300 font-semibold">
+                        {sl.costPrice !== undefined ? `Supplier cost: ${formatUsd(sl.costPrice)}` : ''}
+                        {sl.costPrice !== undefined && sl.supplierProductCode ? ' · ' : ''}
+                        {sl.supplierProductCode ? `Code: ${sl.supplierProductCode}` : ''}
+                      </span>
+                    );
+                  })()}
                 </div>
               ) : (
                 <span className="text-[11px] text-neutral-500">
@@ -891,6 +1073,17 @@ export const PurchaseOrdersView: React.FC = () => {
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="font-bold text-white truncate">{l.productName}</div>
+                        {(() => {
+                          const sl = prod ? getSupplierLinkForProduct(prod, supplierId) : undefined;
+                          if (!sl || (sl.costPrice === undefined && !sl.supplierProductCode)) return null;
+                          return (
+                            <div className="text-[10px] font-mono text-sky-300 truncate">
+                              {sl.costPrice !== undefined ? `Supplier cost: ${formatUsd(sl.costPrice)}` : ''}
+                              {sl.costPrice !== undefined && sl.supplierProductCode ? ' · ' : ''}
+                              {sl.supplierProductCode ? `Code: ${sl.supplierProductCode}` : ''}
+                            </div>
+                          );
+                        })()}
                         <div className="text-neutral-400 font-mono text-[11px]">
                           {qtyDisplay} {unitDisplay} ({l.qtyUnits} {baseUnit}) · Cost{' '}
                           {formatUsd(l.effectiveUnitCost)}/{baseUnit} · Sell {formatUsd(selling)}/
@@ -1352,10 +1545,74 @@ export const PurchaseOrdersView: React.FC = () => {
         }}
         onSave={(data) => {
           const created = addProduct(data);
-          addProductLine(created, 1, created.packCost, undefined, created.sellingPrice);
-          setBanner(`Created "${created.name}" and added 1 pack to current order.`);
+          if (isProductLinkedToSupplier(created, supplierId)) {
+            const opts = getOrderGrvUnitOptions(created);
+            const defUnit = opts.find((u) => u.unitName === 'Packs') || opts[0];
+            const defCost = getDefaultSupplierCost(
+              created,
+              defUnit?.conversionFactor || 1,
+              supplierId
+            );
+            addProductLine(created, 1, defCost, defUnit?.id, created.sellingPrice);
+            setBanner(`Created "${created.name}" and added 1 pack to current order.`);
+          } else {
+            setBanner(`Created "${created.name}".`);
+          }
         }}
       />
+
+      <LinkProductToSupplierModal
+        isOpen={linkProductsModalOpen}
+        supplier={selectedSupplier}
+        products={products}
+        suppliers={suppliers}
+        onLinkProduct={linkProductToSupplier}
+        onUpdateProductLinks={setProductSupplierLinks}
+        onClose={() => setLinkProductsModalOpen(false)}
+      />
+
+      {pendingSupplierChangeId !== null && (
+        <div
+          className="fixed inset-0 z-[95] bg-black/80 backdrop-blur-xs flex items-center justify-center p-3"
+          onClick={() => setPendingSupplierChangeId(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-neutral-900 border border-amber-700/80 rounded-2xl p-4 space-y-3 text-[13px] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h3 className="text-[15px] font-extrabold text-white">Change Supplier?</h3>
+                <p className="text-[12px] text-neutral-300 leading-snug">
+                  Changing supplier will remove items not linked to new supplier.
+                </p>
+                {pendingSupplierChange && (
+                  <p className="text-[11px] text-amber-300 font-semibold">
+                    New supplier: {pendingSupplierChange.name}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingSupplierChangeId(null)}
+                className="flex-1 min-h-[40px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSupplierChange}
+                className="flex-1 min-h-[40px] bg-amber-600 hover:bg-amber-500 text-white rounded-xl font-extrabold cursor-pointer"
+              >
+                Confirm
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ORDER DETAIL MODAL (Print / Save as PDF / Save as Excel) */}
       {detailPo && detailMetrics && (

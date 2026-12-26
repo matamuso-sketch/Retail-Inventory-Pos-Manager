@@ -12,6 +12,7 @@ import {
   Plus,
   Save,
   Search,
+  Star,
   Trash2,
   Upload,
   X,
@@ -24,6 +25,10 @@ import {
   formatUsd,
   normalizeUomDisplay,
 } from '../../utils/packUtils';
+import {
+  getProductSupplierLinks,
+  isProductLinkedToSupplier,
+} from '../../utils/productSuppliers';
 import { cleanProductName } from '../../utils/dataCleanup';
 import { downloadProductsCsv } from '../../utils/excelExport';
 import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
@@ -101,9 +106,12 @@ export const InventoryManager: React.FC = () => {
     return products.filter((p) => {
       if (categoryFilter !== 'ALL' && p.category !== categoryFilter) return false;
       if (supplierFilter === 'NONE') {
-        if (p.supplierId && supplierMap.has(p.supplierId)) return false;
+        const hasValidSupplier = getProductSupplierLinks(p).some((l) =>
+          supplierMap.has(l.supplierId)
+        );
+        if (hasValidSupplier) return false;
       } else if (supplierFilter !== 'ALL') {
-        if (p.supplierId !== supplierFilter) return false;
+        if (!isProductLinkedToSupplier(p, supplierFilter)) return false;
       }
       if (stockFilter === 'LOW' && (p.stockUnits <= 0 || p.stockUnits > p.reorderLevel)) {
         return false;
@@ -112,14 +120,19 @@ export const InventoryManager: React.FC = () => {
         return false;
       }
       if (!q) return true;
-      const suppName = p.supplierId ? supplierMap.get(p.supplierId)?.name || '' : '';
+      const linkedLinks = getProductSupplierLinks(p);
+      const matchesSupplier = linkedLinks.some((l) => {
+        const name = supplierMap.get(l.supplierId)?.name || '';
+        const code = l.supplierProductCode || '';
+        return name.toLowerCase().includes(q) || code.toLowerCase().includes(q);
+      });
       return (
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
         p.barcode.toLowerCase().includes(q) ||
         (p.sellingUnits || []).some((su) => (su.barcode || '').toLowerCase().includes(q)) ||
         (p.subCategory || '').toLowerCase().includes(q) ||
-        suppName.toLowerCase().includes(q)
+        matchesSupplier
       );
     });
   }, [products, query, categoryFilter, supplierFilter, stockFilter, supplierMap]);
@@ -238,15 +251,29 @@ export const InventoryManager: React.FC = () => {
     e.target.value = '';
   };
 
+  const detailSupplierLinks = useMemo(() => {
+    if (!detailProduct) return [];
+    return getProductSupplierLinks(detailProduct)
+      .map((link) => ({
+        link,
+        supplier: supplierMap.get(link.supplierId) || null,
+      }))
+      .filter((entry): entry is { link: typeof entry.link; supplier: Supplier } =>
+        Boolean(entry.supplier)
+      );
+  }, [detailProduct, supplierMap]);
+
   const detailSupplier =
-    detailProduct && detailProduct.supplierId
-      ? supplierMap.get(detailProduct.supplierId) || null
-      : null;
+    detailSupplierLinks.find((entry) => entry.link.isPrimary)?.supplier ||
+    detailSupplierLinks[0]?.supplier ||
+    null;
 
   const otherProductsFromSupplier = useMemo(() => {
     if (!detailProduct || !detailSupplier) return [];
     return products.filter(
-      (p) => p.id !== detailProduct.id && p.supplierId === detailSupplier.id
+      (p) =>
+        p.id !== detailProduct.id &&
+        isProductLinkedToSupplier(p, detailSupplier.id)
     );
   }, [products, detailProduct, detailSupplier]);
 
@@ -523,7 +550,12 @@ export const InventoryManager: React.FC = () => {
           {filtered.map((p) => {
             const isOut = p.stockUnits <= 0;
             const isLow = p.stockUnits > 0 && p.stockUnits <= p.reorderLevel;
-            const supplier = p.supplierId ? supplierMap.get(p.supplierId) : undefined;
+            const validLinks = getProductSupplierLinks(p).filter((l) =>
+              supplierMap.has(l.supplierId)
+            );
+            const primaryLink = validLinks.find((l) => l.isPrimary) || validLinks[0];
+            const supplier = primaryLink ? supplierMap.get(primaryLink.supplierId) : undefined;
+            const extraSupplierCount = Math.max(0, validLinks.length - 1);
             const deptLabel = p.subCategory
               ? `${p.category} > ${p.subCategory}`
               : p.category || 'Other';
@@ -553,7 +585,10 @@ export const InventoryManager: React.FC = () => {
                       }`}
                     >
                       <Building2 className="w-3 h-3 shrink-0" />
-                      <span>{supplier ? supplier.name : 'No Supplier'}</span>
+                      <span>
+                        {supplier ? supplier.name : 'No Supplier'}
+                        {extraSupplierCount > 0 ? ` +${extraSupplierCount}` : ''}
+                      </span>
                     </span>
                     {isOut && (
                       <span className="text-[11px] font-bold text-rose-300 bg-rose-950/70 border border-rose-700/70 px-1.5 py-0.5 rounded">
@@ -721,49 +756,77 @@ export const InventoryManager: React.FC = () => {
             <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-2 text-[12px]">
               <div className="flex items-center gap-1.5 text-neutral-300 font-bold">
                 <Building2 className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Supplier Details</span>
+                <span>Linked Suppliers ({detailSupplierLinks.length}/5)</span>
               </div>
 
-              {detailSupplier ? (
+              {detailSupplierLinks.length > 0 ? (
                 <>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-white text-[13px]">
-                      {detailSupplier.name}
-                    </span>
-                    <span className="font-mono text-neutral-300 flex items-center gap-1">
-                      <Phone className="w-3 h-3 text-neutral-400" />
-                      {detailSupplier.phone || 'No phone'}
-                    </span>
+                  <div className="space-y-1.5">
+                    {detailSupplierLinks.map(({ link, supplier: sup }) => (
+                      <div
+                        key={sup.id}
+                        className="bg-neutral-900 border border-neutral-800 rounded-lg px-2.5 py-2 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-bold text-white text-[12px] truncate">
+                              {sup.name}
+                            </span>
+                            {link.isPrimary && (
+                              <span className="inline-flex items-center gap-0.5 text-[9px] font-extrabold text-emerald-300 bg-emerald-950/70 border border-emerald-700/70 px-1 py-0.5 rounded shrink-0">
+                                <Star className="w-2.5 h-2.5 fill-emerald-300" />
+                                <span>Primary</span>
+                              </span>
+                            )}
+                          </div>
+                          {(link.costPrice !== undefined || link.supplierProductCode) && (
+                            <div className="text-[10px] font-mono text-sky-300">
+                              {link.costPrice !== undefined
+                                ? `Cost: ${formatUsd(link.costPrice)}`
+                                : ''}
+                              {link.costPrice !== undefined && link.supplierProductCode ? ' · ' : ''}
+                              {link.supplierProductCode ? `Code: ${link.supplierProductCode}` : ''}
+                            </div>
+                          )}
+                        </div>
+                        <span className="font-mono text-neutral-300 text-[11px] flex items-center gap-1 shrink-0">
+                          <Phone className="w-3 h-3 text-neutral-400" />
+                          {sup.phone || 'No phone'}
+                        </span>
+                      </div>
+                    ))}
                   </div>
 
-                  <div className="border-t border-neutral-800 pt-2 space-y-1.5">
-                    <div className="text-[11px] font-semibold text-neutral-400 uppercase">
-                      Other Products from {detailSupplier.name} ({otherProductsFromSupplier.length})
-                    </div>
-                    {otherProductsFromSupplier.length === 0 ? (
-                      <p className="text-[11px] text-neutral-500">
-                        No other products linked to this supplier yet.
-                      </p>
-                    ) : (
-                      <div className="space-y-1 max-h-36 overflow-y-auto">
-                        {otherProductsFromSupplier.map((other) => (
-                          <button
-                            key={other.id}
-                            type="button"
-                            onClick={() => setDetailProduct(other)}
-                            className="w-full text-left bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 cursor-pointer"
-                          >
-                            <span className="font-semibold text-neutral-100 truncate">
-                              {other.name}
-                            </span>
-                            <span className="font-mono text-emerald-400 shrink-0">
-                              {formatUsd(other.sellingPrice)}
-                            </span>
-                          </button>
-                        ))}
+                  {detailSupplier && (
+                    <div className="border-t border-neutral-800 pt-2 space-y-1.5">
+                      <div className="text-[11px] font-semibold text-neutral-400 uppercase">
+                        Other Products from {detailSupplier.name} ({otherProductsFromSupplier.length})
                       </div>
-                    )}
-                  </div>
+                      {otherProductsFromSupplier.length === 0 ? (
+                        <p className="text-[11px] text-neutral-500">
+                          No other products linked to this supplier yet.
+                        </p>
+                      ) : (
+                        <div className="space-y-1 max-h-36 overflow-y-auto">
+                          {otherProductsFromSupplier.map((other) => (
+                            <button
+                              key={other.id}
+                              type="button"
+                              onClick={() => setDetailProduct(other)}
+                              className="w-full text-left bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 cursor-pointer"
+                            >
+                              <span className="font-semibold text-neutral-100 truncate">
+                                {other.name}
+                              </span>
+                              <span className="font-mono text-emerald-400 shrink-0">
+                                {formatUsd(other.sellingPrice)}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </>
               ) : (
                 <p className="text-amber-300 font-semibold">
